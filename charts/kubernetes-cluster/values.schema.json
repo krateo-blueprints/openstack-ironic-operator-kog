@@ -127,6 +127,11 @@
       "title": "Host namespace",
       "description": "Namespace the bare-metal host resources are created in. Defaults to the namespace of the cluster composition itself."
     },
+    "ownerProjectId": {
+      "type": "string",
+      "title": "Owning project ID",
+      "description": "The ID (not the name) of the OpenStack project that owns every blade in this cluster. Passed to each `baremetal-host` child, which renders `spec.owner` so Ironic's node `owner` is desired state. Ironic grants a project-scoped credential access to a node only when its token's project ID matches the node's owner, so a name matches nothing. Empty means do not set it, and a node with no owner is reachable only by system-scoped credentials."
+    },
     "configurationRef": {
       "type": "object",
       "properties": {
