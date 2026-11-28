@@ -268,9 +268,13 @@ spec:
          in any controller log. Fix: remove the stuck finalizer or let the
          previous CD's GC complete before reinstalling.
       10. **`system_scope:all` clouds.yaml duplicate.** A project-scoped
-          admin hits 403 on `baremetal:port:create`. The workaround is a
-          duplicate `clouds.yaml` entry with `system_scope: all` used by
-          the port-creating primitives only.
+          admin hits 403 on `baremetal:port:create` **for a node whose
+          `owner` does not match its project** — which is every freshly
+          enrolled node, because nothing has set `owner` yet. The rule
+          carries an `(role:admin and project_id:%(node.owner)s)` clause, so
+          this is a property of the node, not of project scope. The
+          workaround is a duplicate `clouds.yaml` entry with
+          `system_scope: all` used by the port-creating primitives only.
       11. **Pure YAML in the repo.** All YAML is block-style — no `{}` or
           `[]` flow style anywhere outside illustrative comments. Match
           that convention when writing or editing manifests.
