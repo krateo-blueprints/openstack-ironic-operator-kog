@@ -17,7 +17,7 @@
 # ORDER MATTERS. Register baremetal-host FIRST. This blueprint renders
 # BaremetalHost resources at the apiVersion in its `lifecycleApiVersion` input,
 # which defaults to the baremetal-host version this chart was released against
-# (v0-7-0). This note read "(v0-6-3)" while the default was already v0-6-5, so
+# (v0-8-0). This note read "(v0-6-3)" while the default was already v0-6-5, so
 # treat _helpers.tpl as the source and this line as a comment that drifts.
 # Registering this one first leaves every render failing against an apiVersion
 # nothing serves yet.

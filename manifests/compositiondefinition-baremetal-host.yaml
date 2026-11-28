@@ -23,5 +23,5 @@ metadata:
   namespace: krateo-system
 spec:
   chart:
-    url: http://chartrepo.openstack.svc.cluster.local/baremetal-host-0.7.0.tgz
-    version: "0.7.0"
+    url: http://chartrepo.openstack.svc.cluster.local/baremetal-host-0.8.0.tgz
+    version: "0.8.0"

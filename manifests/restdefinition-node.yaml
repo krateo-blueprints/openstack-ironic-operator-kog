@@ -49,6 +49,13 @@ spec:
       - last_error
       - maintenance
       - maintenance_reason
+      # `owner` is deliberately NOT surfaced here. status mirrors only what something
+      # READS BACK, and nothing does: no chart template gates on the observed owner,
+      # and rest-dynamic-controller compares spec.owner against the GET response body
+      # directly, not against status, so drift is detected and PATCHed without it.
+      # The one real use would be an operator eyeballing the value, and Ironic shows
+      # that. Appending later is safe on a live CRD, so this is cheap to reverse; a
+      # status field nothing consumes is not.
     # uuid is writable on POST in Ironic (the conductor uses the supplied value instead of
     # generating one). We DROP the excludedSpecFields entry for it so callers can pin a UUID
     # via spec.uuid — required when other Nodes reference this one via parent_node and we

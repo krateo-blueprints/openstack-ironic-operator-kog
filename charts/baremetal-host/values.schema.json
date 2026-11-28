@@ -155,6 +155,12 @@
       "default": "",
       "description": "Ironic resource class for this node, rendered as spec.resource_class. The only thing that makes a node eligible for an Ironic Allocation: POST /v1/allocations requires a resource_class and matches only nodes declaring the same one. Empty means do not set it, leaving the node unallocatable -- the right default for hardware that belongs to a named cluster rather than to a pool."
     },
+    "ownerProjectId": {
+      "type": "string",
+      "title": "Owning project ID",
+      "default": "",
+      "description": "ID (not name) of the OpenStack project that owns the node, rendered as spec.owner. Ironic's project-scoped policy rules match project_id against the node owner, so a project-scoped credential can reach the node only when this is that project's ID. Empty means do not set it."
+    },
     "bmcSecret": {
       "type": [
         "object",
