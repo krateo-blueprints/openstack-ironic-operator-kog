@@ -498,21 +498,30 @@ version and the org's `chart-version-guard` refuses the push. The legal fix is a
 version bump — which is itself an apiVersion rename — so this file's own 0.16.1
 entry records paying exactly that price for a comment-only change. **Therefore: do
 not bump to fix a comment; de-instance these at the next bump that happens for a
-real reason.** Stale as of 2026-11-22, asserted fields all correct
-(`make check-blueprints` proves it) — this is comment drift, not a version defect:
+real reason.**
 
-| file | says | chart is |
+**De-instanced 2026-11-28.** The four comment sites below now state the rule
+(`X.Y.Z` is served as `composition.krateo.io/vX-Y-Z`, dots to dashes) and name no
+version, so they cannot age again. Before the change they read:
+
+| file | said | chart was |
 |---|---|---|
-| `charts/baremetal-host/Chart.yaml:6` | `0.6.3` → `v0-6-3` | 0.7.0 |
-| `charts/baremetal-host/compositiondefinition.yaml:14` | `0.6.3 -> v0-6-3` | 0.7.0 |
-| `charts/kubernetes-cluster/Chart.yaml:6` | `0.15.3` → `v0-15-1` | 0.16.1 |
-| `charts/kubernetes-cluster/compositiondefinition.yaml:14` | `0.15.3 -> v0-15-3` | 0.16.1 |
+| `charts/baremetal-host/Chart.yaml:6` | `0.6.3` → `v0-6-3` | 0.8.0 |
+| `charts/baremetal-host/compositiondefinition.yaml:14` | `0.6.3 -> v0-6-3` | 0.8.0 |
+| `charts/kubernetes-cluster/Chart.yaml:6` | `0.15.3` → `v0-15-3` | 0.17.0 |
+| `charts/kubernetes-cluster/compositiondefinition.yaml:14` | `0.15.3 -> v0-15-3` | 0.17.0 |
 
-The third row is not merely stale, it is **self-contradictory**: by the mapping
-stated in its own sentence, 0.15.3 is `v0-15-3`, not `v0-15-1`. A reader who trusts
-that literal applies a CR at an apiVersion nothing has ever served. Fix that one
-first at the next bump.
+(An earlier version of this table called the third row self-contradictory, reading
+`v0-15-1`. That was fixed during the 0.17.0 work; all four were merely stale.)
 
+**Why this was legal, and why it is not a general licence.** Both charts were at
+versions that had never been published (`baremetal-host` 0.8.0 and
+`kubernetes-cluster` 0.17.0 absent from the registry; 0.7.0 and 0.16.1 present),
+and `check-chart-version-moved.py` compares the package against the newest TAG, not
+against a branch. So the edit moved no bytes under a published version. Once a tag
+publishes these versions, a comment-only edit is again content moving under an
+unmoved version and is refused. The rule still holds: do not bump to fix a comment.
+The edit changes no render output (checked with `helm template` before and after).
 
 1. **Two files hold the number.** `Chart.yaml`'s `version` and the in-chart
    `compositiondefinition.yaml`'s `spec.chart.version`. `make check-blueprints`
