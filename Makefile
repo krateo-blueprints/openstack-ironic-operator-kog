@@ -1054,9 +1054,14 @@ composition-demo: # create a fake-hardware BaremetalHost; cdc walks it enroll ->
 CLOUDS_FILE ?= clouds.yaml
 # Default cloud entry name used by the openstack client in lab tooling when
 # authenticating to the lab Keystone. Must match an entry in clouds.yaml.
-# `ironic-system` is the system-scoped admin entry used in the integration lab
-# (see reference_ironic-system-scope-clouds memory: project-scoped admin
-# returns 403 on baremetal:port:create at the deploy walk).
+# `ironic-system` is the system-scoped admin entry used in the integration lab.
+# WHY, stated as the rule rather than as the symptom: `baremetal:port:create` is
+# `(role:admin and system_scope:all) or ... or (role:admin and project_id:%(node.owner)s)
+# or (role:manager and project_id:%(node.owner)s) or (role:service and project_id:%(node.owner)s)`
+# -- measured 2026-11-28 from `ironic.common.policy.list_policies()` in the running
+# conductor. So a project-scoped admin is refused on a node whose `owner` does NOT match
+# its project, which at the deploy walk is every freshly enrolled node, because nothing
+# sets `owner` yet. It is a property of the NODE, not of project scope.
 OS_CLOUD ?= ironic-system
 
 # --- What backs Service/ironic ---------------------------------------------------
@@ -1151,9 +1156,15 @@ WG_CONF     ?= local/wireguard/ironic-lab.conf
 # bring-up -- which is why the <cluster>-workload-kubeconfig Secret has never
 # existed. Tracked separately; do NOT "fix" it by reinstating the proxy, which
 # would overwrite Service/ironic and break the route to Ironic.
-# Project-scoped admin works at microversion 1.109+ for both node:create and port:create
-# (Ironic's RBAC matches the caller's project against node.owner). At 1.99 it returned 403
-# and needed a system_scope:all workaround; that's no longer the default.
+# Project-scoped admin works for node:create and port:create when `node.owner` matches the
+# caller's project -- the parenthetical this comment already had is the whole mechanism.
+# THE MICROVERSION NUMBERS HERE WERE WRONG and are removed rather than corrected in place,
+# because they named the wrong variable: measured from `ironic.api.controllers.v1.versions`
+# in the running pod, v1.109 adds a `health` field to the node object and has nothing to do
+# with ports, scope or ownership; v1.99 gates nothing relevant either. The microversions that
+# DO touch this are v1.50 (owner on the node), v1.65 (lessee), v1.71 (scope-based roles) and
+# v1.80 (project create/delete of nodes). None of them is what produced the 403 -- an unset
+# `owner` is.
 # OS_CLOUD default is set above (currently `ironic-system`); lab tooling only.
 
 # v2026-11-04: applies wg-lab-route, NOT the removed wg-ironic-proxy.
