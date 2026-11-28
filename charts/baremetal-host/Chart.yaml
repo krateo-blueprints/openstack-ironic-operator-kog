@@ -3,8 +3,8 @@ name: baremetal-host
 description: Register, inspect, provision and release a physical server through OpenStack Ironic, as one Kubernetes resource. Declare the host's BMC, its NICs and the OS image to deploy; the composition drives Ironic's state machine from enrollment to a running machine and back, and holds it there. Needs a reachable Ironic API (standalone or full OpenStack) -- it does not install one.
 type: application
 
-# The chart version IS the served composition apiVersion: 0.6.3 is served as
-# composition.krateo.io/v0-6-3. Registering a new version stops the previous one
+# The chart version IS the served composition apiVersion: X.Y.Z is served as
+# composition.krateo.io/vX-Y-Z (dots to dashes). Registering a new version stops the previous one
 # being served, so the kubernetes-cluster blueprint's `lifecycleApiVersion` has to
 # move in the same step -- `make check-examples` fails the build if it does not.
 # 0.8.0: `ownerProjectId` renders spec.owner, so the node's Ironic `owner` is declared

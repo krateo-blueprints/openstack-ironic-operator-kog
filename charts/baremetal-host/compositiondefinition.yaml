@@ -11,7 +11,7 @@
 # template -- nothing here is rendered, and Helm ignores it at install time.
 #
 # `version` must equal the chart version, because it IS the served apiVersion:
-# 0.6.3 -> composition.krateo.io/v0-6-3. `make check-blueprints` fails if the two
+# X.Y.Z -> composition.krateo.io/vX-Y-Z. `make check-blueprints` fails if the two
 # drift.
 ---
 apiVersion: core.krateo.io/v1alpha1
