@@ -1108,7 +1108,12 @@ admin credential sitting where any Ironic reader can take it.
 **The expected blocker is not there.** I assumed Ironic's default policy would
 require admin for a node write, which would have meant shipping a custom
 `policy.yaml` before anything could be scoped. It does not. The live Ironic runs
-the default policy — no policy file, no `policy` setting in `ironic.conf` — and
+the default policy. Measured 2026-11-28, and NOT from `ironic.conf` (which is not the
+live configuration and gave two wrong answers that day): there is no `policy.yaml`,
+`policy.json` or `policy.d/` at the conventional paths in the API pod, and the one rule
+measured behaviourally — a system-scoped `member` changing a node's driver — behaved
+exactly as its DEFAULT permits. A file at a non-default path configured in `ironic.conf`
+is the one thing this cannot rule out. The rules are
 the two rules these scripts need are:
 
 ```
@@ -1346,8 +1351,10 @@ So the §9.10 migration is worth doing for a second, independent reason: a scope
 regenerated out from under the fleet by someone else's install. That argument did
 not exist when §9.10 was written, and it is the stronger of the two.
 
-Status still unblocked and not applied — it needs a live credential, which is
-yours. No code change: the chart already parameterises `ironicAuth`.
+Status (2026-11-28): the credential EXISTS and is inert — see the Status paragraph
+earlier in §9.10. The project, the user and the Secret are created; there is no role
+assignment, so nothing is scoped yet. No code change either way: the chart already
+parameterises `ironicAuth`.
 
 ### §9.11 — six Makefile recipes reached a cluster without the isolated kubeconfig
 
@@ -2832,11 +2839,18 @@ first. Two more belong beside it now: so is a falsification, and so is the
 
 ### §9.23 — the runbook for §9.10, and the three things it does not tell you
 
-§9.10 established that a scoped `ironic-publisher` needs **no policy file** (the rules are
-`member`, not `admin`) and gave the `openstack` commands to create it. It stops there, at
-"unblocked but not applied". This is the operational half: the rollout, the verification,
-and the rollback. Nothing here has been run — there is no live deployment on this side to
-run it against — so every step says what to *read*, not what to expect.
+§9.10 established that a scoped `ironic-publisher` needs **no policy file** — at PROJECT
+scope, on a node whose `owner` is that project — and gives the `openstack` commands to
+create it. This is the operational half: the rollout, the verification, and the rollback.
+
+**Partly run on 2026-11-28, and it found a defect rather than passing.** There IS a lab
+deployment on this side now. The project, the user and the Secret were created, `member` at
+`system:all` was granted, and `scripts/verify-publisher-scope.sh` reported
+`FAIL -- the publisher CAN change a node's driver`, with both VOID gates passing FIRST so
+the reading was a verdict and not breakage. The grant was then stripped, and the strip was
+confirmed behaviourally rather than from the assignment list: the same script now reports
+VOID because the credential no longer authenticates (401). Steps that have NOT been run
+still say what to *read*, not what to expect.
 
 #### Pre-flight: three readings before anything changes
 
@@ -2980,8 +2994,8 @@ maintenance, and neither is on anyone's calendar.
 else sets — the accidental-upgrade path is gone. It is hygiene with **no imminent deadline**,
 whose cost of delay is that a cloud-admin credential sits in plaintext in five cloud-init
 sites and in every blade's config drive, readable by any Ironic reader, for as long as it is
-left there. That is a reason to do it, but not a reason to do it *today*, and §9.10's
-"unblocked but not applied" is the right status rather than an overdue one.
+left there. That is a reason to do it, but not a reason to do it *today*, and §9.10's status —
+identity created, inert, nothing scoped — is the right one rather than an overdue one.
 
 The failure mode below still matters, because (b) and (c) are survivable-but-silent: if
 either happens, the symptom is an absence, not an error.
@@ -3014,8 +3028,8 @@ rollback becomes a full outage.
 
 The credential is still **plaintext in the config drive**, just a less powerful one. Moving
 to something that is not a long-lived password at all — an application credential, or a
-token minted per deploy — is a different and larger change, and §9.10's "tighter option"
-(per-node `owner`, no system scope) is the step between. Narrowing the blast radius is worth
+token minted per deploy — is a different and larger change, and §9.10's per-node `owner` with
+project scope — now its method rather than an option — is the step between. Narrowing the blast radius is worth
 doing first precisely because it is the cheap part.
 
 ### §9.24 — raising rdc's log level, and why the obvious way fails silently
