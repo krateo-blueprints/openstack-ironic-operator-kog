@@ -477,8 +477,7 @@ def self_test():
 
     # -- real child processes
     p = _st_child([], stdin=True)
-    p.stdin.close()
-    out, err = p.communicate(timeout=20)
+    out, err = p.communicate(timeout=20)   # closes stdin itself; a pre-close breaks py3.9
     rows = [json.loads(x) for x in out.decode().splitlines()]
     check("child, empty stdin: summary present on clean EOF and exit 0",
           p.returncode == EXIT_CLEAN and rows[-1].get("record") == "summary" and rows[-1].get("exit_cause") == "eof")
@@ -490,8 +489,7 @@ def self_test():
     got = _st_read_line(p, 10)                              # stdin stays open: only an immediate read delivers it
     check("a lone event is delivered immediately, not held until 4096 bytes or EOF",
           got is not None and json.loads(got).get("record") == "event")
-    p.stdin.close()
-    p.communicate(timeout=20)
+    p.communicate(timeout=20)              # closes stdin itself; a pre-close breaks py3.9
 
     for sig in (signal.SIGTERM, signal.SIGINT):
         p = _st_child([], stdin=True)
@@ -514,8 +512,7 @@ def self_test():
         p.stdin.flush()
     except BrokenPipeError:
         pass
-    p.stdin.close()
-    _, err = p.communicate(timeout=20)
+    _, err = p.communicate(timeout=20)     # closes stdin itself; a pre-close breaks py3.9
     check("a closed stdout does not traceback and exits INCOMPLETE",
           b"Traceback" not in err and b"BrokenPipe" not in err and p.returncode == EXIT_INCOMPLETE)
 
