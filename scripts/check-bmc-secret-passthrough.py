@@ -213,7 +213,7 @@ def main():
     if sites == 0:
         print("  VOID -- found 0 driver_info pass-through sites, so nothing was checked")
         return 1
-    print("PASS -- every node shape that passes driver_info also passes bmcSecret.")
+    print("PASS -- every node shape that passes driver_info also passes bmcSecret\n           AND ownerProjectId, and the child consumes both.")
     return 0
 
 
