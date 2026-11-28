@@ -48,6 +48,12 @@ spec:
   bmcSecret:
     {{- toYaml . | nindent 4 }}
   {{- end }}
+  {{- /* ownerProjectId is chart-wide, not per node: the owning project belongs to the
+         deployment. Passed to baremetal-host, which renders spec.owner. Empty renders
+         nothing, so an unset value leaves every child spec byte-identical. */}}
+  {{- with $.Values.ownerProjectId }}
+  ownerProjectId: {{ . | quote }}
+  {{- end }}
   {{- with $f.ports }}
   ports:
     {{- toYaml . | nindent 4 }}

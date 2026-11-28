@@ -36,6 +36,11 @@ DRIVER_INFO = re.compile(
     r"  driver_info:\n"
 )
 BMC = re.compile(r"  \{\{- with (\$[A-Za-z_][A-Za-z0-9_]*)\.bmcSecret \}\}\n  bmcSecret:\n")
+# ownerProjectId is chart-wide ($.Values, not a per-node variable), so it is counted per
+# FILE against the same bmcSecret sites: every site that forwards a node's BMC pointer
+# must also forward the owning project, or that blade is silently unowned and the
+# project-scoped publisher is denied on it.
+OWNER = re.compile(r"  \{\{- with \$\.Values\.ownerProjectId \}\}\n  ownerProjectId: \{\{ \. \| quote \}\}\n  \{\{- end \}\}\n")
 
 
 def audit(read):
@@ -51,6 +56,12 @@ def audit(read):
         di = Counter(DRIVER_INFO.findall(text))
         bs = Counter(BMC.findall(text))
         sites += sum(di.values())
+        own = len(OWNER.findall(text))
+        if own != sum(bs.values()):
+            findings.append(
+                f"{p}: {sum(bs.values())} bmcSecret site(s) but {own} ownerProjectId site(s) -- "
+                f"a blade of the missing shape is silently unowned"
+            )
         # COUNTS, NOT NAMES. lifecycle-workers.yaml passes $w through at THREE
         # sites; a set-membership test calls two-of-three a pass, and the first
         # positive control for this screen proved exactly that on 2026-11-14.
@@ -129,6 +140,14 @@ def self_test():
 
     case("a parent site loses its bmcSecret block -> FINDING", drop_one_bmc, True)
 
+    def drop_one_owner(p):
+        t = read_real(p)
+        if t and p.name == "lifecycle-workers.yaml":
+            return OWNER.sub("", t, count=1)
+        return t
+
+    case("a parent site loses its ownerProjectId block -> FINDING", drop_one_owner, True)
+
     # A MISSING parent template must be a FINDING, not a silent skip. Without
     # this arm, deleting the `findings.append(f"{p}: missing")` line survives the
     # self-test: `continue` then skips that file's audit and the screen passes
@@ -179,6 +198,12 @@ def main():
         return 0
 
     findings, sites = audit(lambda p: p.read_text() if p.exists() else None)
+    owner_sites = sum(
+        len(OWNER.findall(text)) for text in (
+            (PARENT / f"{n}.yaml").read_text() for n in
+            ("lifecycle-cp", "lifecycle-cp-recovery", "lifecycle-cp-replicas", "lifecycle-workers"))
+    )
+    print(f"  ownerProjectId pass-through site(s): {owner_sites} (driver_info sites: {sites})")
     print(f"  checked {sites} parent pass-through site(s) + the child's consumer + the resolver's path")
     if findings:
         print(f"  {len(findings)} problem(s):")
@@ -188,7 +213,7 @@ def main():
     if sites == 0:
         print("  VOID -- found 0 driver_info pass-through sites, so nothing was checked")
         return 1
-    print("PASS -- every node shape that passes driver_info also passes bmcSecret.")
+    print("PASS -- every node shape that passes driver_info also passes bmcSecret\n           AND ownerProjectId, and the child consumes both.")
     return 0
 
 

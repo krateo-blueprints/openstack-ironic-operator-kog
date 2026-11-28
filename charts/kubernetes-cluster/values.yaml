@@ -58,6 +58,24 @@ image:
 # its historical name for compatibility.
 lifecycleNamespace:
 
+# ownerProjectId is the ID of the OpenStack project that owns every blade in this
+# cluster, passed to each baremetal-host child as its `ownerProjectId`, which renders
+# spec.owner (Ironic's node `owner`). One value for the whole deployment, not per node:
+# the owning project belongs to the deployment. It is forwarded at every site this chart
+# renders a child -- bootstrap CP, replica CPs, CP recovery, and all three worker shapes.
+#
+# A project ID is expected, NOT a project NAME. Ironic's project-scoped policy rules
+# compare `project_id:%(node.owner)s` against the caller's token, and a token carries
+# an ID, so a name matches nothing and the node becomes unreachable to every
+# project-scoped credential.
+#
+# Empty means "do not set it": no `owner` is rendered and Ironic keeps whatever it has.
+# The consequence of leaving it empty is that a node without an owner is reachable only
+# by system-scoped credentials -- a project-scoped `member` such as a least-privilege
+# publisher can touch nothing on it. Changing the value later is a PATCH that needs
+# `baremetal:node:update:owner` (system-scope admin or service roles only).
+ownerProjectId: ""
+
 # Ironic auth — same shape as BaremetalHost.
 configurationRef:
   name: ironic-endpoint
