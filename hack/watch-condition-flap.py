@@ -28,6 +28,14 @@ window, so it needs the whole window observed. Hence:
     VOID     it could not observe: watch failed to start, died before the window ended,
              resource never appeared, <2 events, no Ready condition ever, an ERROR event,
              the object was deleted or replaced (uid changed).            exit 2
+    USAGE    the command line itself was wrong (mistyped or missing argument).
+             Nothing was measured, so it is NOT a VOID: VOID is a statement about a
+             run that happened.                                           exit 64
+
+Exit 2 means VOID and only VOID. argparse hardcodes 2 for its own usage errors, so left
+alone a typo would read as "the instrument correctly reported it could not measure"; the
+parser used here (UsageExitParser) exits 64 (EX_USAGE, sysexits.h) instead. `--help` is
+not an error and still exits 0.
 
 With two targets the run exits 1 if EITHER flapped, else 2 if EITHER was VOID, else 0. One
 half failing VOIDs only its own half and is printed as such; it is never dropped.
@@ -54,6 +62,23 @@ READY = "Ready"
 DEFAULT_KUBECONFIG = "local/kubeconfig.ironic-kog"
 DEFAULT_CONTEXT = "kind-ironic-kog"
 EXIT_NOFLAP, EXIT_FLAP, EXIT_VOID = 0, 1, 2
+# EX_USAGE from sysexits.h. argparse hardcodes exit status 2 for usage errors, which is
+# the VOID code above; a distinct code keeps "I could not measure" apart from "I was
+# invoked wrongly". Never reuse 2 here.
+EXIT_USAGE = 64
+
+
+class UsageExitParser(argparse.ArgumentParser):
+    """argparse, except every usage error exits EXIT_USAGE instead of 2.
+
+    argparse routes ALL of its usage failures (unknown argument, missing value, bad type,
+    and our own `ap.error(...)` calls) through error(), which hardcodes exit status 2.
+    `--help` goes through exit(0) and is deliberately left alone.
+    """
+
+    def error(self, message):
+        self.print_usage(sys.stderr)
+        self.exit(EXIT_USAGE, "%s: error: %s\n" % (self.prog, message))
 
 
 # ---------------------------------------------------------------- stream parsing
@@ -509,16 +534,48 @@ def self_test():
               and overall([res["mono"], res["missing"]]) == EXIT_VOID
               and overall([res["mono"]]) == EXIT_NOFLAP)
 
+    # -- exit codes: usage errors must NOT be 2 (VOID). Real subprocesses, so the status
+    # -- checked is the one a shell sees, not what main() happens to return.
+    def run_cli(*args):
+        r = subprocess.run([sys.executable, "-I", os.path.abspath(__file__)] + list(args),
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+        return r.returncode, r.stdout + r.stderr
+
+    check("exit codes: the three verdict codes are 0/1/2 and usage is 64, all distinct",
+          (EXIT_NOFLAP, EXIT_FLAP, EXIT_VOID, EXIT_USAGE) == (0, 1, 2, 64))
+    check("the CLI parser is the UsageExitParser subclass, not bare argparse",
+          type(build_parser()) is UsageExitParser and type(build_parser()) is not argparse.ArgumentParser)
+    rc, out = run_cli("--no-such-flag")
+    check("CLI: an unknown/mistyped argument exits 64, NOT 2 (got %d)" % rc,
+          rc == EXIT_USAGE and "unrecognized arguments" in out)
+    rc, out = run_cli("--window")
+    check("CLI: an option missing its value exits 64, NOT 2 (got %d)" % rc,
+          rc == EXIT_USAGE and "expected one argument" in out)
+    rc, out = run_cli()
+    check("CLI: a missing required target (no --child/--parent) exits 64, NOT 2 (got %d)" % rc,
+          rc == EXIT_USAGE and "give --child and/or --parent" in out)
+    rc, out = run_cli("--child", "no-slash")
+    check("CLI: a malformed RESOURCE/NAME (our own ap.error) exits 64, NOT 2 (got %d)" % rc,
+          rc == EXIT_USAGE and "RESOURCE/NAME" in out)
+    rc, out = run_cli("--help")
+    check("CLI: --help exits 0 and documents the 64 code (got %d)" % rc, rc == 0 and "64 usage error" in out)
+    with tempfile.TemporaryDirectory() as tmp:
+        rc, out = run_cli("--parent", "r.g/nm", "--kubectl", os.path.join(tmp, "no-such-kubectl"),
+                          "--window", "1")
+    check("CLI: a run that could not observe still exits 2 (VOID), pinned against 64 (got %d)" % rc,
+          rc == EXIT_VOID and "VERDICT VOID" in out)
+
     print("SELF-TEST: %d/%d assertions passed" % (passed, total))
     return 0 if passed == total else 1
 
 
 # ---------------------------------------------------------------- CLI
-def main(argv=None):
-    ap = argparse.ArgumentParser(
+def build_parser():
+    ap = UsageExitParser(
         allow_abbrev=False,
         description="Report whether a Krateo CR's Ready condition flaps. Read-only: only `kubectl get --watch`.",
-        epilog="Exit: 0 NO FLAP, 1 FLAP, 2 VOID (any half). No PyYAML is used, so there is no exit 3.")
+        epilog="Exit: 0 NO FLAP, 1 FLAP, 2 VOID (any half), 64 usage error. "
+               "No PyYAML is used, so there is no exit 3.")
     ap.add_argument("--self-test", "--selftest", action="store_true", dest="self_test",
                     help="run the offline self-test and exit")
     ap.add_argument("--child", metavar="RESOURCE/NAME",
@@ -532,6 +589,11 @@ def main(argv=None):
     ap.add_argument("--kubeconfig", default=DEFAULT_KUBECONFIG)
     ap.add_argument("--context", default=DEFAULT_CONTEXT)
     ap.add_argument("--kubectl", default="kubectl")
+    return ap
+
+
+def main(argv=None):
+    ap = build_parser()
     a = ap.parse_args(argv)
 
     if a.self_test:
