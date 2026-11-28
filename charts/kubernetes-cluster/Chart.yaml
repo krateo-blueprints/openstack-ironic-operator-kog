@@ -17,7 +17,9 @@ type: application
 # string (a /24 assumption). Workers on a /22 or /16 now pin node-ip. Also
 # corrects stale BaremetalLifecycle wording in NOTES.txt (which told readers to
 # `get baremetallifecycle`, a kind retired 2026-11-25), values.yaml and
-# _helpers.tpl comments, and the Chart.yaml notes above.
+# _helpers.tpl comments, and the Chart.yaml notes above. Also moves the default
+# `lifecycleApiVersion` to baremetal-host 0.8.0 (v0-8-0). Unreleased until the next
+# tag, so this stays 0.17.0 rather than minting 0.17.1.
 version: 0.17.0
 appVersion: "1.0"
 

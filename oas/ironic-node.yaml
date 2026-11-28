@@ -276,6 +276,9 @@ components:
           description: Ironic power interface, e.g. `redfish`. Omit to use Ironic's default.
         resource_class:
           type: string
+        owner:
+          type: string
+          description: Project ID (not name) that owns the node. Ironic grants project-scoped roles access to a node only when its project matches this field.
         parent_node:
           type: string
           description: UUID of the parent Node when this Node is a child (e.g. blade under an enclosure).
@@ -340,6 +343,9 @@ components:
           description: Ironic power interface, e.g. `redfish`. Omit to use Ironic's default.
         resource_class:
           type: string
+        owner:
+          type: string
+          description: Project ID (not name) that owns the node. Ironic grants project-scoped roles access to a node only when its project matches this field.
         parent_node:
           type: string
           description: UUID of the parent Node when this Node is a child (e.g. blade under an enclosure).
@@ -378,6 +384,9 @@ components:
           additionalProperties: true
         resource_class:
           type: string
+        owner:
+          type: string
+          description: Project ID (not name) that owns the node. Ironic grants project-scoped roles access to a node only when its project matches this field.
         network_interface:
           type: string
         # ADDED 2026-11-15 because the CR could not express it, and the gap had a

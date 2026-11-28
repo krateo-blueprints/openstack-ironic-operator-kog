@@ -147,6 +147,22 @@ networkData:
 # scheduler. Set it only on hardware you intend to offer as capacity.
 resourceClass: ""
 
+# ownerProjectId is the ID of the OpenStack project that owns this node, rendered as
+# spec.owner on the BaremetalNode (Ironic's node `owner`). Added in 0.8.0.
+#
+# A project ID is expected, NOT a project NAME. Ironic's project-scoped policy rules
+# compare `project_id:%(node.owner)s` against the caller's token, and a token carries
+# an ID, so a name matches nothing and the node becomes unreachable to every
+# project-scoped credential. Setting it is the only way a project-scoped `member`
+# (for example a least-privilege publisher) can reach this node at all.
+#
+# Empty means "do not set it": no `owner` key is rendered and Ironic keeps whatever
+# it has. A node without an owner stays visible only to system-scoped credentials.
+# Changing the value later is reconciled by rest-dynamic-controller (a PATCH), and
+# the credential doing the PATCH needs `baremetal:node:update:owner`, which Ironic
+# grants to system-scope admins and service roles only.
+ownerProjectId: ""
+
 undeploy: false
 
 # undeployMode controls Ironic's cleanup pass between `deleted` and `available`. Applied

@@ -75,7 +75,7 @@ withdraw it, so treat that entry as abandoned rather than current.
 
 | chart | version |
 |---|---|
-| `baremetal-host` | `0.7.0` |
+| `baremetal-host` | `0.8.0` |
 | `kubernetes-cluster` | `0.17.0` |
 
 > **`kubernetes-cluster` 0.15.2 is published and must not be used.** Its bundled

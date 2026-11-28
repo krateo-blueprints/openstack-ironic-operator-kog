@@ -59,6 +59,13 @@ spec:
   {{- if .Values.resourceClass }}
   resource_class: {{ .Values.resourceClass | quote }}
   {{- end }}
+  {{/* owner: 0.8.0. Ironic's node `owner`, the project that project-scoped policy rules
+       (`project_id:%(node.owner)s`) match against. Omitted when empty, NOT rendered as
+       `owner: ""` -- an empty string would be sent to Ironic and PATCHed over whatever
+       owner the node already has, a behaviour change for every existing node. */}}
+  {{- if .Values.ownerProjectId }}
+  owner: {{ .Values.ownerProjectId | quote }}
+  {{- end }}
   {{- if .Values.maintenance }}
   maintenance: true
   {{- end }}
