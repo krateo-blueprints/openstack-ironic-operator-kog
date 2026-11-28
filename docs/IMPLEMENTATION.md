@@ -1126,6 +1126,86 @@ all, and `update_extra` is its own rule — distinct from `baremetal:node:update
 so the publisher can be allowed to write `extra` without being able to change a
 node's driver, power, provision target or instance_info.
 
+**Where these rules were read from.** Not from `ironic.conf`: `/etc/ironic/ironic.conf`
+in the API pod is not the live configuration and gave two wrong answers on 2026-11-28.
+They come from the running Ironic -- `ironic.common.policy.list_policies()` (133 rules)
+and `inspect.getsource(ironic.api.controllers.v1.node)` (148194 bytes), which supplied
+the authorisation logic below.
+
+**A node PATCH is authorised per path, and `baremetal:node:update` is only a fallback.**
+In `ironic/api/controllers/v1/node.py` a `paths_to_policy` tuple (around lines 3148-3167)
+maps each JSON-patch path to its own policy name and breaks on the first match;
+`baremetal:node:update` is appended only when some path in the patch matched nothing (the
+`generic_update` branch, around lines 3197-3205). So an `extra`-only PATCH is authorised by
+`baremetal:node:update_extra` alone. The two paths that matter:
+
+```
+/extra   -> baremetal:node:update_extra
+/driver  -> baremetal:node:update:driver_interfaces    (not :update; there is no :driver rule)
+```
+
+The rules, verbatim from the running build (the `update_extra` and `get` blocks above
+are abridged; these are whole):
+
+```
+baremetal:node:update_extra
+  ((role:member and system_scope:all) or rule:service_role)
+  or (role:member and (project_id:%(node.owner)s or project_id:%(node.lessee)s))
+  or (role:service and system_scope:all)
+
+baremetal:node:update:driver_interfaces
+  ((role:member and system_scope:all) or rule:service_role)
+  or (role:service and system_scope:all)
+  or (role:admin and project_id:%(node.owner)s)
+  or (role:manager and project_id:%(node.owner)s)
+  or (role:service and project_id:%(node.owner)s)
+
+baremetal:node:get
+  ((role:reader and system_scope:all) or (role:service and system_scope:all) or rule:service_role)
+  or (role:reader and (project_id:%(node.owner)s or project_id:%(node.lessee)s))
+  or (role:service and project_id:%(node.owner)s)
+
+baremetal:port:create
+  (role:admin and system_scope:all) or (role:service and system_scope:all)
+  or (role:admin and project_id:%(node.owner)s)
+  or (role:manager and project_id:%(node.owner)s)
+  or (role:service and project_id:%(node.owner)s)
+
+baremetal:node:delete:self_owned_node
+  role:admin and project_id:%(node.owner)s
+
+baremetal:node:update:owner
+  (role:member and system_scope:all) or rule:service_role
+```
+
+**What follows.** At **project** scope, on a node whose `owner` is that project, a
+`member` can write `extra` and cannot change the driver, because
+`update:driver_interfaces` has no `member` clause at project scope. No policy file is
+needed. At **system** scope the same `member` can do everything, because every rule's
+first clause is `(role:member and system_scope:all)`. The scope the publisher is granted
+is therefore the whole of the scoping, and it is project scope plus `node.owner`.
+
+**Two consequences.**
+
+- **The publisher must be `member` at project scope and never `admin`.**
+  `baremetal:node:delete:self_owned_node` is `role:admin and project_id:%(node.owner)s`,
+  so a project-scoped `admin` can delete the nodes it owns.
+- **Setting `owner` does not lock the operator out.** The operator holds system scope,
+  which satisfies every rule's first clause whatever `owner` says, and
+  `baremetal:node:update:owner` is `(role:member and system_scope:all)`, so the operator
+  can set the field. `baremetal:port:create` is unchanged for the operator too.
+
+**The system-scope version of this section was measured to fail.** An earlier form of
+step 3 granted `member` at system scope (`--system all`). A system-scoped `member`
+satisfies the first clause of every rule above, so the publisher could change a node's
+driver, power it off, redeploy it and change its `image_source` -- the four rules it
+opened being `baremetal:node:update:driver_interfaces`, `baremetal:node:set_power_state`,
+`baremetal:node:set_provision_state` and `baremetal:node:update_instance_info`. **Only the
+driver was probed behaviourally.** The other three are from the rule text: this project
+forbids probing power on a blade and forbids toggling `image_source`. Do not re-derive the
+system-scope grant from the premise above; the premise ("no policy file needed") holds
+only at project scope.
+
 #### The commands (yours to run — they create a credential on the live deployment)
 
 ```bash
@@ -1136,11 +1216,17 @@ openstack project create --description 'blade-side Ironic publishers' ironic-pub
 openstack user create --project ironic-publishers \
   --password-prompt ironic-publisher
 
-# 3. member at SYSTEM scope -- satisfies both rules above for every node
-openstack role add --user ironic-publisher --system all member
+# 3. member at PROJECT scope on ironic-publishers -- NEVER admin (it can delete owned
+#    nodes) and NEVER --system all (it can change driver, power, provision, image_source)
+openstack role add --user ironic-publisher --project ironic-publishers member
+
+# 3b. THE OPERATOR'S JOB, NOT THE PUBLISHER'S: make ironic-publishers the owner of each
+#     node it should publish for. Until this is done the publisher can touch no node.
+#     owner is the project ID. Run it with the operator's system-scoped credential.
+openstack baremetal node set --owner <ironic-publishers project id> blade01
 
 # 4. verify BEFORE changing the chart: it can read and write extra ...
-openstack --os-system-scope all --os-username ironic-publisher \
+openstack --os-project-name ironic-publishers --os-username ironic-publisher \
   baremetal node show blade01 -f value -c extra
 
 # 4b. ... and verify it CANNOT do the things it should not.
@@ -1185,8 +1271,9 @@ A correction a reader reaches after acting on the claim is not a correction -- t
 defect, and the same fix, as the `RESOLVED` note corrected in-place in #133.
 
 **The principle step 4b was testing still stands:** a scoped credential is only scoped if
-the negative case is checked, and `member` at system scope must be measured rather than
-assumed from the rule list above. The script is how that measurement is taken.
+the negative case is checked, and the grant must be measured rather than assumed from the
+rule list above -- which is how the system-scope grant was found too broad. The script is
+how that measurement is taken.
 
 Then set `ironicAuth.username` / `ironicAuth.password` on the KubernetesCluster CR
 to the new user. No chart change is needed — the chart already parameterises
@@ -1197,17 +1284,16 @@ credential is baked into cloud-init, so existing blades keep the admin password 
 their config drive until they are redeployed. Same publisher-before-consumer
 ordering, same reason.
 
-**Tighter option, if you want it later.** Setting each node's `owner` to the
-`ironic-publishers` project lets the user hold `member` on that project only, with
-no system scope — then it can write `extra` on *its own* nodes and is invisible to
-every other node in the Ironic. That is strictly better and costs one field per
-node, but it changes node ownership semantics, so it is a separate decision rather
-than something to fold in here.
-
-**Status: unblocked but not applied.** Nothing here runs without creating a live
-credential, which is yours. The verification half is now a script —
-`scripts/verify-publisher-scope.sh`, see §9.23 — so what is left on this side is only the
-four creation commands above; everything after them is run and judged by the script.
+**Status (2026-11-28): identity created, inert, nothing scoped yet.** On the lab
+Keystone the project `ironic-publishers` and the user `ironic-publisher` exist, and the
+Kubernetes Secret `openstack/ironic-publisher-creds` holds the generated password. The
+over-broad `member` at `system:all` assignment was granted, measured to be too broad, and
+then stripped -- confirmed behaviourally, not only from the assignment list:
+`scripts/verify-publisher-scope.sh` now reports VOID because the credential no longer
+authenticates (401). So the identity has no role assignment at all. What remains is step 3
+(the project-scoped `member`) and step 3b (`owner` per node); nothing is scoped until both
+are done, and neither has been. Everything after them is run and judged by the script, whose
+behaviour at project scope has not been checked here.
 
 #### Re-measured 2026-11-15: five render sites, not three — and it is now also a
 #### functional failure, not only an exposure
