@@ -830,7 +830,7 @@ check-blueprints:   # the two Marketplace blueprints would publish AND render a 
 	python3 -I scripts/check-blueprint-metadata.py --self-test && \
 		python3 -I scripts/check-blueprint-metadata.py $(if $(BLUEPRINT_ONLINE),--online,)
 
-check: check-release-set-selftest check-screen-flags check-go-fmt check-findby-reachability check-upstream-arm-drift check-properties-fixture check-examples check-mapping-sources check-oas-defaults check-path-forms check-schema-warnings-selftest check-blueprints check-restdefinition-shape check-chart-version-moved check-chart-version-form check-chart-renders check-charts-render-something check-release-table check-worker-node-ip check-lab-cd-versions check-bmc-passthrough check-publisher-scope-selftest check-transition-gates check-arm7-selftest check-committed-credentials check-condition-flap-watcher-selftest check-capture-watch-stream-selftest   # every standing screen
+check: check-release-set-selftest check-screen-flags check-go-fmt check-findby-reachability check-upstream-arm-drift check-properties-fixture check-examples check-mapping-sources check-oas-defaults check-path-forms check-schema-warnings-selftest check-blueprints check-restdefinition-shape check-chart-version-moved check-chart-version-form check-chart-renders check-charts-render-something check-release-table check-worker-node-ip check-lab-cd-versions check-bmc-passthrough check-publisher-scope-selftest check-transition-gates check-arm7-selftest check-committed-credentials check-condition-flap-watcher-selftest check-capture-watch-stream-selftest check-resync-cadence-selftest   # every standing screen
 	@echo "all standing screens passed"
 
 # check-channel-entry-selftest stood here and went on 2026-11-28 with the release-chart
@@ -1012,6 +1012,15 @@ check-capture-watch-stream-selftest:   # the watch-stream recorder still labels 
 # produces a plausible-looking file -- the exact failure it exists to make visible. Offline:
 # in-memory feeds and child processes of the script itself; no kubectl, no cluster.
 	python3 -I hack/capture-watch-stream.py --self-test
+
+check-resync-cadence-selftest:   # the cadence tool still tells a starved worker pool from a slipped scheduler
+# hack/resync-cadence.py is a TOOL: it reads a rest-dynamic-controller log from a file or
+# stdin. Only its self-test is a standing screen, so the instrument cannot rot between
+# experiments. A tool that grouped passes by line count or by the exact queuedAt string
+# published "a tick was dropped" for a run whose enqueue clock never missed one; the
+# self-test carries each of those regressions as a named case. Offline: it spawns only
+# itself, never kubectl, and touches no cluster.
+	python3 -I hack/resync-cadence.py --self-test
 
 check-publisher-scope-selftest:   # the scope verifier can still tell a 403 from a failure
 # The verifier itself needs a live OpenStack and so cannot run in CI. Its CLASSIFIER
