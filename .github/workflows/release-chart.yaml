@@ -64,7 +64,7 @@ jobs:
   #
   # Pinned by FULL COMMIT SHA with the version in the comment, per the org publishing
   # standard (PUBLISHING.md rule 9): this workflow receives the registry credentials and
-  # CHARTS_PUBLISH_TOKEN.
+  # PACKAGES_TOKEN.
   #
   # ONE VERSION OF krateo-platformops/.github PER REPOSITORY. This call, security.yml,
   # lint.yaml and release-notes.yaml all sit at 2.3.2 (ce078932): a shared internal script
@@ -107,7 +107,7 @@ jobs:
       chart_version: ${{ github.event_name == 'workflow_dispatch' && inputs.chart_version || '' }}
       dry_run: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
     secrets:
-      charts_publish_token: ${{ secrets.CHARTS_PUBLISH_TOKEN }}
+      charts_publish_token: ${{ secrets.PACKAGES_TOKEN }}
 
   # release-oci asserts the set its DISCOVERY found, so a chart discovery misses fails
   # nothing there: what it checks is what it built. This reads the other side -- the
