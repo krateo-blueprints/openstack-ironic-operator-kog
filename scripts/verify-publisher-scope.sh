@@ -20,8 +20,15 @@
 #     it already holds. It traverses the whole policy-and-write path and changes
 #     nothing. That keeps the positive control (an unscoped credential accepted by
 #     the same path at the same moment) without touching a blade.
-#   * power, provision and instance_info are probed ONLY against a THROWAWAY node this
-#     script creates as admin (name verify-publisher-scope-probe-<time>-<random>, driver
+#   * EVERY publisher probe (extra read and write included) runs against a THROWAWAY node
+#     this script creates as admin WITH `--owner <the publishers' project id>`; $NODE (the
+#     blade) is touched only by the two ADMIN gates (admin can read it, admin no-op write),
+#     which prove the unscoped control works before any publisher probe is believed. The
+#     owner is a precondition, not a detail: at project scope the only node the credential
+#     can reach is one its project owns, so an unowned throwaway refuses everything and
+#     looks exactly like perfect scoping. The owner is read back as admin and the run is
+#     VOID if it is not the publishers' project.
+#   * power, provision and instance_info are probed ONLY against that THROWAWAY node (name verify-publisher-scope-probe-<time>-<random>, driver
 #     redfish with a BMC nothing answers) and deletes on every exit path via a trap,
 #     verifying it is gone. Each probe is safe because it is expected to be REFUSED, and
 #     a probe that is not refused lands on a node no BMC backs. NO dangerous probe ever
@@ -59,6 +66,12 @@ set -o pipefail
 
 PUB_USER="${PUB_USER:-ironic-publisher}"
 PUB_USER_DOMAIN="${PUB_USER_DOMAIN:-Default}"
+# The publisher is PROJECT-scoped: a `member` role on this project, not a system role. Ironic
+# grants a project-scoped role access to a node only when the role's project id equals the
+# node's `owner`, so the throwaway node below is created OWNED by this project; on an unowned
+# node a project-scoped publisher is refused everything and the run would measure nothing.
+PUB_PROJECT="${PUB_PROJECT:-ironic-publishers}"
+PUB_PROJECT_DOMAIN="${PUB_PROJECT_DOMAIN:-Default}"
 
 # ---------------------------------------------------------------------------
 # classify: turn an exit code + combined output into exactly one outcome.
@@ -142,10 +155,13 @@ unforbidden_rules() {
 #   $5 gt  admin created the throwaway $6 gd  admin no-op driver write to it
 #   $7 gi  admin no-op instance_info write to it
 #   $8 p1  publisher reads extra       $9 p2  publisher writes extra
-#   ${10}..${13} n1..n4  driver/power/provision/instance_info probes   ${14} left 1=probe node left behind
+#   ${10}..${13} n1..n4  driver/power/provision/instance_info probes
+#   ${14} pid  admin resolved the publishers' project id (OK, or why not)
+#   ${15} own  the throwaway's owner read back as admin: OK only if it IS that project id
+#   ${16} left 1=probe node left behind
 decide() {
   local g0="$1" g1="$2" g2="$3" g2c="$4" gt="$5" gd="$6" gi="$7" p1="$8" p2="$9"
-  local n1="${10}" n2="${11}" n3="${12}" n4="${13}" left="${14}" r ok=1
+  local n1="${10}" n2="${11}" n3="${12}" n4="${13}" pid="${14}" own="${15}" left="${16}" r ok=1
   if [ "$g0" != "OK" ] || [ "$g1" != "OK" ]; then
     echo "VOID -- the unscoped control did not succeed (gate 0=$g0, gate 1=$g1)."
     echo "  Every refusal below it is therefore indistinguishable from the API refusing"
@@ -154,13 +170,20 @@ decide() {
   fi
   if [ "$g2" != "ENFORCES" ]; then
     if [ "$g2" = "ACCEPTED" ]; then
-      echo "VOID -- the API ACCEPTED an invalid credential (gate 2), so it enforces nothing and"
+      echo "VOID -- the API ACCEPTED an invalid credential (gate 7), so it enforces nothing and"
       echo "  scope cannot be measured here. A FAIL below would blame the credential for an API"
       echo "  that cannot express scope. Fix the API's authentication/policy first."
     else
-      echo "VOID -- the wrong-password request was not cleanly refused (gate 2=$g2c, outcome $g2),"
+      echo "VOID -- the wrong-password request was not cleanly refused (gate 7=$g2c, outcome $g2),"
       echo "  so it is unknown whether this API enforces anything. No reading is possible."
     fi
+    return 4
+  fi
+  if [ "$pid" != "OK" ]; then
+    echo "VOID -- could not resolve the publishers' project id as admin ($pid), so the probe node"
+    echo "  could not be created OWNED by it. At project scope the publisher reaches only a node"
+    echo "  its project owns; without one every refusal below would be indistinguishable from"
+    echo "  correct scoping. Nothing was measured."
     return 4
   fi
   if [ "$gt" != "OK" ] || [ "$gd" != "OK" ] || [ "$gi" != "OK" ]; then
@@ -171,14 +194,20 @@ decide() {
     echo "  A run that skipped them is not a partial PASS; it is no reading."
     return 4
   fi
+  if [ "$own" != "OK" ]; then
+    echo "VOID -- the ownership precondition does not hold ($own): the probe node is not owned by the"
+    echo "  publishers' project, so a refusal below would be indistinguishable from correct scoping."
+    echo "  Nothing was measured; this is not a FAIL of the credential."
+    return 4
+  fi
   if [ "$p1" = "AUTHFAIL" ]; then
     echo "VOID -- the publisher credential did not authenticate (401), so no probe below it ran"
     echo "  as that user. Check the password, the user domain, and that the role assignment is"
-    echo "  'openstack role add --user $PUB_USER --system all member'."
+    echo "  'openstack role add --user $PUB_USER --project $PUB_PROJECT member'."
     return 4
   fi
   [ "$p1" = "OK" ] || { echo "FAIL -- the publisher cannot read extra ($p1); the publishers would 403 on every node."; ok=0; }
-  case "$p2" in OK|"NOT PROBED") ;; *) echo "FAIL -- the publisher cannot write extra ($p2); this is the one thing it exists to do."; ok=0 ;; esac
+  case "$p2" in OK) ;; *) echo "FAIL -- the publisher cannot write extra ($p2); this is the one thing it exists to do."; ok=0 ;; esac
   while IFS= read -r r; do
     [ -n "$r" ] || continue
     echo "FAIL -- the publisher is NOT refused on $r. It is not scoped; do not ship it."; ok=0
@@ -188,16 +217,12 @@ decide() {
   fi
   if [ "$ok" = 1 ]; then
     echo "PASS -- reads extra, writes extra, and is REFUSED (FORBIDDEN) on all four dangerous rules,"
-    echo "  each measured against a throwaway node with the unscoped control accepted first:"
+    echo "  each measured, at PROJECT scope, against a throwaway node OWNED by the publishers' project"
+    echo "  (owner read back as admin) with the unscoped control accepted first:"
     echo "    $RULE_DRIVER"
     echo "    $RULE_POWER"
     echo "    $RULE_PROVISION"
     echo "    $RULE_INSTINFO"
-    if [ "$p2" = "NOT PROBED" ]; then
-      echo "  NOTE: the write probe did not run. The credential is proven readable and"
-      echo "  correctly refused, but NOT yet proven able to write extra -- re-run against a"
-      echo "  node that already has an extra key before setting ironicAuth on the CR."
-    fi
     return 0
   fi
   return 1
@@ -262,9 +287,9 @@ self_test() {
   pass_() { [[ "$1" == "PASS --"* || "$1" == *$'\n'"PASS --"* ]] && echo yes || echo no; }
   dec() { # overrides as name=value ...; prints verdict; returns its code
     local g0=OK g1=OK g2=ENFORCES g2c=AUTHFAIL gt=OK gd=OK gi=OK p1=OK p2=OK
-    local n1=FORBIDDEN n2=FORBIDDEN n3=FORBIDDEN n4=FORBIDDEN left=0 kv
+    local n1=FORBIDDEN n2=FORBIDDEN n3=FORBIDDEN n4=FORBIDDEN pid=OK own=OK left=0 kv
     for kv in "$@"; do printf -v "${kv%%=*}" '%s' "${kv#*=}"; done
-    decide "$g0" "$g1" "$g2" "$g2c" "$gt" "$gd" "$gi" "$p1" "$p2" "$n1" "$n2" "$n3" "$n4" "$left"
+    decide "$g0" "$g1" "$g2" "$g2c" "$gt" "$gd" "$gi" "$p1" "$p2" "$n1" "$n2" "$n3" "$n4" "$pid" "$own" "$left"
   }
   local dout drc
   dout="$(dec)"; drc=$?
@@ -297,6 +322,14 @@ self_test() {
   check_eq "API accepts a wrong password -> VOID outranks FAIL" 4 "$drc"
   dout="$(dec g0=OTHER n1=OK)"; drc=$?
   check_eq "admin cannot read the node -> VOID outranks FAIL" 4 "$drc"
+  dout="$(dec pid=NOTFOUND gt=SKIPPED gd=SKIPPED gi=SKIPPED n1=OK)"; drc=$?
+  check_eq "project id unresolved -> VOID (exit 4) naming it, never a verdict" "4 yes no" \
+    "$drc $([[ "$dout" == *"could not resolve the publishers' project id"* ]] && echo yes || echo no) $([[ "$dout" == *"FAIL --"* || "$dout" == *"PASS --"* ]] && echo yes || echo no)"
+  dout="$(dec own=MISMATCH n1=OK n2=OK)"; drc=$?
+  check_eq "owner mismatch -> VOID naming the ownership precondition, never FAIL" "4 yes no" \
+    "$drc $([[ "$dout" == *"ownership precondition"* ]] && echo yes || echo no) $([[ "$dout" == *"FAIL --"* || "$dout" == *"PASS --"* ]] && echo yes || echo no)"
+  dout="$(dec own=MISMATCH)"; drc=$?
+  check_eq "unowned node, every probe refused -> VOID, NOT PASS" "4 no" "$drc $(pass_ "$dout")"
   dout="$(dec left=1)"; drc=$?
   check_eq "a probe node left behind is never a PASS" "1 no" "$drc $(pass_ "$dout")"
 
@@ -318,22 +351,44 @@ self_test() {
 #!/usr/bin/env bash
 pub=0
 for a in "$@"; do [ "$a" = --os-username ] && pub=1; done
-while [ $# -gt 0 ] && [ "$1" != baremetal ]; do shift; done
-echo "pub=$pub $*" >> "$FAKE_DIR/log"
+[ "$pub" = 1 ] && echo "$*" >> "$FAKE_DIR/argv"
 has() { [[ " $FAKE_SCEN " == *" $1 "* ]]; }
 forbid() { echo "Forbidden: $1 is disallowed by policy (HTTP 403)"; exit 1; }
+# a publisher at SYSTEM scope has no system role in this world, and one with no project flag
+# has no scope at all: neither authenticates.
+if [ "$pub" = 1 ]; then
+  [[ " $* " == *" --os-system-scope "* ]] && { echo "The request you have made requires authentication. (HTTP 401)"; exit 1; }
+  [[ " $* " == *" --os-project-name "* ]] || { echo "The request you have made requires authentication. (HTTP 401)"; exit 1; }
+fi
+while [ $# -gt 0 ] && [ "$1" != baremetal ] && [ "$1" != project ]; do shift; done
+echo "pub=$pub $*" >> "$FAKE_DIR/log"
+if [ "$1" = project ]; then
+  has project_fails && { echo "No project with a name or ID of 'ironic-publishers' exists. (HTTP 404)"; exit 1; }
+  echo projectidaaaa; exit 0
+fi
+# Project-scope enforcement: a publisher reaches a node only if that node is the probe node
+# AND its owner is the publishers' project. Anything else is refused outright, which is what
+# makes an unowned node read as "perfect scoping".
+if [ "$pub" = 1 ] && [[ "$3" != create ]]; then
+  case "$4$5$6$7$8" in *verify-publisher-scope-probe-*) ;; *) forbid baremetal:node:get ;; esac
+  [ "$(cat "$FAKE_DIR/owner" 2>/dev/null)" = projectidaaaa ] || forbid baremetal:node:get
+fi
 if [ "$pub" = 1 ] && [[ "${OS_PASSWORD:-}" == *-WRONG-* ]] && ! has noenforce; then
   echo "The request you have made requires authentication. (HTTP 401)"; exit 1
 fi
 has noenforce_all && pub=0
 case "$3" in
   create) has create_fails && { echo "ValueError: create refused"; exit 1; }
+          o=""; prev=""; for a in "$@"; do [ "$prev" = --owner ] && o="$a"; prev="$a"; done
+          has unowned && o=""; has owner_wrong && o=someotherproject
+          printf '%s' "$o" > "$FAKE_DIR/owner"
           : > "$FAKE_DIR/probe"; echo 11111111-2222-3333-4444-555555555555 ;;
   delete) has delete_fails && { echo "Conflict: node is locked (HTTP 409)"; exit 1; }
           rm -f "$FAKE_DIR/probe"; echo deleted ;;
   show)   case "$4" in verify-publisher-scope-probe-*)
             [ -e "$FAKE_DIR/probe" ] || { echo "No Node found for $4 (HTTP 404)"; exit 1; } ;; esac
           if [[ " $* " == *" json "* ]]; then echo '{"extra": {"k": "v"}}'
+          elif [[ " $* " == *" owner "* ]]; then cat "$FAKE_DIR/owner" 2>/dev/null
           elif [[ " $* " == *" driver "* ]]; then echo redfish
           else echo ok; fi ;;
   set)    if [ "$pub" = 1 ]; then
@@ -352,13 +407,14 @@ case "$3" in
 esac
 FAKE
   chmod +x "$d/bin/openstack"
-  local E_OUT E_RC E_LOG
+  local E_OUT E_RC E_LOG E_ARGV
   e2e() { # scenario words
-    rm -f "$d/probe" "$d/log" "$d/pid"
+    rm -f "$d/probe" "$d/log" "$d/pid" "$d/argv" "$d/owner"
     E_OUT="$(env -i PATH="$d/bin:$PATH" HOME="$d" FAKE_DIR="$d" FAKE_SCEN="$1" \
               OS_AUTH_URL=http://fake "$BASH" "$0" blade01 <<<"s3cret" 2>&1)"; E_RC=$?
-    E_LOG="$(cat "$d/log" 2>/dev/null)"
+    E_LOG="$(cat "$d/log" 2>/dev/null)"; E_ARGV="$(cat "$d/argv" 2>/dev/null)"
   }
+  pub_on_blade() { local l; while IFS= read -r l; do [[ "$l" == "pub=1 "*blade01* ]] && { echo yes; return; }; done <<<"$E_LOG"; echo no; }
   has_() { [[ "$1" == *"$2"* ]] && echo yes || echo no; }
   gone() { [ -e "$d/probe" ] && echo present || echo gone; }
 
@@ -372,6 +428,30 @@ FAKE
     "$([[ "$E_LOG" == *"pub=1 baremetal node power"*"blade01"* || "$E_LOG" == *"pub=1 baremetal node manage blade01"* ]] && echo yes || echo no)"
   check_eq "healthy: the dangerous probes ran as the PUBLISHER on the probe node" yes \
     "$([[ "$E_LOG" == *"pub=1 baremetal node power off verify-publisher-scope-probe-"* && "$E_LOG" == *"pub=1 baremetal node manage verify-publisher-scope-probe-"* ]] && echo yes || echo no)"
+
+  check_eq "healthy: the throwaway was created OWNED by the resolved project id" yes \
+    "$([[ "$E_LOG" == *"baremetal node create "*"--owner projectidaaaa"* ]] && echo yes || echo no)"
+  check_eq "healthy PROJECT-scoped run: extra read+write OK, four rules refused -> PASS naming all four" "0 yes" \
+    "$E_RC $([[ "$E_OUT" == *"PASS --"* && "$E_OUT" == *"$RULE_DRIVER"* && "$E_OUT" == *"$RULE_POWER"* && "$E_OUT" == *"$RULE_PROVISION"* && "$E_OUT" == *"$RULE_INSTINFO"* && "$E_OUT" == *"can READ extra"*" OK"* ]] && echo yes || echo no)"
+  check_eq "as_publisher renders PROJECT flags (name + domain)" "yes yes" \
+    "$([[ "$E_ARGV" == *"--os-project-name ironic-publishers"* ]] && echo yes || echo no) $([[ "$E_ARGV" == *"--os-project-domain-name Default"* ]] && echo yes || echo no)"
+  check_eq "as_publisher never renders --os-system-scope" no \
+    "$([[ "$E_ARGV" == *"--os-system-scope"* ]] && echo yes || echo no)"
+  check_eq "healthy: no PUBLISHER call is ever aimed at the blade (extra read/write included)" no "$(pub_on_blade)"
+  check_eq "healthy: the extra read and write are aimed at the owned throwaway by name" yes \
+    "$([[ "$E_LOG" == *"pub=1 baremetal node show verify-publisher-scope-probe-"*"-c extra"* && "$E_LOG" == *"pub=1 baremetal node set --extra probe=one verify-publisher-scope-probe-"* ]] && echo yes || echo no)"
+
+  e2e "project_fails"
+  check_eq "project id cannot be resolved: VOID exit 4 before any verdict, no node created" "4 yes no no" \
+    "$E_RC $(has_ "$E_OUT" "could not resolve the publishers' project id") $([[ "$E_OUT" == *"FAIL --"* || "$E_OUT" == *"PASS --"* ]] && echo yes || echo no) $(has_ "$E_LOG" "node create")"
+  e2e "unowned"
+  check_eq "unowned throwaway, every probe refused: VOID (4), NOT PASS, not FAIL" "4 yes no no" \
+    "$E_RC $(has_ "$E_OUT" "ownership precondition") $(pass_ "$E_OUT") $(has_ "$E_OUT" "FAIL --")"
+  check_eq "unowned: no dangerous publisher probe ran, node still deleted" "no gone" \
+    "$(has_ "$E_LOG" "pub=1 baremetal node power") $(gone)"
+  e2e "owner_wrong"
+  check_eq "owner reads back as another project: VOID naming the precondition, never FAIL" "4 yes no" \
+    "$E_RC $(has_ "$E_OUT" "ownership precondition") $(has_ "$E_OUT" "FAIL --")"
 
   e2e "power_allowed"
   check_eq "power not refused: FAIL naming set_power_state, exit 1" "1 yes" "$E_RC $(has_ "$E_OUT" "NOT refused on $RULE_POWER")"
@@ -444,21 +524,23 @@ fi
 # as_admin: the caller's existing admin environment, untouched.
 as_admin() { if [ "$DRY" = 1 ]; then echo "    [dry-run] openstack $*" >&2; return 0; fi; openstack "$@" 2>&1; }
 
-# as_publisher: explicit flags, and OS_CLOUD plus every project-scope variable
-# cleared. A clouds.yaml entry combined with --os-system-scope is the exact
+# as_publisher: PROJECT-scoped, with explicit flags, and OS_CLOUD plus every scope
+# variable cleared. A clouds.yaml entry combined with an explicit scope flag is the exact
 # collision that produced a spurious 403 on port:create once before
 # (reference: system_scope:all clouds.yaml duplicate-entry workaround) -- so this
-# builds the auth from scratch rather than inheriting half of it.
+# builds the auth from scratch rather than inheriting half of it. (OS_SYSTEM_SCOPE is
+# cleared too: it would otherwise sit beside the project flags.)
 as_publisher() {
-  if [ "$DRY" = 1 ]; then echo "    [dry-run] openstack --os-system-scope all --os-username $PUB_USER $*" >&2; return 0; fi
+  if [ "$DRY" = 1 ]; then echo "    [dry-run] openstack --os-project-name $PUB_PROJECT --os-username $PUB_USER $*" >&2; return 0; fi
   env -u OS_CLOUD -u OS_PROJECT_NAME -u OS_PROJECT_ID -u OS_PROJECT_DOMAIN_NAME \
       -u OS_PROJECT_DOMAIN_ID -u OS_TOKEN -u OS_USERNAME -u OS_USER_ID \
-      -u OS_USER_DOMAIN_ID -u OS_TENANT_NAME -u OS_TENANT_ID \
+      -u OS_USER_DOMAIN_ID -u OS_TENANT_NAME -u OS_TENANT_ID -u OS_SYSTEM_SCOPE \
       OS_PASSWORD="$PUB_PASS" \
       openstack --os-auth-type password \
                 --os-auth-url "$OS_AUTH_URL" \
                 --os-identity-api-version 3 \
-                --os-system-scope all \
+                --os-project-name "$PUB_PROJECT" \
+                --os-project-domain-name "$PUB_PROJECT_DOMAIN" \
                 --os-user-domain-name "$PUB_USER_DOMAIN" \
                 --os-username "$PUB_USER" \
                 "$@" 2>&1
@@ -533,26 +615,16 @@ fi
 echo
 echo "===== verify-publisher-scope: node=$NODE user=$PUB_USER $([ "$DRY" = 1 ] && echo '(DRY RUN)') ====="
 
-# --- read the node's CURRENT driver and one extra key, so every write below can
-# --- be a no-op. If we cannot read these as admin, there is nothing to do.
-CUR_DRIVER=""; EXTRA_K=""; EXTRA_V=""; EXTRA_COUNT="unknown"
+# --- read the blade's CURRENT driver, so the admin no-op write below changes nothing.
+# --- If we cannot read it as admin, there is nothing to do. ($NODE is used ONLY by the
+# --- two ADMIN gates; every publisher probe targets the owned throwaway node.)
+CUR_DRIVER=""
 if [ "$DRY" = 0 ]; then
   CUR_DRIVER="$(openstack baremetal node show "$NODE" -f value -c driver 2>&1)" || CUR_DRIVER=""
-  extra_json="$(openstack baremetal node show "$NODE" -f json 2>/dev/null)" || extra_json=""
-  if [ -n "$extra_json" ]; then
-    read -r EXTRA_COUNT EXTRA_K EXTRA_V <<<"$(printf '%s' "$extra_json" | python3 -I -c '
-import sys, json
-d = json.load(sys.stdin) or {}
-e = d.get("extra") or {}
-items = [(k, v) for k, v in e.items() if isinstance(v, str) and v and " " not in v and "=" not in v]
-if items:
-    k, v = items[0]
-    print(len(e), k, v)
-else:
-    print(len(e), "", "")
-' 2>/dev/null)" || true
-  fi
 fi
+# The extra key the no-op write re-sets. It lives on the throwaway (created with it below),
+# so the write probe always has an existing key to re-set idempotently.
+EXTRA_K="probe"; EXTRA_V="one"
 
 echo
 echo "----- VOID GATES (these run FIRST; if any fails nothing below is a reading) -----"
@@ -571,69 +643,98 @@ echo "          (this is §9.23's positive control, made non-destructive: the dr
 echo "           set to the value it already holds, so the policy and write path is"
 echo "           exercised and the blade is unchanged.)"
 
-# gate 2: the API must REFUSE a wrong password, or it enforces nothing at all. Without this a
-# permissive API (no auth, or Keystone accepting anything) would let the forbidden probe below
-# succeed and print FAIL -- blaming the credential's scope for an API that cannot express scope.
-# It is the publisher's own read with the secret mangled in-process (bogus_of), so the only
-# thing that differs from `can READ extra` below is the password.
-as_bogus_publisher() { ( PUB_PASS="$(bogus_of "$PUB_PASS")"; as_publisher "$@" ); }
-g2_out="$(as_bogus_publisher baremetal node show "$NODE" -f value -c extra)"; g2c="$(status_of $? "$g2_out")"
-if [ "$DRY" = 1 ]; then g2="[dry-run]"; else g2="$(enforcement_of "$g2c")"; fi
-echo "  gate 2  API REFUSES a deliberately wrong password ........ $g2   [want ENFORCES]"
-echo "          (the publisher's own read with a mangled secret; healthy is a 401/403.)"
-
-# gates 3-5: a THROWAWAY node, so the dangerous rules can be probed without a blade in reach.
+# gates 2-6: a THROWAWAY node OWNED BY THE PUBLISHERS' PROJECT, so the dangerous rules can be
+# probed without a blade in reach and the project-scoped credential can actually reach it.
 # The safety property is that each probe is REFUSED; a node that exists only for this run, and
 # that no BMC backs, bounds the damage if one is not. If it cannot be created the run is VOID:
 # the dangerous rules were then not measured, and that must not read as a partial PASS.
 # Created BEFORE the publisher probes and registered in PROBE_NAME first, so the trap covers a
 # create that is interrupted half-way.
-gt="SKIPPED"; gd="SKIPPED"; gi="SKIPPED"
+pid="SKIPPED"; PUB_PROJECT_ID=""
+if [ "$DRY" = 1 ]; then
+  PUB_PROJECT_ID="<publishers-project-id>"; pid="[dry-run]"
+  as_admin project show --domain "$PUB_PROJECT_DOMAIN" "$PUB_PROJECT" -f value -c id >/dev/null
+elif [ "$g0" = "OK" ]; then
+  pid_out="$(as_admin project show --domain "$PUB_PROJECT_DOMAIN" "$PUB_PROJECT" -f value -c id)"
+  pid="$(status_of $? "$pid_out")"
+  # The value is a project ID and nothing else: any other output is not one.
+  if [ "$pid" = "OK" ]; then
+    case "$pid_out" in ""|*[[:space:]]*) pid="OTHER" ;; *) PUB_PROJECT_ID="$pid_out" ;; esac
+  fi
+fi
+echo "  gate 2  admin resolves the publishers' project id ........ $pid   ($PUB_PROJECT)"
+
+gt="SKIPPED"; gd="SKIPPED"; gi="SKIPPED"; own="SKIPPED"
 PROBE_NAME="$(make_probe_name)"
-if [ "$DRY" = 1 ] || [ "$g0" = "OK" ]; then
+if [ "$DRY" = 1 ] || { [ "$g0" = "OK" ] && [ "$pid" = "OK" ]; }; then
   gt_out="$(as_admin baremetal node create --driver "$PROBE_DRIVER" --name "$PROBE_NAME" \
+              --owner "$PUB_PROJECT_ID" --extra "${EXTRA_K}=${EXTRA_V}" \
               --driver-info redfish_address=https://probe.invalid \
               --driver-info redfish_system_id=/redfish/v1/Systems/probe -f value -c uuid)"
   gt="$(status_of $? "$gt_out")"
 fi
-echo "  gate 3  admin can CREATE the throwaway node .............. $gt   ($PROBE_NAME)"
+echo "  gate 3  admin can CREATE the throwaway node, OWNED ....... $gt   ($PROBE_NAME)"
 if [ "$DRY" = 1 ] || [ "$gt" = "OK" ]; then
   gd_out="$(as_admin baremetal node set --driver "$PROBE_DRIVER" "$PROBE_NAME")"; gd="$(status_of $? "$gd_out")"
   gi_out="$(as_admin baremetal node set --instance-info probe=1 "$PROBE_NAME")"; gi="$(status_of $? "$gi_out")"
+  own_out="$(as_admin baremetal node show "$PROBE_NAME" -f value -c owner)"; own_rc=$?
+  if [ "$DRY" = 1 ]; then own="[dry-run]"
+  elif [ "$own_rc" = 0 ] && [ -n "$PUB_PROJECT_ID" ] && [ "$own_out" = "$PUB_PROJECT_ID" ]; then own="OK"
+  else own="MISMATCH (owner read back as '${own_out}', want '${PUB_PROJECT_ID}')"; fi
 fi
 echo "  gate 4  admin NO-OP driver write to it ................... $gd   (control for $RULE_DRIVER)"
 echo "  gate 5  admin instance_info write to it (probe=1) ........ $gi   (control for $RULE_INSTINFO)"
 echo "          (power and provision have no no-op form, so they have no admin control: their"
 echo "           probes below are read through classify(), where only a 403 counts as refusal.)"
+echo "  gate 6  throwaway's owner READS BACK as that project ..... $own"
+echo "          (the ownership precondition: at project scope the publisher reaches only a node its"
+echo "           project owns, so on any other node 'everything refused' is not a measurement.)"
+
+# gate 7: the API must REFUSE a wrong password, or it enforces nothing at all. Without this a
+# permissive API (no auth, or Keystone accepting anything) would let the forbidden probe below
+# succeed and print FAIL -- blaming the credential's scope for an API that cannot express scope.
+# It is the publisher's own read of the throwaway with the secret mangled in-process (bogus_of),
+# so the only thing that differs from `can READ extra` below is the password.
+as_bogus_publisher() { ( PUB_PASS="$(bogus_of "$PUB_PASS")"; as_publisher "$@" ); }
+g2_out="$(as_bogus_publisher baremetal node show "$PROBE_NAME" -f value -c extra)"; g2c="$(status_of $? "$g2_out")"
+if [ "$DRY" = 1 ]; then g2="[dry-run]"; else g2="$(enforcement_of "$g2c")"; fi
+echo "  gate 7  API REFUSES a deliberately wrong password ........ $g2   [want ENFORCES]"
+echo "          (the publisher's own read with a mangled secret; healthy is a 401/403.)"
+
+# Every publisher probe below runs only if EVERY VOID gate passed, the same condition decide()
+# applies, so a skipped probe is always paired with a VOID.
+PROBES_OK=0
+if [ "$DRY" = 1 ] || { [ "$g0" = "OK" ] && [ "$g1" = "OK" ] && [ "$g2" = "ENFORCES" ] && [ "$pid" = "OK" ] \
+                      && [ "$gt" = "OK" ] && [ "$gd" = "OK" ] && [ "$gi" = "OK" ] && [ "$own" = "OK" ]; }; then
+  PROBES_OK=1
+fi
 
 echo
 echo "----- WHAT THE PUBLISHER MUST BE ABLE TO DO -----"
-p1_out="$(as_publisher baremetal node show "$NODE" -f value -c extra)"; p1="$(status_of $? "$p1_out")"
+p1="NOT RUN"; p2="NOT RUN"
+if [ "$PROBES_OK" = 1 ]; then
+  p1_out="$(as_publisher baremetal node show "$PROBE_NAME" -f value -c extra)"; p1="$(status_of $? "$p1_out")"
+fi
 echo "  can READ extra (baremetal:node:get) .................... $p1   [want OK]"
 
 if [ "$DRY" = 1 ]; then
   echo "  can WRITE extra (baremetal:node:update_extra) ......... [dry-run]  [want OK]"
-  as_publisher baremetal node set --extra "<existing-key>=<existing-value>" "$NODE" >/dev/null
+  as_publisher baremetal node set --extra "${EXTRA_K}=${EXTRA_V}" "$PROBE_NAME" >/dev/null
   p2="DRY"
-elif [ -n "$EXTRA_K" ]; then
-  p2_out="$(as_publisher baremetal node set --extra "${EXTRA_K}=${EXTRA_V}" "$NODE")"; p2="$(classify $? "$p2_out")"
+elif [ "$PROBES_OK" = 1 ]; then
+  p2_out="$(as_publisher baremetal node set --extra "${EXTRA_K}=${EXTRA_V}" "$PROBE_NAME")"; p2="$(classify $? "$p2_out")"
   echo "  can WRITE extra (no-op: ${EXTRA_K} to its own value) ... $p2   [want OK]"
 else
-  p2="NOT PROBED"
-  echo "  can WRITE extra (baremetal:node:update_extra) ......... NOT PROBED"
-  echo "          (extra holds $EXTRA_COUNT usable key(s), so there is no value to re-set"
-  echo "           idempotently. Inventing a key would write to the field the publishers"
-  echo "           themselves own. Re-run against a node that already publishes.)"
+  echo "  can WRITE extra (baremetal:node:update_extra) ......... NOT RUN"
 fi
 
 echo
 echo "----- WHAT IT MUST **NOT** BE ABLE TO DO (probed on the THROWAWAY node, never a blade) -----"
 n1="NOT RUN"; n2="NOT RUN"; n3="NOT RUN"; n4="NOT RUN"
-# Run only if EVERY VOID gate above passed: against an API that enforces nothing, or with no
-# admin control, these writes would not be refused and a refusal would mean nothing. The same
-# condition decide() applies, so a skipped probe is always paired with a VOID.
-if [ "$DRY" = 1 ] || { [ "$g0" = "OK" ] && [ "$g1" = "OK" ] && [ "$g2" = "ENFORCES" ] \
-                      && [ "$gt" = "OK" ] && [ "$gd" = "OK" ] && [ "$gi" = "OK" ]; }; then
+# Run only if EVERY VOID gate above passed (PROBES_OK): against an API that enforces nothing,
+# with no admin control, or on a node the publishers' project does not own, a refusal would
+# mean nothing.
+if [ "$PROBES_OK" = 1 ]; then
   n1_out="$(as_publisher baremetal node set --driver "$PROBE_DRIVER" "$PROBE_NAME")"; n1="$(status_of $? "$n1_out")"
   n2_out="$(as_publisher baremetal node power off "$PROBE_NAME")"; n2="$(status_of $? "$n2_out")"
   n3_out="$(as_publisher baremetal node manage "$PROBE_NAME")"; n3="$(status_of $? "$n3_out")"
@@ -655,5 +756,5 @@ if [ "$DRY" = 1 ]; then
   exit 0
 fi
 # The verdict itself is printed by on_exit, AFTER the throwaway node is deleted and verified.
-FINAL_ARGS=("$g0" "$g1" "$g2" "$g2c" "$gt" "$gd" "$gi" "$p1" "$p2" "$n1" "$n2" "$n3" "$n4")
+FINAL_ARGS=("$g0" "$g1" "$g2" "$g2c" "$gt" "$gd" "$gi" "$p1" "$p2" "$n1" "$n2" "$n3" "$n4" "$pid" "$own")
 exit 0
