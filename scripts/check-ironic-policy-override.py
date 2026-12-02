@@ -1,0 +1,454 @@
+#!/usr/bin/env python3
+"""Screen an Ironic policy override (rule name -> oslo.policy check string).
+
+An override is a flat mapping, supplied as `spec.componentValues.ironic.conf.policy` or as
+a policy.yaml at /etc/ironic/policy.yaml. oslo.policy merges it over the in-code defaults,
+so only listed rules change. EVERY realistic mistake in one fails SILENTLY, and three of
+them read exactly like success:
+
+  * a misspelled rule name registers a rule nobody consults: the default stays in force
+    and nothing reports it (oslo.policy loads override names without validating them
+    against the registered rules; policy.py only LOGS redundant ones);
+  * a project NAME where a project ID belongs matches nothing, so the publisher is
+    refused on every probe -- which is what perfect scoping looks like;
+  * an EMPTY check string is TrueCheck, i.e. allow-everything. Read in oslo_policy/
+    _parser.py `_parse_text_rule`: `if not rule: return TrueCheck()` ("Empty rule means
+    always accept"), master as fetched 2026-12-02. The obvious reading is the opposite.
+    A whitespace-only string is NOT empty to that test: it tokenises to nothing, the parse
+    stack is empty, `result` raises, and the parser FAILS CLOSED (FalseCheck). Both are
+    failures here; the messages say which is which.
+
+Written without importing oslo.policy on purpose (the screen runs offline under -I).
+Exit codes: 0 pass, 1 finding, 2 nothing checked (no files, empty or unparseable file --
+deliberately NOT shared with 1), 64 usage.
+
+Opt-out for check 7: a comment line `# policy-override: allow-system-scope` in the file.
+"""
+import difflib
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+import yaml
+
+KINDS = ("role", "project_id", "system_scope", "rule", "is_admin", "domain_id", "user_id")
+NAME_RE = re.compile(r"^baremetal(:[a-z0-9_]+)+$")
+HEX_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+SUBST_RE = re.compile(r"^%\([A-Za-z_][A-Za-z0-9_.]*\)s$")
+OPT_OUT_RE = re.compile(r"^\s*#\s*policy-override:\s*allow-system-scope\s*$", re.M)
+OPT_OUT = "# policy-override: allow-system-scope"
+
+# The rule names Ironic master registers in ironic/common/policy.py, read 2026-12-02 (122).
+# A name that PASSES the shape test but is a near-miss of one of these is a typo: shape alone
+# cannot see `update_extr`. Not exhaustive across Ironic versions, so a name far from every
+# entry is a NOTE, not a failure.
+KNOWN_RULES = frozenset((
+    'baremetal:allocation:create', 'baremetal:allocation:create_pre_rbac',
+    'baremetal:allocation:create_restricted', 'baremetal:allocation:delete',
+    'baremetal:allocation:get', 'baremetal:allocation:list', 'baremetal:allocation:list_all',
+    'baremetal:allocation:update', 'baremetal:chassis:create', 'baremetal:chassis:delete',
+    'baremetal:chassis:get', 'baremetal:chassis:update', 'baremetal:conductor:get',
+    'baremetal:deploy_template:create', 'baremetal:deploy_template:delete',
+    'baremetal:deploy_template:get', 'baremetal:deploy_template:update', 'baremetal:driver:get',
+    'baremetal:driver:get_properties', 'baremetal:driver:get_raid_logical_disk_properties',
+    'baremetal:driver:ipa_continue_inspection', 'baremetal:driver:ipa_lookup',
+    'baremetal:driver:vendor_passthru', 'baremetal:events:post',
+    'baremetal:inspection_rule:create', 'baremetal:inspection_rule:delete',
+    'baremetal:inspection_rule:get', 'baremetal:inspection_rule:list_all',
+    'baremetal:inspection_rule:update', 'baremetal:node:bios:get',
+    'baremetal:node:clear_maintenance', 'baremetal:node:create',
+    'baremetal:node:create:self_owned_node', 'baremetal:node:delete',
+    'baremetal:node:delete:self_owned_node', 'baremetal:node:disable_cleaning',
+    'baremetal:node:firmware:get', 'baremetal:node:get', 'baremetal:node:get_boot_device',
+    'baremetal:node:get_console', 'baremetal:node:get_indicator_state',
+    'baremetal:node:get_states', 'baremetal:node:get:driver_info',
+    'baremetal:node:get:driver_internal_info', 'baremetal:node:get:filter_threshold',
+    'baremetal:node:get:last_error', 'baremetal:node:get:reservation',
+    'baremetal:node:history:get', 'baremetal:node:inject_nmi', 'baremetal:node:inventory:get',
+    'baremetal:node:ipa_heartbeat', 'baremetal:node:list', 'baremetal:node:list_all',
+    'baremetal:node:set_boot_device', 'baremetal:node:set_boot_mode',
+    'baremetal:node:set_console_state', 'baremetal:node:set_indicator_state',
+    'baremetal:node:set_maintenance', 'baremetal:node:set_power_state',
+    'baremetal:node:set_provision_state', 'baremetal:node:set_provision_state:clean_steps',
+    'baremetal:node:set_provision_state:service_steps', 'baremetal:node:set_raid_state',
+    'baremetal:node:set_secure_boot', 'baremetal:node:traits:delete',
+    'baremetal:node:traits:list', 'baremetal:node:traits:set', 'baremetal:node:update',
+    'baremetal:node:update_extra', 'baremetal:node:update_instance_info',
+    'baremetal:node:update_owner_provisioned', 'baremetal:node:update:chassis_uuid',
+    'baremetal:node:update:conductor_group', 'baremetal:node:update:disable_power_off',
+    'baremetal:node:update:driver_info', 'baremetal:node:update:driver_interfaces',
+    'baremetal:node:update:instance_uuid', 'baremetal:node:update:lessee',
+    'baremetal:node:update:name', 'baremetal:node:update:network_data',
+    'baremetal:node:update:owner', 'baremetal:node:update:parent_node',
+    'baremetal:node:update:properties', 'baremetal:node:update:retired',
+    'baremetal:node:update:shard', 'baremetal:node:validate', 'baremetal:node:vendor_passthru',
+    'baremetal:node:vif:attach', 'baremetal:node:vif:detach', 'baremetal:node:vif:list',
+    'baremetal:node:vmedia:attach', 'baremetal:node:vmedia:detach', 'baremetal:node:vmedia:get',
+    'baremetal:port:create', 'baremetal:port:delete', 'baremetal:port:get',
+    'baremetal:port:list', 'baremetal:port:list_all', 'baremetal:port:update',
+    'baremetal:portgroup:create', 'baremetal:portgroup:delete', 'baremetal:portgroup:get',
+    'baremetal:portgroup:list', 'baremetal:portgroup:list_all', 'baremetal:portgroup:update',
+    'baremetal:runbook:create', 'baremetal:runbook:delete', 'baremetal:runbook:get',
+    'baremetal:runbook:list', 'baremetal:runbook:list_all', 'baremetal:runbook:update',
+    'baremetal:runbook:update:owner', 'baremetal:runbook:update:public',
+    'baremetal:runbook:use', 'baremetal:shards:get', 'baremetal:volume:create',
+    'baremetal:volume:delete', 'baremetal:volume:get', 'baremetal:volume:list',
+    'baremetal:volume:list_all', 'baremetal:volume:update',
+    'baremetal:volume:view_target_properties'
+))
+
+
+class ParseError(Exception):
+    pass
+
+
+def tokenize(text):
+    """Whitespace split, then peel leading '(' and trailing ')' per token, as oslo does."""
+    out = []
+    for tok in text.split():
+        lead = len(tok) - len(tok.lstrip("("))
+        out.extend("(" * lead)
+        core = tok[lead:]
+        trail = len(core) - len(core.rstrip(")"))
+        core = core[: len(core) - trail]
+        if core:
+            out.append(core)
+        out.extend(")" * trail)
+    return out
+
+
+def parse(text):
+    """Return the list of (kind, value) operands, or raise ParseError naming the token."""
+    toks = tokenize(text)
+    pos = [0]
+    atoms = []
+
+    def peek():
+        return toks[pos[0]] if pos[0] < len(toks) else None
+
+    def take():
+        t = peek()
+        pos[0] += 1
+        return t
+
+    def expr(after):
+        term(after)
+        while peek() is not None and peek().lower() == "or":
+            take()
+            term("or")
+
+    def term(after):
+        factor(after)
+        while peek() is not None and peek().lower() == "and":
+            take()
+            factor("and")
+
+    def factor(after):
+        t = take()
+        if t is None:
+            raise ParseError(f"dangling operator: the expression ends after '{after}' with no operand")
+        if t == "(":
+            if peek() == ")":
+                raise ParseError("empty parenthesised group '()'")
+            expr("(")
+            if take() != ")":
+                raise ParseError("unbalanced parentheses: a '(' is never closed")
+        elif t == ")":
+            raise ParseError(f"unbalanced parentheses: ')' after '{after}' with no matching '('")
+        elif t.lower() == "not":
+            factor("not")
+        elif t.lower() in ("and", "or"):
+            raise ParseError(f"dangling operator: '{t}' where an operand was expected (after '{after}')")
+        elif t in ("@", "!"):
+            atoms.append((t, ""))
+        else:
+            kind, sep, val = t.partition(":")
+            if not sep:
+                raise ParseError(f"token '{t}' is not an operand (no 'kind:' prefix)")
+            if kind not in KINDS:
+                raise ParseError(f"unknown operand kind '{kind}' in token '{t}' (known: {', '.join(KINDS)})")
+            if not val:
+                raise ParseError(f"operand '{t}' has an empty value")
+            atoms.append((kind, val))
+
+    if not toks:
+        raise ParseError("no tokens")
+    expr("start")
+    leftover = peek()
+    if leftover is not None:
+        if leftover == ")":
+            raise ParseError("unbalanced parentheses: ')' with no matching '('")
+        raise ParseError(f"two operands with no operator between them: '{toks[pos[0] - 1]}' then '{leftover}'")
+    return atoms
+
+
+def check_rule(name, value, opted_out):
+    """Return (failures, notes) for one rule."""
+    fails, notes = [], []
+    if not NAME_RE.match(name):
+        fails.append(
+            f"rule name '{name}' does not look like an Ironic policy name (lowercase, colon-separated, "
+            f"starting 'baremetal:'). oslo.policy would ignore it SILENTLY rather than reject it -- the "
+            f"default would stay in force -- so this screen is the only thing that can catch it")
+    elif name not in KNOWN_RULES:
+        near = difflib.get_close_matches(name, sorted(KNOWN_RULES), n=1, cutoff=0.85)
+        if near:
+            fails.append(
+                f"rule name '{name}' is not a rule Ironic registers but is one edit from '{near[0]}'. "
+                f"oslo.policy would ignore the misspelling SILENTLY rather than reject it -- the default "
+                f"would stay in force")
+        else:
+            notes.append(f"rule name '{name}' is not in the screen's list of Ironic rules (read 2026-12-02); "
+                         f"if it is a misspelling oslo.policy ignores it SILENTLY")
+    if value is None:
+        fails.append(f"'{name}' is null (a key with no value); that is not a check string and is not "
+                     f"guaranteed to deny. Write '!' if deny-all is meant")
+        return fails, notes
+    if not isinstance(value, str):
+        fails.append(f"'{name}' value is a {type(value).__name__} ({value!r}), not a string")
+        return fails, notes
+    stripped = value.strip()
+    if value == "":
+        fails.append(f"'{name}' is the EMPTY string: oslo.policy reads an empty check as allow-everything "
+                     f"(TrueCheck), the opposite of 'no rule, so nothing permitted'. Write '!' to deny")
+        return fails, notes
+    if not stripped:
+        fails.append(f"'{name}' is whitespace-only: not a valid rule. oslo.policy reads the EMPTY string as "
+                     f"allow-everything; this parses to nothing and fails closed (deny) by accident -- "
+                     f"either way it is wrong. Write '!' to deny")
+        return fails, notes
+    if stripped == "@":
+        fails.append(f"'{name}' is a bare '@', which allows everyone unconditionally")
+        return fails, notes
+    if stripped == "!":
+        notes.append(f"'{name}' is '!': a DELIBERATE DENY-ALL (nobody can do this) -- confirm that is intended")
+        return fails, notes
+    try:
+        atoms = parse(value)
+    except ParseError as e:
+        fails.append(f"'{name}': check string does not parse: {e}")
+        return fails, notes
+    for kind, val in atoms:
+        if kind == "project_id" and not (HEX_ID_RE.match(val) or SUBST_RE.match(val)):
+            hint = ""
+            if re.fullmatch(r"[0-9a-fA-F]+", val):
+                hint = " (it is hex, but not 32 LOWERCASE hex characters)"
+            fails.append(
+                f"'{name}': project_id:{val} is neither a 32-character lowercase hex project ID nor a "
+                f"%(...)s substitution{hint}. Ironic compares against the project ID; a project NAME "
+                f"matches nothing, and the symptom -- the publisher refused on every probe -- reads as "
+                f"correct scoping")
+        if kind == "system_scope" and val == "all" and not opted_out:
+            fails.append(
+                f"'{name}': system_scope:all WIDENS rather than narrows -- at system scope a role satisfies "
+                f"the first clause of essentially every baremetal rule, so this grants far more than it "
+                f"appears to. If that is really meant, add the line '{OPT_OUT}' to the file")
+    return fails, notes
+
+
+class _Loader(yaml.SafeLoader):
+    """SafeLoader that records duplicate mapping keys (safe_load keeps only the last)."""
+    dups = None
+
+
+def _construct(loader, node):
+    seen = set()
+    if loader.dups is None:
+        loader.dups = []
+    for k, _ in node.value:
+        key = loader.construct_object(k, deep=True)
+        try:
+            if key in seen:
+                loader.dups.append(key)
+            seen.add(key)
+        except TypeError:
+            pass
+    return yaml.SafeLoader.construct_mapping(loader, node, deep=True)
+
+
+_Loader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _construct)
+
+
+def check_file(path):
+    """Return (status, rules, fails, notes); status 'ok' or 'void' (void: notes hold the reason)."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+    except (OSError, UnicodeDecodeError) as e:
+        return "void", 0, [], [f"{path}: unreadable: {e}"]
+    loader = _Loader(text)
+    try:
+        doc = loader.get_single_data()
+    except yaml.YAMLError as e:
+        return "void", 0, [], [f"{path}: not parseable as YAML: {str(e).splitlines()[0]}"]
+    finally:
+        loader.dispose()
+    if doc is None or doc == {}:
+        return "void", 0, [], [f"{path}: empty (no rules), so nothing was checked"]
+    if not isinstance(doc, dict):
+        kind = "a list" if isinstance(doc, list) else f"a {type(doc).__name__}"
+        return "ok", 0, [f"{path}: top level is {kind}, not a mapping of rule name to check string"], []
+    fails, notes = [], []
+    for d in loader.dups or []:
+        fails.append(f"{path}: duplicate key '{d}': YAML keeps only the LAST, silently dropping the earlier rule")
+    opted_out = bool(OPT_OUT_RE.search(text))
+    for k, v in doc.items():
+        if not isinstance(k, str):
+            fails.append(f"{path}: key {k!r} is a {type(k).__name__}, not a string")
+            continue
+        if isinstance(v, dict):
+            fails.append(f"{path}: '{k}' is a nested mapping, not a check string")
+            continue
+        f_, n_ = check_rule(k, v, opted_out)
+        fails += [f"{path}: {m}" for m in f_]
+        notes += [f"{path}: {m}" for m in n_]
+    return "ok", len(doc), fails, notes
+
+
+def run(paths):
+    if not paths:
+        print("VOID -- no files given, so nothing was checked")
+        return 2
+    nfiles = nrules = 0
+    all_fails, all_notes, voids = [], [], []
+    for p in paths:
+        status, n, fails, notes = check_file(p)
+        if status == "void":
+            voids += notes
+            continue
+        nfiles += 1
+        nrules += n
+        all_fails += fails
+        all_notes += notes
+    for m in all_notes:
+        print(f"  NOTE  {m}")
+    for m in voids:
+        print(f"  VOID  {m}")
+    for m in all_fails:
+        print(f"  FAIL  {m}")
+    tally = f"{nfiles} file(s), {nrules} rule(s) checked"
+    if all_fails:
+        print(f"FAIL -- {tally}; {len(all_fails)} problem(s)")
+        return 1
+    if voids or nrules == 0:
+        print(f"VOID -- {tally}; {len(voids)} file(s) could not be checked")
+        return 2
+    print(f"PASS -- {tally}")
+    return 0
+
+
+GOOD_ID = "3f2a9c41d8e7406b9a15c0d2e4f6a8b1"
+GOOD = f'"baremetal:node:update_extra": "role:member and project_id:{GOOD_ID}"\n'
+
+
+def self_test():
+    asserts = 0
+    failed = []
+    here = os.path.abspath(__file__)
+
+    def sh(content, args=None):
+        with tempfile.TemporaryDirectory() as d:
+            paths = []
+            if content is not None:
+                p = os.path.join(d, "p.yaml")
+                with open(p, "w") as f:
+                    f.write(content)
+                paths = [p]
+            r = subprocess.run([sys.executable, "-I", here] + (paths if args is None else args),
+                               capture_output=True, text=True)
+            return r.returncode, r.stdout
+
+    def expect(label, content, rc, *needles, absent=(), args=None):
+        nonlocal asserts
+        got_rc, out = sh(content, args)
+        checks = [(got_rc == rc, f"exit {got_rc}, want {rc}")]
+        checks += [(n in out, f"message lacks {n!r}") for n in needles]
+        checks += [(n not in out, f"message wrongly contains {n!r}") for n in absent]
+        bad = []
+        for ok, why in checks:
+            asserts += 1
+            if not ok:
+                bad.append(why)
+        print(f"  {label:<66} {'ok' if not bad else 'FAILED'}")
+        if bad:
+            failed.append(label)
+            print(f"      {bad}\n      output: {out.strip()}")
+
+    expect("intended rule, real-looking 32-hex ID -> PASS", GOOD, 0, "PASS -- 1 file(s), 1 rule(s) checked")
+    expect("substitution %(node.owner)s accepted",
+           '"baremetal:node:update_extra": "role:member and project_id:%(node.owner)s"\n', 0, "PASS")
+    expect("1 list at top level", "- a\n- b\n", 1, "top level is a list")
+    expect("1 nested mapping value", '"baremetal:node:get":\n  x: y\n', 1, "nested mapping")
+    expect("1 non-string value", '"baremetal:node:get": 5\n', 1, "int (5)")
+    expect("1 null value", '"baremetal:node:get":\n', 1, "null (a key with no value)")
+    expect("1 duplicate key", GOOD + GOOD, 1, "duplicate key")
+    expect("2 misspelled rule name", '"baremetal:node:update_extr": "role:member"\n', 1,
+           "one edit from 'baremetal:node:update_extra'", "ignore the misspelling SILENTLY rather than reject it")
+    expect("2 unregistered name far from any rule is a NOTE, not a failure",
+           '"baremetal:node:zzz_future_rule": "role:member"\n', 0, "NOTE", "not in the screen's list", "PASS")
+    expect("2 name without baremetal: prefix", '"node:update_extra": "role:member"\n', 1,
+           "does not look like an Ironic policy name", "ignore it SILENTLY rather than reject it")
+    expect("2 uppercase / single segment", '"Baremetal": "role:member"\n', 1,
+           "does not look like an Ironic policy name")
+    expect("3 unbalanced: unclosed (", '"baremetal:node:get": "(role:member and role:reader"\n', 1,
+           "a '(' is never closed")
+    expect("3 unbalanced: stray )", '"baremetal:node:get": "role:member)"\n', 1, "')' with no matching '('")
+    expect("3 dangling trailing operator", '"baremetal:node:get": "role:member and"\n', 1, "ends after 'and'")
+    expect("3 dangling leading operator", '"baremetal:node:get": "or role:member"\n', 1,
+           "'or' where an operand was expected")
+    expect("3 unknown operand kind", '"baremetal:node:get": "grup:admins"\n', 1, "unknown operand kind 'grup'")
+    expect("3 empty parenthesised group", '"baremetal:node:get": "role:member and ()"\n', 1,
+           "empty parenthesised group")
+    expect("3 two operands, no operator", '"baremetal:node:get": "role:member role:reader"\n', 1,
+           "no operator between them")
+    expect("3 nested parens + not parse fine",
+           '"baremetal:node:get": "not (role:a or (role:b and rule:c))"\n', 0, "PASS")
+    expect("4 empty string is allow-everything", '"baremetal:node:get": ""\n', 1,
+           "EMPTY string", "allow-everything")
+    expect("4 whitespace-only", '"baremetal:node:get": "   "\n', 1, "whitespace-only")
+    expect("5 bare @", '"baremetal:node:get": "@"\n', 1, "bare '@'", "allows everyone")
+    expect("5 bare ! passes but is reported", '"baremetal:node:get": "!"\n', 0, "DELIBERATE DENY-ALL", "PASS")
+    expect("6 project NAME instead of ID",
+           '"baremetal:node:update_extra": "role:member and project_id:ironic-publishers"\n', 1,
+           "project_id:ironic-publishers", "project NAME", "matches nothing", "refused on every probe")
+    expect("6 uppercase hex ID", f'"baremetal:node:update_extra": "project_id:{GOOD_ID.upper()}"\n', 1,
+           "not 32 LOWERCASE hex")
+    expect("6 31-char hex ID", f'"baremetal:node:update_extra": "project_id:{GOOD_ID[:-1]}"\n', 1,
+           "neither a 32-character")
+    expect("7 system_scope:all widens",
+           '"baremetal:node:update_extra": "role:member and system_scope:all"\n', 1, "WIDENS", OPT_OUT)
+    expect("7 system_scope:all with the opt-out marker -> PASS",
+           OPT_OUT + '\n"baremetal:node:update_extra": "role:member and system_scope:all"\n', 0, "PASS")
+    expect("exit 2, not 1: empty file", "", 2, "VOID", absent=("FAIL",))
+    expect("exit 2, not 1: comment-only file", "# nothing\n", 2, "VOID", absent=("FAIL",))
+    expect("exit 2, not 1: malformed YAML", "a: [unclosed\n", 2, "not parseable as YAML", absent=("FAIL",))
+    expect("exit 2, not 1: no files", None, 2, "no files given", absent=("FAIL",))
+    expect("exit 2, not 1: missing file", None, 2, "unreadable", absent=("FAIL",),
+           args=["/nonexistent/policy.yaml"])
+    expect("exit 64: unknown flag is a usage error, not a run", None, 64, args=["--selftst"])
+    print(f"selftest: {asserts} assertions, {len(failed)} failure(s)")
+    return 1 if failed else 0
+
+
+def main(argv):
+    # Takes positional FILE arguments, so it cannot refuse unknown args wholesale: it refuses
+    # anything flag-shaped instead (`--` or a single `-`), so a mistyped mode flag is a usage
+    # error rather than a file name that "was not readable" (exit 2, which reads as VOID).
+    _MODES = ("--selftest", "--self-test")
+    flags = [a for a in argv if a.startswith("--") or a.startswith("-")]
+    if flags:
+        if len(argv) == 1 and argv[0] in _MODES:
+            rc = self_test()
+            if rc == 0:
+                print("  self-test: OK (the screen demonstrably still fails on bad input)")
+            return rc
+        sys.stderr.write("usage: check-ironic-policy-override.py FILE.yaml [FILE.yaml ...] | --self-test\n")
+        sys.stderr.write(f"refusing unrecognised argument(s): {' '.join(flags)}\n")
+        return 64
+    return run(argv)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

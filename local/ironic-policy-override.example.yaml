@@ -1,0 +1,11 @@
+# Ironic policy override: narrows ONE rule so a publisher credential can only edit `extra`
+# on nodes its own project owns. oslo.policy merges this over the in-code defaults, so only
+# the rule listed here changes.
+#
+# SUBSTITUTE the 32 zeros below with the publishers' project ID -- the 32-character
+# lowercase hex ID from `openstack project show`, NOT the project's name. Ironic compares
+# against the token's project ID; a name matches nothing, so every probe is refused, which
+# looks exactly like correct scoping.
+#
+# Screened by scripts/check-ironic-policy-override.py (make check-policy-override).
+"baremetal:node:update_extra": "role:member and project_id:00000000000000000000000000000000"
