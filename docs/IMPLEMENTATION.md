@@ -3483,3 +3483,225 @@ two-outcome shape this repo keeps finding. Separately, `PROBE_599` is delivered 
 it in the pod spec returned "(not in the pod spec)" for a controller that *did* have
 it. The ConfigMap check is the one that discriminates; the pod-spec check contributed
 nothing and would have read as a failure on its own.
+
+### §9.25 — blade publishers hold no Ironic credential: the override route is closed, the mailbox moves
+
+Written 2026-12-02. This records a dead end and the design chosen instead, so that the next
+person does not re-walk the dead end. It changes no code. Every earlier measurement in §9.10
+and §9.23 stands; this section says what they now rest on.
+
+Throughout, three words are used strictly. **Measured** means a reading taken with an
+instrument that is named. **Read** means taken from a comment or a file and not exercised.
+**Assumed** means neither.
+
+#### What stays true from the old route
+
+§9.8's finding is unchanged and is still the reason any of this matters: a config drive is
+readable from `node.instance_info`, so a credential baked into it is readable by anyone who
+can read the node. §9.10 set out to replace the Keystone **admin** password that the
+publishers carry with a scoped one. The goal stands. Only the means is withdrawn.
+
+#### Fact 1 (measured, §9.10): the scoped credential is not least privilege
+
+A project-scoped `member` on the project that **owns** a node was measured powering that node
+off. A driver change was FORBIDDEN in the same run, which is the within-run control that the
+probe can detect a refusal. The provision and `instance_info` probes returned `OTHER` and are
+**not** measurements (§9.10 says why and what was fixed in the verifier). Cited, not
+re-derived.
+
+#### Fact 2 (read, not measured): the open set is larger than three rules
+
+An upstream audit, in PR #174, says roughly 21 further mutating rules admit an owner-project
+`member`, among them `baremetal:node:update:driver_info` (rewrites the BMC address and
+credentials) and `baremetal:node:vmedia:attach` (mounts media on the BMC and boots chosen
+code). That audit is a **candidate set read from Ironic master**. It is not a measurement of
+the running build, and the running build is not yet identified (next fact). Treat it as the
+reason to distrust a three-rule override, not as a count to quote.
+
+#### Fact 3 (measured 2026-12-02): the Ironic the credential reaches is not ours
+
+From the lab, with the admin credential:
+
+```
+openstack catalog show baremetal -> ironic    internal+public  http://172.19.74.1:6385   region eu-it-1
+openstack catalog show identity  -> keystone  internal+public  http://172.19.74.1:5000   region eu-it-1
+full catalog: glance image / keystone identity / ironic baremetal
+```
+
+Both endpoints are a **host** address and port, not a cluster-internal service name. Three
+things follow, and the first is the one that matters.
+
+- **The override route is blocked on an unknown owner, not on a technical step.** A policy
+  override would have to be applied to a host install that nobody here has identified. Diego
+  does not know who installed it. The OpenStack-deployment side has a standing instruction
+  not to probe that address, and nothing in their records attributes it to the blueprint.
+  No one in a position to mount a `policy.yaml` there has been found.
+- The OpenStack blueprint's `spec.componentValues.ironic.conf.policy` route does not apply.
+  Its discriminator is exactly this: a cluster-internal service name means a blueprint-style
+  install, a host IP and port means a host install. This is the second kind.
+- This repo's own in-cluster `deploy/ironic` from `local/ironic-standalone.yaml` is a
+  **third, different** Ironic, and nothing measures it with these credentials: it runs
+  `auth_strategy = noauth` (`local/ironic.conf:6,43`).
+
+**`local/ironic.conf` never lied.** It accurately describes the in-cluster Ironic. The error
+was reading one system's configuration while measuring another system's behaviour. That is
+the same shape as the 2026-11-28 finding that the API pod's `/etc/ironic/ironic.conf` was not
+the live configuration, one level out: there the file was the wrong source for the right
+system, here it was the right source for the wrong system. The standing rule is unchanged and
+now has a second clause: read policy from the running Ironic that the credential reaches, and
+first establish which Ironic that is (`catalog show baremetal`).
+
+(Read, and unproven: `docs/KUBERNETES-CLUSTER.md` serves the blade image from
+`http://172.19.74.1:8089`, the same host. That suggests the address is the lab host itself.
+It does not say who installed Ironic on it.)
+
+#### Fact 4 (read, NOT measured): the network decides the replacement
+
+`scripts/ironic-node-extra-bridge.py`'s docstring, verbatim: the bare-metal blade *"can reach
+Ironic over its OOB network but CAN'T reach the management cluster's API (the lab's wg tunnel
+only routes management-cluster -> lab, not the reverse)"*. `publish-join.sh`'s header repeats
+it. The publishers write `node.extra` because of it: **Ironic is the only mailbox both sides
+can reach.** The polling sidecar exists for the same reason.
+
+This is a claim read from those comments and inferred from the existence of the sidecar. The
+routing has not been measured by whoever wrote this section, who had neither the lab nor a
+blade. **One thing in the repo qualifies it.** `publish-drain-kubeconfig.sh`'s header records
+that its predecessor POSTed to `198.51.100.5:8443` and got a *refused* connection, measured
+2026-11-04, and says "the ADDRESS still routes". A refusal is an answer from a host, which a
+timeout is not, so on that date a blade could at least reach a proxy-pod address on the lab
+side that fronted the management API. That was a pod since removed, so it neither confirms
+nor refutes the docstring today. It does mean the docstring is not the whole story, and the
+open questions below say what to measure.
+
+#### The decision, and what it forces
+
+**Blade publishers hold no Ironic credential.** They write their reading to a surface we
+own, and the operator's existing credential makes the single Ironic write.
+
+The consequence is derived, not chosen:
+
+1. The blade cannot reach the management cluster (fact 4, read). So the surface we own cannot
+   be on the management side; if it were, the blade could not deliver to it.
+2. The blade can reach the lab (it reaches Ironic there today). So the surface **sits on the
+   lab side**, reachable from the blade.
+3. The management side can already pull from the lab. `ironic-node-extra-bridge.py` does
+   exactly that: it GETs from Ironic and PATCHes the Node CR. So replacing the mailbox is a
+   change of *which* lab-side endpoint the management side polls. It is not a new direction
+   of traffic, and it needs no new route.
+
+**The consequence that is the real prize.** Once the mailbox is ours, these keys **need not
+pass through `node.extra` at all.** They live in Ironic only because Ironic was the one
+reachable mailbox. Several of them are secrets (`cert_key`, `kubeadm_join`,
+`drain_kubeconfig`) and are today readable by every reader of the node, which is the exposure
+§9.8 describes for the config drive, repeated in a second field. Moving them out of Ironic
+removes that exposure in addition to removing the cloud-admin password.
+
+**The assumption that qualifies "no credential".** The blade will still need **some**
+credential for our own receiver; a receiver that accepts anyone's write is not a design. The
+point of the decision is that this credential is **not an Ironic credential and not a cloud
+admin one.** A per-node token that accepts only that node's own reading has a blast radius of
+one node's metadata, against today's cloud-admin password with a blast radius of the cloud.
+That scope is a claim until measured. It becomes verifiable in the spirit of
+`scripts/verify-publisher-scope.sh`: with node A's token the receiver must **accept** A's
+reading (the positive control that the path works), **refuse** a write for node B, **refuse**
+a read of A's or B's stored value, and **refuse** a wrong token, with the wrong-token refusal
+proved in the same run so that the other refusals are readings and not breakage. Those
+outcomes need distinct exit codes, and a VOID must differ from a FAIL.
+
+#### The publishers affected: five, not six, and not files on disk
+
+§9.10 names five. A request for this section stated that six exist on disk. Counting with
+`/usr/bin/grep` (never bare `grep`, which is shadowed by ugrep and silently skips
+gitignored paths):
+
+```
+/usr/bin/grep -nE '^\s*- path: .*\.sh' charts/kubernetes-cluster/templates/_helpers.tpl
+/usr/bin/grep -nE 'ironicAuth\.(password|username)' charts/kubernetes-cluster/templates/_helpers.tpl
+git ls-files | /usr/bin/grep -E 'publish|resolve-node'
+```
+
+- **Five** scripts are defined that talk to Ironic: `publish-join.sh`, `publish-stage.sh`,
+  `publish-deployed-hash.sh`, `publish-drain-kubeconfig.sh`, `resolve-node-extra.sh`. The
+  earlier count of five was **correct**, and the sixth name is not live.
+- **None is a file on disk.** `git ls-files` finds none of them. Each is a cloud-init
+  `write_files` entry inside `charts/kubernetes-cluster/templates/_helpers.tpl`, rendered into
+  the config drive. Anything that greps for a script by file name finds nothing.
+- The sixth name, `publish-workload-kubeconfig.sh`, **was removed in v0.13.25**. It survives
+  only in comments (`_helpers.tpl`, the `publish-drain-kubeconfig.sh` header; a `Makefile`
+  comment at line 1183). Counting comments as scripts gives six.
+- The template embeds the Keystone username and password at **five** sites, one per script
+  (`ironicAuth.password` at `_helpers.tpl:824, 1040, 1264, 1361, 1843`; the last three inside
+  an inline `AUTH_BODY`). This is a count of template sites. It is not a re-derivation of
+  §9.8's "three plaintext copies", which counts copies in a deployed config drive.
+
+Every one of them authenticates with `scope: {system: {all: true}}`, i.e. system scope.
+
+#### What each publisher writes, and whether the bridge propagates it
+
+Read from `_helpers.tpl` and `scripts/ironic-node-extra-bridge.py` (`EXTRA_KEYS`). Nothing
+here was exercised for this section.
+
+| Script | Direction | `node.extra` key | Bridge `EXTRA_KEYS` |
+|---|---|---|---|
+| `publish-join.sh` | write | `kubeadm_join` | yes |
+| `publish-join.sh` | write, if `/etc/kubernetes/cert-key` exists | `cert_key` | yes |
+| `publish-join.sh` | write, if `/etc/kubernetes/etcd-ip` exists | `etcd_ip` | yes |
+| `publish-join.sh` | write, if `/etc/kubernetes/cp-endpoint` exists | `cp_endpoint` | yes |
+| `publish-stage.sh` | write | `cp_stage` | yes |
+| `publish-deployed-hash.sh` | write | `deployed_configdrive_hash` | **no, by design** |
+| `publish-drain-kubeconfig.sh` | write | `drain_kubeconfig` | yes |
+| `resolve-node-extra.sh` | **read** the bootstrap CP's `extra` | `cp_endpoint`, `etcd_ip` | n/a |
+
+Three things in that table matter for the design.
+
+- `deployed_configdrive_hash` is deliberately **not** mirrored by the bridge (its own
+  comment explains why), yet `baremetal-host` reads `spec.extra.deployed_configdrive_hash`
+  from the CR. Which of the two is current is not established here and is not this
+  section's question; a receiver must not silently change which one is true.
+- `drain_kubeconfig` is a **long-lived, drain-scoped ServiceAccount token** (its header says
+  it deliberately does not expire). It is the one key whose value is a standing credential.
+- `resolve-node-extra.sh` is a **reader**, run by replica CPs and workers against the
+  bootstrap CP's published values. A mailbox change therefore has two sides, and the read
+  path (blade to wherever the value now lives) needs the same no-Ironic-credential
+  treatment as the write path. It is the half most likely to be forgotten.
+
+#### What is explicitly NOT decided
+
+These are open. No answer is invented here.
+
+- **The receiver's protocol and identity scheme.** Not chosen: whether it is an HTTP
+  endpoint, an object store, or something else, and how a blade is identified to it.
+- **One receiver per lab, or per cluster.** Not chosen. Per lab reuses one deployment and
+  needs per-node isolation inside it; per cluster narrows what a stolen token can reach and
+  multiplies what must be deployed and kept alive.
+- **How the per-node token is delivered without recreating the config-drive problem.** This
+  is the hard one. §9.8's finding is that the config drive is readable from
+  `node.instance_info`. A token delivered there is as exposed as the password was, only
+  smaller in blast radius. Whether that is acceptable, or whether the token must come from
+  a source the blade can reach only once and that is not readable afterwards, is open.
+- **What happens to keys already in `node.extra` on live nodes.** Not decided: whether they
+  are left to expire with the node, cleared by the operator, or double-written during a
+  migration. Until they are gone, the exposure in "the prize" above is still present.
+- **Whether a blade can reach anything on the management side today.** Fact 4 is read, and
+  the 2026-11-04 refusal above says it is at least not simply false. A measurement from a
+  blade (or from the lab host in the blade's network position) would settle it. The design
+  does not depend on the answer, but it is the one claim here that could be wrong.
+
+#### Do not re-walk this: three routes now closed
+
+1. **The single `update_extra` override.** Wrong rule. `update_extra`'s default already
+   admits the owner-project `member`, so it cannot remove a permission that
+   `baremetal:node:set_power_state` grants. Closed by the §9.10 correction.
+2. **The three-rule override** (`set_power_state`, `set_provision_state`,
+   `update_instance_info`, each minus its `member` clause). Incomplete. Per the audit in #174
+   (read, a candidate set) roughly 21 further mutating rules admit the same principal,
+   including BMC credential rewrite and virtual media. Three rules close three of them.
+3. **Any policy override at all.** The Ironic the credential reaches is a host install that
+   nobody here installed or can identify (fact 3, measured). There is no known place to put
+   the file and no known person to ask. `scripts/check-ironic-policy-override.py` and
+   `local/ironic-policy-override.example.yaml` remain valid screens of a file, but there is
+   currently nothing to apply that file to.
+
+If the owner of the host Ironic is found, route 3 reopens as a *hardening* of that Ironic,
+and it is still not a substitute for removing the credential from the blade: a policy file
+narrows what a stolen credential can do, whereas no credential leaves nothing to steal.
