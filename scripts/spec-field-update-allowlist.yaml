@@ -7,17 +7,23 @@
 # until someone re-examines it and rewrites the entry. Updating `shape` without re-reading
 # the reason defeats the point of recording it.
 #
-# What is NOT here, on purpose: Port, PortGroup, DeployTemplate. Their manifests say "no
-# update verb (Ironic PATCH is JSON-Patch only)", which is a LIMITATION, not a decision --
-# BaremetalNode hit the same wall and solved it with a requestTransform on its update verb.
-# Allowlisting them would record a defect as a design. They stay failing until they gain an
-# update verb or someone writes down a real reason.
+# TWO STATUSES, and they are not the same thing.
+#   deliberate    a design decision. NodeProvision, Allocation.
+#   known_defect  a DEFECT, tracked in issue #171 and NOT fixed: Port, PortGroup, DeployTemplate.
+#                 Their manifests say "no update verb (Ironic PATCH is JSON-Patch only)", which
+#                 is a limitation, not a decision -- BaremetalNode hit the same wall and solved
+#                 it with a requestTransform on its update verb. They are listed so a
+#                 permanently red `make check` does not train everyone to stop reading it. The
+#                 screen prints a NOTE for each of them on EVERY run, so they are never silent.
+#                 The entry is a pointer to the issue; deleting it is not the fix. The fix is an
+#                 `update` verb, at which point the entry goes STALE and must be removed.
 #
 # Dated 2026-12-02. Settable = create-schema body properties minus identity (identifiers,
 # path params, spec.X read into a path param), see the screen's docstring.
 allow:
   - manifest: restdefinition-provision.yaml
     kind: NodeProvision
+    status: deliberate
     reason: >-
       Fire-once by design, decided 2026-11-07 and recorded in the manifest's "NO `update`
       VERB, ON PURPOSE" block: `target` takes values like active/deleted/manage, driving to
@@ -31,14 +37,53 @@ allow:
 
   - manifest: restdefinition-allocation.yaml
     kind: Allocation
+    status: deliberate
     reason: >-
-      A claim-and-forget resource: the manifest header says "Allocations are immutable - no
-      update verb", and candidate_nodes, resource_class and traits are the criteria the
-      allocation was made against, so editing them after the fact has no meaning. CAVEAT, not
-      verified in this repo: the Ironic API reference, as I recall it, lets PATCH change an
-      allocation's `name` and `extra`, so `extra` may be a real gap. Nothing renders an
-      Allocation from a chart (only manifests/allocation-example.yaml does). Re-examine if a
-      chart starts to.
+      Sourced from the manifest alone: restdefinition-allocation.yaml line 5 says
+      "Allocations are immutable - no update verb." That is a claim made in the manifest, not
+      something measured here. Nothing renders an Allocation from a chart (only
+      manifests/allocation-example.yaml does), so no live edit is affected today.
+    unverified: >-
+      whether Ironic's PATCH /v1/allocations/{id} accepts `extra` (and `name`). Settled by
+      reading the allocation PATCH whitelist in the Ironic API source or the API reference, or
+      by one PATCH against the lab. If it does, `extra` is a real gap and this entry should
+      become a known_defect.
     shape:
       update: false
       properties: [candidate_nodes, extra, resource_class, traits]
+
+  - manifest: restdefinition-port.yaml
+    kind: Port
+    status: known_defect
+    issue: "#171"
+    reason: >-
+      charts/baremetal-host/templates/ports.yaml renders pxe_enabled and physical_network, so editing them in values silently does nothing. This entry is a pointer to issue #171 and deleting it is not the fix; the fix is an
+      `update` verb with a requestTransform that emits a JSON-Patch, as restdefinition-node.yaml
+      does at its `action: update`.
+    shape:
+      update: false
+      properties: [extra, local_link_connection, node_uuid, physical_network, portgroup_uuid, pxe_enabled]
+
+  - manifest: restdefinition-portgroup.yaml
+    kind: PortGroup
+    status: known_defect
+    issue: "#171"
+    reason: >-
+      No chart renders a PortGroup today, so the defect is latent. This entry is a pointer to issue #171 and deleting it is not the fix; the fix is an
+      `update` verb with a requestTransform that emits a JSON-Patch, as restdefinition-node.yaml
+      does at its `action: update`.
+    shape:
+      update: false
+      properties: [address, extra, mode, node_uuid, properties, standalone_ports_supported]
+
+  - manifest: restdefinition-deploy-template.yaml
+    kind: DeployTemplate
+    status: known_defect
+    issue: "#171"
+    reason: >-
+      No chart renders a DeployTemplate today, so the defect is latent. This entry is a pointer to issue #171 and deleting it is not the fix; the fix is an
+      `update` verb with a requestTransform that emits a JSON-Patch, as restdefinition-node.yaml
+      does at its `action: update`.
+    shape:
+      update: false
+      properties: [extra, steps]

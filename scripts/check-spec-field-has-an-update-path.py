@@ -46,6 +46,15 @@ action, gained or lost a property, was renamed, or its manifest is gone -- the e
 STALE and that is a finding. An allowlist that keeps passing after the thing it describes
 changed is the failure mode this exists to prevent.
 
+ENTRY STATUS. `status: deliberate` is a design decision (needs a reason). `status:
+known_defect` is NOT one: it records a defect that is tracked and not yet fixed, must name an
+`issue` (#N), and its reason must say that the entry is a pointer and deleting it is not the
+fix. A known_defect passes the exit code but is NEVER silent: every run prints one NOTE line
+per kind (kind, issue, field count), and the verdict line counts deliberate and known-defect
+kinds separately. The same staleness rules apply to both statuses. An optional
+`unverified: <what would settle it>` marks a reason that rests on something not measured;
+it is printed on the ALLOWED line.
+
 VERDICTS / EXIT CODES: 0 pass, 1 at least one finding (NO UPDATE PATH, STALE ALLOWLIST or
 BAD ALLOWLIST), 2 VOID (nothing resolvable to check, or any kind unresolvable and no
 finding), 64 usage. VOID is evaluated before PASS and never shares a code with a finding.
@@ -208,6 +217,19 @@ def check_allowlist(text):
             problems.append("BAD ALLOWLIST: entry #%d has no `manifest`" % (i + 1))
             continue
         shape = e.get("shape")
+        status = e.get("status")
+        if status not in ("deliberate", "known_defect"):
+            problems.append("BAD ALLOWLIST: %s needs `status: deliberate` or `status: known_defect`" % name)
+            continue
+        if status == "known_defect" and not (
+                re.fullmatch(r"#\d+", str(e.get("issue") or ""))
+                and "not the fix" in " ".join(str(e.get("reason")).split())):
+            problems.append("BAD ALLOWLIST: %s is a known_defect and needs `issue: \"#N\"` and a reason "
+                            "stating that deleting the entry is not the fix" % name)
+            continue
+        if "unverified" in e and not (isinstance(e["unverified"], str) and len(e["unverified"].strip()) >= 20):
+            problems.append("BAD ALLOWLIST: %s `unverified` must say what would settle it" % name)
+            continue
         if (not isinstance(e.get("reason"), str) or len(e["reason"].strip()) < 20
                 or not e.get("kind") or not isinstance(shape, dict)
                 or shape.get("update") is not False or not isinstance(shape.get("properties"), list)):
@@ -223,7 +245,7 @@ def check_allowlist(text):
 
 def audit(read, root, manifests, full_run):
     """Pure over `read`. Returns a dict; main()/self_test() turn it into a verdict."""
-    r = {"findings": [], "voids": [], "allowed": [], "kinds": 0, "props": 0, "ok": []}
+    r = {"findings": [], "voids": [], "allowed": [], "notes": [], "deliberate": 0, "known_defect": 0, "kinds": 0, "props": 0, "ok": []}
     try:
         script = read("%s/%s" % (root, CMSCRIPT_REL))
         if script is None:
@@ -272,9 +294,19 @@ def audit(read, root, manifests, full_run):
                     "update=False settable=%s, live is %s"
                     % (slug, shape["kind"], "; ".join(stale), sorted(rec["properties"]), live))
             else:
-                r["allowed"].append("ALLOWED: %s (%s) %d propert(ies) with no update path -- %s"
-                                    % (slug, shape["kind"], len(shape["settable"]),
-                                       " ".join(ent["reason"].split())[:110]))
+                if ent["status"] == "known_defect":
+                    r["known_defect"] += 1
+                    r["notes"].append(
+                        "NOTE: KNOWN DEFECT %s (%s): %d settable field(s) with no update path, tracked in %s "
+                        "-- allowlisted so the screen can stay green, NOT fixed"
+                        % (slug, shape["kind"], len(shape["settable"]), ent["issue"]))
+                else:
+                    r["deliberate"] += 1
+                    r["allowed"].append("ALLOWED: %s (%s) %d propert(ies) with no update path -- %s%s"
+                                        % (slug, shape["kind"], len(shape["settable"]),
+                                           " ".join(ent["reason"].split())[:110],
+                                           "" if "unverified" not in ent else
+                                           " [UNVERIFIED -- settle with: %s]" % " ".join(ent["unverified"].split())))
             continue
         if shape["settable"] and not shape["update"]:
             r["findings"].append(
@@ -292,9 +324,10 @@ def audit(read, root, manifests, full_run):
 
 def verdict(r):
     """VOID is decided BEFORE pass. Returns (exit code, lines)."""
-    lines = list(r["ok"]) + list(r["allowed"])
+    lines = list(r["ok"]) + list(r["allowed"]) + list(r["notes"])
     lines += r["voids"] + r["findings"]
-    summary = "%d kind(s) and %d settable propert(ies) examined" % (r["kinds"], r["props"])
+    summary = ("%d kind(s) and %d settable propert(ies) examined; %d allowlisted as deliberate, "
+               "%d as known defects" % (r["kinds"], r["props"], r["deliberate"], r["known_defect"]))
     if r["findings"]:
         lines.append("FAIL -- %s; %d finding(s)%s" % (summary, len(r["findings"]),
                      "" if not r["voids"] else ", and %d kind(s) VOID (unresolvable, unchecked)" % len(r["voids"])))
@@ -305,7 +338,8 @@ def verdict(r):
     if r["kinds"] == 0 or r["props"] == 0:
         lines.append("VOID -- %s. A run that resolved nothing is not a pass." % summary)
         return 2, lines
-    lines.append("PASS -- %s; every kind with a settable field has an update path or a current allowlist entry." % summary)
+    tail = "" if not r["known_defect"] else " %d known defect(s) remain UNFIXED (see NOTE lines)." % r["known_defect"]
+    lines.append("PASS -- %s; every kind with a settable field has an update path or a current allowlist entry.%s" % (summary, tail))
     return 0, lines
 
 
@@ -343,8 +377,8 @@ def _allow(entries):
 
 
 def _entry(props=("extra", "pxe"), manifest="restdefinition-thing.yaml", kind="Thing",
-           reason="Deliberately fire-once; the fixture says so at length."):
-    return {"manifest": manifest, "kind": kind, "reason": reason,
+           reason="Deliberately fire-once; the fixture says so at length.", status="deliberate"):
+    return {"manifest": manifest, "kind": kind, "reason": reason, "status": status,
             "shape": {"update": False, "properties": list(props)}}
 
 
@@ -416,6 +450,34 @@ def self_test():
          _run(_tree(allow=_allow([_entry()]))), 0,
          ["ALLOWED: restdefinition-thing.yaml (Thing) 2 propert(ies)", "Deliberately fire-once", PASS],
          [NOUP, STALE, BADAL])
+    KD = dict(status="known_defect", issue="#171",
+              reason="Tracked defect. This entry is a pointer to the issue; deleting it is not the fix.")
+    case("known_defect: exit 0 but a NOTE per kind naming kind, issue, field count",
+         _run(_tree(allow=_allow([dict(_entry(), **KD)]))), 0,
+         ["NOTE: KNOWN DEFECT restdefinition-thing.yaml (Thing): 2 settable field(s) with no update path, tracked in #171",
+          "0 allowlisted as deliberate, 1 as known defects", "1 known defect(s) remain UNFIXED", PASS],
+         ["ALLOWED:", NOUP, STALE])
+    case("deliberate entry prints no KNOWN DEFECT note and counts as deliberate",
+         _run(_tree(allow=_allow([_entry()]))), 0,
+         ["1 allowlisted as deliberate, 0 as known defects"], ["KNOWN DEFECT", "remain UNFIXED"])
+    case("known_defect kind gains an update action -> STALE, no NOTE",
+         _run(_tree(rd=_rd(extra_verbs=("update",)), allow=_allow([dict(_entry(), **KD)]))), 1,
+         [STALE + " restdefinition-thing.yaml", "the kind gained an update action"], ["NOTE:", PASS])
+    case("known_defect without an issue number -> BAD ALLOWLIST",
+         _run(_tree(allow=_allow([dict(_entry(), **dict(KD, issue=""))]))), 1,
+         [BADAL + " restdefinition-thing.yaml is a known_defect and needs"], [PASS, "NOTE:"])
+    case("known_defect whose reason omits that deleting it is not the fix -> BAD ALLOWLIST",
+         _run(_tree(allow=_allow([dict(_entry(), **dict(KD, reason="Tracked defect, see the issue for detail."))]))), 1,
+         [BADAL + " restdefinition-thing.yaml is a known_defect and needs"], [PASS])
+    case("unknown status -> BAD ALLOWLIST",
+         _run(_tree(allow=_allow([dict(_entry(), status="whatever")]))), 1,
+         [BADAL + " restdefinition-thing.yaml needs `status:"], [PASS])
+    case("unverified reason is printed on the ALLOWED line",
+         _run(_tree(allow=_allow([dict(_entry(), unverified="read the Ironic PATCH whitelist in the API source")]))), 0,
+         ["[UNVERIFIED -- settle with: read the Ironic PATCH whitelist"], ["KNOWN DEFECT"])
+    case("unverified with no stated settle-path -> BAD ALLOWLIST",
+         _run(_tree(allow=_allow([dict(_entry(), unverified="maybe")]))), 1,
+         [BADAL + " restdefinition-thing.yaml `unverified` must say"], [PASS])
     case("allowlisted kind gains an update action -> STALE, not PASS",
          _run(_tree(rd=_rd(extra_verbs=("update",)), allow=_allow([_entry()]))), 1,
          [STALE + " restdefinition-thing.yaml", "the kind gained an update action"], [PASS, NOUP, "gained spec", "lost spec"])

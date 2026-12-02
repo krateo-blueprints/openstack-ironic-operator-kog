@@ -18,9 +18,9 @@ two Krateo layers stacked on top of each other.
 `manifests/`, and for each one generates a CRD plus a `rest-dynamic-controller` (RDC) that
 performs CRUD against the Ironic REST API. Two are load-bearing for the state machine:
 
-- **`BaremetalNode`** → CRUD on `/v1/nodes` (`manifests/restdefinition-node.yaml`). It has no
-  `update` verb on purpose: Ironic's PATCH is JSON-Patch-only and 400s a plain body, so
-  changes flow through the JSON-Patch translator rather than a naive PUT/PATCH.
+- **`BaremetalNode`** → CRUD on `/v1/nodes` (`manifests/restdefinition-node.yaml`). Its
+  `update` verb carries a `requestTransform`: Ironic's PATCH is JSON-Patch-only and 400s a plain
+  body, so changes are translated into a JSON-Patch array rather than sent as a naive PUT/PATCH.
 - **`NodeProvision`** → the provision action `PUT /v1/nodes/{id}/states/provision`
   (`manifests/restdefinition-provision.yaml`). Creating a `NodeProvision` fires the PUT
   once; the Ironic `202` sets a Pending condition that guards against re-firing.
