@@ -1298,10 +1298,11 @@ scripts/verify-publisher-scope.sh blade01             # then, with the admin env
 ```
 
 It probes the privileged path with a **no-op** write (`--driver` set to the value the node
-already holds), re-sets one existing `extra` key to its own value for the publisher's
-write probe, reports **NOT PROBED** rather than inventing a key if `extra` is empty, and
-**does not probe power at all** -- there is no no-op form of a power command. It runs both
-VOID gates first, so a 403 counts as scoping only if an unscoped credential is accepted at
+already holds) and re-sets one existing `extra` key to its own value for the publisher's
+write probe. Every publisher probe, power included, runs against a **throwaway node the
+script creates, owned by the publishers' project and backed by no BMC** -- never a blade.
+Power has no no-op form, so it has no admin control and is probed LAST, because a power
+request that succeeds mutates the node. It runs the VOID gates first, so a 403 counts as scoping only if an unscoped credential is accepted at
 the same moment, and `classify()` separates 403 from 401, 404 and an unreachable endpoint
 so a negative check cannot pass by failing for the wrong reason.
 
@@ -1325,16 +1326,29 @@ credential is baked into cloud-init, so existing blades keep the admin password 
 their config drive until they are redeployed. Same publisher-before-consumer
 ordering, same reason.
 
-**Status (2026-11-28): identity created, inert, nothing scoped yet.** On the lab
-Keystone the project `ironic-publishers` and the user `ironic-publisher` exist, and the
-Kubernetes Secret `openstack/ironic-publisher-creds` holds the generated password. The
-over-broad `member` at `system:all` assignment was granted, measured to be too broad, and
-then stripped -- confirmed behaviourally, not only from the assignment list:
-`scripts/verify-publisher-scope.sh` now reports VOID because the credential no longer
-authenticates (401). So the identity has no role assignment at all. What remains is step 3
-(the project-scoped `member`) and step 3b (`owner` per node); nothing is scoped until both
-are done, and neither has been. Everything after them is run and judged by the script, whose
-behaviour at project scope has not been checked here.
+**Status (2026-12-02): both remaining steps are DONE, and the result is measured — project
+scope is reached, and it is not least privilege.** On the lab Keystone the project
+`ironic-publishers` and the user `ironic-publisher` exist, and the Kubernetes Secret
+`openstack/ironic-publisher-creds` holds the generated password. The history, because each
+state was measured rather than assumed:
+
+- the over-broad `member` at `system:all` was granted, measured to be too broad, and then
+  stripped — confirmed behaviourally and not only from the assignment list: with no
+  assignment at all `scripts/verify-publisher-scope.sh` reported VOID, because the
+  credential no longer authenticated (401);
+- **step 3b (`owner` per node) landed first**, deliberately: `owner` went in through the
+  OAS, the generated CRD, the child chart and the parent passthrough, and was then measured
+  in the lab — Ironic reported `owner` byte for byte on a live node, and the generated CRD
+  gained `owner` *and* `power_interface` (14 → 16 properties, `lost: none`);
+- **step 3 (the project-scoped `member`) was granted on 2026-12-02**, and the assignment was
+  read back before anything was believed of it.
+
+So nothing here is unchecked any more. What the check found is in the paragraph above: the
+driver door is the only one of the four that project scope + `node.owner` closes, and power
+is open. The credential as it now stands is a large improvement on §9.8's three plaintext
+copies of the Keystone admin password — it reaches only nodes its own project owns — but it
+is **not** the least-privilege credential this section set out to build, and it must not be
+described as one until a policy override narrows it.
 
 #### Re-measured 2026-11-15: five render sites, not three — and it is now also a
 #### functional failure, not only an exposure
@@ -1387,10 +1401,11 @@ So the §9.10 migration is worth doing for a second, independent reason: a scope
 regenerated out from under the fleet by someone else's install. That argument did
 not exist when §9.10 was written, and it is the stronger of the two.
 
-Status (2026-11-28): the credential EXISTS and is inert — see the Status paragraph
-earlier in §9.10. The project, the user and the Secret are created; there is no role
-assignment, so nothing is scoped yet. No code change either way: the chart already
-parameterises `ironicAuth`.
+Status (2026-12-02): the credential EXISTS and is no longer inert — see the Status paragraph
+earlier in §9.10. The project, the user, the Secret and now the project-scoped `member`
+assignment are all in place, and `owner` is set per node, so the credential does reach the
+nodes its project owns; what it reaches is wider than intended and is recorded there. No
+code change either way: the chart already parameterises `ironicAuth`.
 
 ### §9.11 — six Makefile recipes reached a cluster without the isolated kubeconfig
 
@@ -2941,9 +2956,9 @@ the destruction is not:
 | | how |
 |---|---|
 | the positive control | a **no-op privileged write**: `--driver` set to the value the node already holds. The whole policy-and-write path is exercised; the blade is unchanged. |
-| the publisher's write probe | the same shape — one existing `extra` key re-set to its own value. If `extra` is empty the probe reports **NOT PROBED** rather than inventing a key in the field the publishers own. |
-| power | **not probed at all.** There is no no-op form of a power command. §9.10 reads this rule out of the default policy, which is a document reading and not a measurement, and the script's summary says so rather than counting it as verified. |
-| `instance_info image_source` | not probed — a no-op set is possible, but this is the one field the repo never touches by hand. |
+| the publisher's write probe | the same shape — one `extra` key re-set to its own value. Since 2026-12-02 this runs on the throwaway node, which is created carrying that key, so there is always an existing value to re-set and the old "NOT PROBED if `extra` is empty" outcome no longer exists. |
+| power | **probed since 2026-12-02, and only ever on the throwaway node.** It was "not probed at all" when this table was written, because there is no no-op form of a power command and the only node available was a blade. The script now creates its own node, owned by the publishers' project and backed by no BMC, so a power request that is *not* refused lands on nothing. It is probed LAST: a power request that succeeds mutates the node, and would hand every probe after it a cause of failure that has nothing to do with authorisation. |
+| `instance_info` | **probed since 2026-12-02, on the throwaway node, and never `image_source`.** The probe writes an unrelated key (`probe=1`) against the same rule — `baremetal:node:update_instance_info` — so the rule is measured without touching the one field this repo never sets by hand. |
 
 Three further things it does that the prose version could not:
 
@@ -2952,8 +2967,9 @@ Three further things it does that the prose version could not:
   scoping only if an unscoped credential is accepted at that same moment.
 - **It distinguishes a refusal from a failure.** `classify()` separates 403 from 401, 404 and
   an unreachable endpoint, so a negative check cannot pass by failing for the wrong reason.
-  That classifier is self-tested in `make check` (`check-publisher-scope-selftest`) —
-  ten cases, including the two that must not read as `FORBIDDEN`.
+  That classifier is self-tested in `make check` (`check-publisher-scope-selftest`),
+  including the two cases that must not read as `FORBIDDEN`; `--self-test` prints the
+  current case count.
 - **`--dry-run` prints every command without a cloud to point at**, so the sequence can be
   reviewed before it is run.
 
@@ -3032,8 +3048,10 @@ maintenance, and neither is on anyone's calendar.
 else sets — the accidental-upgrade path is gone. It is hygiene with **no imminent deadline**,
 whose cost of delay is that a cloud-admin credential sits in plaintext in five cloud-init
 sites and in every blade's config drive, readable by any Ironic reader, for as long as it is
-left there. That is a reason to do it, but not a reason to do it *today*, and §9.10's status —
-identity created, inert, nothing scoped — is the right one rather than an overdue one.
+left there. That is a reason to do it, but not a reason to do it *today*. §9.10's status as
+of 2026-12-02 — the project-scoped `member` granted and `owner` set, measured to reach only
+nodes its project owns but NOT least privilege (power is open) — is a credential that is
+reached and not yet narrow, which is a reason to finish it rather than an overdue state.
 
 The failure mode below still matters, because (b) and (c) are survivable-but-silent: if
 either happens, the symptom is an absence, not an error.
