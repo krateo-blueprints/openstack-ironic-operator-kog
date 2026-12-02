@@ -252,7 +252,7 @@ def check_rule(name, value, opted_out):
         if kind == "project_id" and not (HEX_ID_RE.match(val) or SUBST_RE.match(val)):
             hint = ""
             if re.fullmatch(r"[0-9a-fA-F]+", val):
-                hint = " (it is hex, but not 32 LOWERCASE hex characters)"
+                hint = " (it is hex, but not 32 characters, or not lowercase)"
             fails.append(
                 f"'{name}': project_id:{val} is neither a 32-character lowercase hex project ID nor a "
                 f"%(...)s substitution{hint}. Ironic compares against the project ID; a project NAME "
@@ -370,10 +370,11 @@ def self_test():
         with tempfile.TemporaryDirectory() as d:
             paths = []
             if content is not None:
-                p = os.path.join(d, "p.yaml")
-                with open(p, "w") as f:
-                    f.write(content)
-                paths = [p]
+                for i, c in enumerate([content] if isinstance(content, str) else content):
+                    p = os.path.join(d, f"p{i}.yaml")
+                    with open(p, "w") as f:
+                        f.write(c)
+                    paths.append(p)
             r = subprocess.run([sys.executable, "-I", here] + (paths if args is None else args),
                                capture_output=True, text=True)
             return r.returncode, r.stdout
@@ -401,6 +402,7 @@ def self_test():
     expect("1 nested mapping value", '"baremetal:node:get":\n  x: y\n', 1, "nested mapping")
     expect("1 non-string value", '"baremetal:node:get": 5\n', 1, "int (5)")
     expect("1 null value", '"baremetal:node:get":\n', 1, "null (a key with no value)")
+    expect("1 non-string key", '1: "role:member"\n', 1, "is a int, not a string")
     expect("1 duplicate key", GOOD + GOOD, 1, "duplicate key")
     expect("2 misspelled rule name", '"baremetal:node:update_extr": "role:member"\n', 1,
            "one edit from 'baremetal:node:update_extra'", "ignore the misspelling SILENTLY rather than reject it")
@@ -412,6 +414,10 @@ def self_test():
            "does not look like an Ironic policy name")
     expect("3 unbalanced: unclosed (", '"baremetal:node:get": "(role:member and role:reader"\n', 1,
            "a '(' is never closed")
+    expect("3 unbalanced: leading )", '"baremetal:node:get": ") role:member"\n', 1,
+           "after 'start' with no matching '('")
+    expect("3 token with no kind: prefix", '"baremetal:node:get": "admin"\n', 1, "is not an operand")
+    expect("3 operand with an empty value", '"baremetal:node:get": "role:"\n', 1, "has an empty value")
     expect("3 unbalanced: stray )", '"baremetal:node:get": "role:member)"\n', 1, "')' with no matching '('")
     expect("3 dangling trailing operator", '"baremetal:node:get": "role:member and"\n', 1, "ends after 'and'")
     expect("3 dangling leading operator", '"baremetal:node:get": "or role:member"\n', 1,
@@ -424,7 +430,7 @@ def self_test():
     expect("3 nested parens + not parse fine",
            '"baremetal:node:get": "not (role:a or (role:b and rule:c))"\n', 0, "PASS")
     expect("4 empty string is allow-everything", '"baremetal:node:get": ""\n', 1,
-           "EMPTY string", "allow-everything")
+           "is the EMPTY string", "allow-everything", absent=("whitespace-only",))
     expect("4 whitespace-only", '"baremetal:node:get": "   "\n', 1, "whitespace-only")
     expect("5 bare @", '"baremetal:node:get": "@"\n', 1, "bare '@'", "allows everyone")
     expect("5 'X or @' is allow-all", '"baremetal:node:get": "role:member or @"\n', 1,
@@ -442,15 +448,19 @@ def self_test():
            '"baremetal:node:update_extra": "role:member and project_id:ironic-publishers"\n', 1,
            "project_id:ironic-publishers", "project NAME", "matches nothing", "refused on every probe")
     expect("6 uppercase hex ID", f'"baremetal:node:update_extra": "project_id:{GOOD_ID.upper()}"\n', 1,
-           "not 32 LOWERCASE hex")
+           f"project_id:{GOOD_ID.upper()} is neither", "it is hex, but not 32 characters, or not lowercase")
     expect("6 31-char hex ID", f'"baremetal:node:update_extra": "project_id:{GOOD_ID[:-1]}"\n', 1,
-           "neither a 32-character")
+           f"project_id:{GOOD_ID[:-1]} is neither", "it is hex, but not 32 characters, or not lowercase")
     expect("7 system_scope:all widens",
            '"baremetal:node:update_extra": "role:member and system_scope:all"\n', 1, "WIDENS", OPT_OUT)
     expect("7 system_scope:all with the opt-out marker -> PASS",
            OPT_OUT + '\n"baremetal:node:update_extra": "role:member and system_scope:all"\n', 0, "PASS")
-    expect("exit 2, not 1: empty file", "", 2, "VOID", absent=("FAIL",))
-    expect("exit 2, not 1: comment-only file", "# nothing\n", 2, "VOID", absent=("FAIL",))
+    expect("exit 2, not 1: empty file", "", 2, "empty (no rules)", absent=("FAIL",))
+    expect("exit 2, not 1: comment-only file", "# nothing\n", 2, "empty (no rules)", absent=("FAIL",))
+    expect("exit 2: a good file plus an empty one is NOT a pass", [GOOD, ""], 2, "empty (no rules)",
+           "1 file(s), 1 rule(s) checked", absent=("PASS --", "FAIL"))
+    expect("exit 1 beats exit 2: a bad file plus an empty one", ['"baremetal:node:get": "@"\n', ""], 1,
+           "bare '@'", "empty (no rules)")
     expect("exit 2, not 1: malformed YAML", "a: [unclosed\n", 2, "not parseable as YAML", absent=("FAIL",))
     expect("exit 2, not 1: no files", None, 2, "no files given", absent=("FAIL",))
     expect("exit 2, not 1: missing file", None, 2, "unreadable", absent=("FAIL",),
