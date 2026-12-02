@@ -63,11 +63,11 @@ helm pull oci://ghcr.io/krateo-blueprints/charts/kubernetes-cluster --version 0.
 kubectl apply -f compositiondefinition.yaml     # from inside this chart
 ```
 
-The chart version *is* the served apiVersion: `0.17.1` is served as
-`composition.krateo.io/v0-17-1`, and registering a version stops the previous one
+The chart version *is* the served apiVersion: `0.17.2` is served as
+`composition.krateo.io/v0-17-2`, and registering a version stops the previous one
 being served. `lifecycleApiVersion` must name the registered `baremetal-host`
 version; left empty it uses the one this chart was released against
-(`v0-6-3`).
+(`v0-8-1`).
 
 ### Migrating a live cluster to a new chart version, measured
 
@@ -117,7 +117,7 @@ served, so this is clean — which is the second reason step 1 comes first.
 A three-node control plane with three workers:
 
 ```yaml
-apiVersion: composition.krateo.io/v0-17-1
+apiVersion: composition.krateo.io/v0-17-2
 kind: KubernetesCluster
 metadata:
   name: lab-ha

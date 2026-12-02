@@ -2,7 +2,7 @@
 # `manageable`, so the operator picks it up from there (no POST needed — RDC's findby on
 # /v1/nodes matches by name + UUID, then drives the rest of the state machine).
 ---
-apiVersion: composition.krateo.io/v0-8-0
+apiVersion: composition.krateo.io/v0-8-1
 kind: BaremetalHost
 metadata:
   name: blade04

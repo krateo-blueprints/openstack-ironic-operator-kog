@@ -27,7 +27,10 @@ type: application
 # persisted in the kubeadm PKI Secret, instead of being computed from the cluster name.
 # Clusters built by an earlier chart keep the values they were built with (migration path
 # in _helpers.tpl). No input changes.
-version: 0.17.1
+# 0.17.2: comment-only. The publish-deployed-hash.sh comment said the bridge mirrors
+# deployed_configdrive_hash to the CR; it deliberately does not (#176). Also moves the default
+# `lifecycleApiVersion` to baremetal-host 0.8.1 (v0-8-1), which the child bump requires.
+version: 0.17.2
 appVersion: "1.0"
 
 home: https://github.com/krateo-blueprints/openstack-ironic-operator-kog

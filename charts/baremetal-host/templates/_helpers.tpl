@@ -180,10 +180,21 @@
 
 {{- define "baremetal-host.observedConfigDriveHash" -}}
 {{/* v0.4.2 (Task #91): observed hash sourced from BaremetalNode CR spec.extra.
-     deployed_configdrive_hash — set by the bridge sidecar mirroring
-     Ironic.node.extra (populated by cloud-init publish-deployed-hash.sh
-     at end of runcmd). Empty if blade hasn't successfully completed
-     cloud-init + publish yet. */}}
+     deployed_configdrive_hash.
+
+     This read is ALWAYS EMPTY, and that is deliberate. The bridge sidecar
+     does NOT mirror this key: cloud-init's publish-deployed-hash.sh writes it
+     to Ironic.node.extra, but it is absent from the bridge's EXTRA_KEYS, so
+     it never reaches the CR. The empty read is what holds shouldAutoRedeploy
+     shut. That gate fires when the observed hash is NON-EMPTY and differs
+     from the rendered one, and the rendered value is .Chart.Version rather
+     than a content hash -- so mirroring the key would arm a re-image of
+     every blade on every chart bump.
+
+     Do not add this key to the bridge's EXTRA_KEYS. Make the rendered value
+     a real content hash first; until then the emptiness is the interlock, not
+     a missing input. See scripts/ironic-node-extra-bridge.py:82-87 and
+     issue #176. */}}
 {{- $node := lookup (include "baremetal-host.nodeApiVersion" .) "BaremetalNode" (include "baremetal-host.nodeNamespace" .) .Values.nodeName -}}
 {{- if $node -}}{{- dig "spec" "extra" "deployed_configdrive_hash" "" $node -}}{{- end -}}
 {{- end -}}
