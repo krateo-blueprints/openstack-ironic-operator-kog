@@ -23,7 +23,11 @@ type: application
 # `ownerProjectId`, forwarded to the baremetal-host child at all six sites so a cluster's
 # blades can be owned (default empty: renders nothing, output unchanged). Unreleased until the next
 # tag, so this stays 0.17.0 rather than minting 0.17.1.
-version: 0.17.0
+# 0.17.1: the kubeadm bootstrap token and certificate key are generated per install and
+# persisted in the kubeadm PKI Secret, instead of being computed from the cluster name.
+# Clusters built by an earlier chart keep the values they were built with (migration path
+# in _helpers.tpl). No input changes.
+version: 0.17.1
 appVersion: "1.0"
 
 home: https://github.com/krateo-blueprints/openstack-ironic-operator-kog
