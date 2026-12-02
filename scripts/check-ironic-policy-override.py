@@ -40,10 +40,20 @@ SUBST_RE = re.compile(r"^%\([A-Za-z_][A-Za-z0-9_.]*\)s$")
 OPT_OUT_RE = re.compile(r"^\s*#\s*policy-override:\s*allow-system-scope\s*$", re.M)
 OPT_OUT = "# policy-override: allow-system-scope"
 
-# The rule names Ironic master registers in ironic/common/policy.py, read 2026-12-02 (122).
+# PROVENANCE of this list. 122 names, taken from the quoted 'baremetal:...' strings in Ironic
+# MASTER's ironic/common/policy.py, fetched 2026-12-02. It is MASTER, not the build running in
+# our lab: `ironic.common.policy.list_policies()` inside the lab's API pod reported 133 rules
+# on 2026-11-28. The two numbers are not in conflict (list_policies() can include base rules
+# and aliases not written as separate RuleDefault entries, and the lab is not master), but the
+# gap is real. Same coordinate caveat for the oslo.policy claim in the module docstring: it
+# cites oslo.policy MASTER as fetched on that date, not the version Ironic ships.
 # A name that PASSES the shape test but is a near-miss of one of these is a typo: shape alone
-# cannot see `update_extr`. Not exhaustive across Ironic versions, so a name far from every
-# entry is a NOTE, not a failure.
+# cannot see `update_extr`. A name far from every entry is a NOTE, not a failure.
+#
+# KNOWN FALSE-POSITIVE MODE: a VALID rule name that is ABSENT from this list but within one
+# edit of a listed name is reported as a FAILURE ("one edit from ..."). If you hit that, it is
+# a property of this list, not of your file: check the name against list_policies() on the
+# Ironic you actually run and, if it is real, add it here.
 KNOWN_RULES = frozenset((
     'baremetal:allocation:create', 'baremetal:allocation:create_pre_rbac',
     'baremetal:allocation:create_restricted', 'baremetal:allocation:delete',
@@ -162,7 +172,7 @@ def parse(text):
         elif t.lower() in ("and", "or"):
             raise ParseError(f"dangling operator: '{t}' where an operand was expected (after '{after}')")
         elif t in ("@", "!"):
-            atoms.append((t, ""))
+            atoms.append((t, after))  # value slot carries the operator it followed
         else:
             kind, sep, val = t.partition(":")
             if not sep:
@@ -231,6 +241,14 @@ def check_rule(name, value, opted_out):
         fails.append(f"'{name}': check string does not parse: {e}")
         return fails, notes
     for kind, val in atoms:
+        if kind == "@":
+            where = {"start": "at the start of the check string", "(": "right after '('"}.get(
+                val, f"after '{val}'")
+            fails.append(
+                f"'{name}': an '@' operand appears {where}. '@' is always true: 'X or @' makes the WHOLE "
+                f"rule allow-everyone (it reads as though it has a condition, which is why it is the "
+                f"dangerous shape), while 'X and @' is merely redundant. Neither belongs in a narrowing "
+                f"override, so any '@' is a failure; remove it")
         if kind == "project_id" and not (HEX_ID_RE.match(val) or SUBST_RE.match(val)):
             hint = ""
             if re.fullmatch(r"[0-9a-fA-F]+", val):
@@ -409,6 +427,16 @@ def self_test():
            "EMPTY string", "allow-everything")
     expect("4 whitespace-only", '"baremetal:node:get": "   "\n', 1, "whitespace-only")
     expect("5 bare @", '"baremetal:node:get": "@"\n', 1, "bare '@'", "allows everyone")
+    expect("5 'X or @' is allow-all", '"baremetal:node:get": "role:member or @"\n', 1,
+           "appears after 'or'", "makes the WHOLE rule allow-everyone", "merely redundant")
+    expect("5 'X and @' is redundant but still a failure", '"baremetal:node:get": "role:member and @"\n', 1,
+           "appears after 'and'", "merely redundant")
+    expect("5 '(X and project_id:ID) or @' is caught",
+           f'"baremetal:node:update_extra": "(role:member and project_id:{GOOD_ID}) or @"\n', 1,
+           "appears after 'or'", "makes the WHOLE rule allow-everyone")
+    expect("5 '@' at the start is located", '"baremetal:node:get": "@ and role:member"\n', 1,
+           "at the start of the check string")
+    expect("5 'not @' is caught", '"baremetal:node:get": "role:member and not @"\n', 1, "appears after 'not'")
     expect("5 bare ! passes but is reported", '"baremetal:node:get": "!"\n', 0, "DELIBERATE DENY-ALL", "PASS")
     expect("6 project NAME instead of ID",
            '"baremetal:node:update_extra": "role:member and project_id:ironic-publishers"\n', 1,
