@@ -1126,10 +1126,44 @@ baremetal:node:get
   (role:reader and system_scope:all) or ... or (role:reader and (project_id:%(node.owner)s ...))
 ```
 
-**`member`, not `admin`.** So a correctly scoped user needs no policy file at
-all, and `update_extra` is its own rule — distinct from `baremetal:node:update` —
-so the publisher can be allowed to write `extra` without being able to change a
-node's driver, power, provision target or instance_info.
+**`member`, not `admin`.** So a correctly scoped user needs no policy file to write
+`extra`, and `update_extra` is its own rule — distinct from `baremetal:node:update`.
+
+**MEASURED 2026-12-02, and the rest of that sentence was WRONG.** This paragraph used
+to end "…without being able to change a node's driver, power, provision target or
+instance_info". Three quarters of that was an extension from the ONE rule whose text is
+quoted below — `baremetal:node:update:driver_interfaces`, which genuinely has no
+`member` clause — to three rules whose text had never been read. A project-scoped
+`member` on the owning project, probed by `scripts/verify-publisher-scope.sh` against a
+throwaway node created with `--owner <that project's id>`, measured:
+
+```
+cannot change driver     (baremetal:node:update (driver)) ...... FORBIDDEN  [want FORBIDDEN]
+cannot power the node    (baremetal:node:set_power_state) ...... OK         [want FORBIDDEN]
+cannot change provision  (baremetal:node:set_provision_state) .. OTHER      [want FORBIDDEN]
+cannot set instance_info (baremetal:node:update_instance_info) . OTHER      [want FORBIDDEN]
+```
+
+The ownership precondition was read back as admin in the same run (gate 6 OK) and the
+API was proved to refuse a wrong password in the same run (gate 7 ENFORCES), so the one
+refusal above is a reading rather than an artefact — and it is the within-run positive
+control that the probe path CAN detect a refusal at all. **The driver door is the only
+one of the four that project scope + `node.owner` closes. Power is measurably open.**
+
+`OTHER` is *not refused*: `classify()` matches 401/403, 404 and the unreachable cases and
+none of them matched. But it is **not yet a measurement of the policy either**, because
+that run discarded the message, and because the power probe ran BEFORE those two and had
+succeeded — a successful power request mutates the node, so a later failure can have a
+cause that is nothing to do with authorisation. Both defects are fixed in the verifier
+(the message is retained and printed; the state-mutating power probe runs LAST), and
+**the provision and instance_info readings must be retaken** before anything is
+concluded from them.
+
+**So §9.10 as written cannot be shipped as least privilege.** `owner` + `member` is not
+"may write `extra`"; it is "may manage its own nodes", which is what Ironic designed it
+to be. Closing the other three doors needs either a policy override mounted into the
+Ironic API — there is none at the conventional paths in the API pod, measured — or a
+publisher that holds no Ironic credential at all.
 
 **Where these rules were read from.** Not from `ironic.conf`: `/etc/ironic/ironic.conf`
 in the API pod is not the live configuration and gave two wrong answers on 2026-11-28.
@@ -1185,8 +1219,10 @@ baremetal:node:update:owner
 
 **What follows.** At **project** scope, on a node whose `owner` is that project, a
 `member` can write `extra` and cannot change the driver, because
-`update:driver_interfaces` has no `member` clause at project scope. No policy file is
-needed. At **system** scope the same `member` can do everything, because every rule's
+`update:driver_interfaces` has no `member` clause at project scope. That is the ONLY door
+of the four that this closes (see MEASURED 2026-12-02 above: power is open, and provision
+and instance_info are not yet read). No policy file is needed to write `extra`; closing the
+other doors would need one. At **system** scope the same `member` can do everything, because every rule's
 first clause is `(role:member and system_scope:all)`. The scope the publisher is granted
 is therefore the whole of the scoping, and it is project scope plus `node.owner`.
 
@@ -2839,9 +2875,11 @@ first. Two more belong beside it now: so is a falsification, and so is the
 
 ### §9.23 — the runbook for §9.10, and the three things it does not tell you
 
-§9.10 established that a scoped `ironic-publisher` needs **no policy file** — at PROJECT
-scope, on a node whose `owner` is that project — and gives the `openstack` commands to
-create it. This is the operational half: the rollout, the verification, and the rollback.
+§9.10 established that a scoped `ironic-publisher` needs **no policy file to write `extra`** —
+at PROJECT scope, on a node whose `owner` is that project — and gives the `openstack`
+commands to create it. **It did NOT establish that this is least privilege:** measured
+2026-12-02, that credential can also power the throwaway node (`set_power_state` read `OK`),
+and the provision and instance_info rules are still unread (§9.10, "MEASURED 2026-12-02"). This is the operational half: the rollout, the verification, and the rollback.
 
 **Partly run on 2026-11-28, and it found a defect rather than passing.** There IS a lab
 deployment on this side now. The project, the user and the Secret were created, `member` at
