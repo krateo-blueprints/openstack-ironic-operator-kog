@@ -221,6 +221,15 @@ def check_allowlist(text):
         if status not in ("deliberate", "known_defect"):
             problems.append("BAD ALLOWLIST: %s needs `status: deliberate` or `status: known_defect`" % name)
             continue
+        if status == "deliberate" and (
+                "issue" in e or re.search(r"#\d+", str(e.get("reason")))
+                or "not the fix" in " ".join(str(e.get("reason")).split())):
+            problems.append("BAD ALLOWLIST: %s is filed as deliberate but carries an issue reference or the "
+                            "\"not the fix\" wording -- this reads as a known defect filed as a design "
+                            "decision. If it really is deliberate, rewrite the reason without the issue "
+                            "reference and drop `issue:`; if it is a defect, restore `status: known_defect`"
+                            % name)
+            continue
         if status == "known_defect" and not (
                 re.fullmatch(r"#\d+", str(e.get("issue") or ""))
                 and "not the fix" in " ".join(str(e.get("reason")).split())):
@@ -469,6 +478,19 @@ def self_test():
     case("known_defect whose reason omits that deleting it is not the fix -> BAD ALLOWLIST",
          _run(_tree(allow=_allow([dict(_entry(), **dict(KD, reason="Tracked defect, see the issue for detail."))]))), 1,
          [BADAL + " restdefinition-thing.yaml is a known_defect and needs"], [PASS])
+    FLIP = "filed as deliberate but carries an issue reference"
+    case("known_defect flipped to deliberate, issue: field kept -> BAD ALLOWLIST",
+         _run(_tree(allow=_allow([dict(_entry(), status="deliberate", issue="#171")]))), 1,
+         [BADAL + " restdefinition-thing.yaml is " + FLIP], [PASS, "ALLOWED:", "NOTE:"])
+    case("flipped to deliberate, only the 'not the fix' wording kept -> BAD ALLOWLIST",
+         _run(_tree(allow=_allow([dict(_entry(), reason="A pointer to the tracker; deleting it is not the fix.")]))), 1,
+         [BADAL + " restdefinition-thing.yaml is " + FLIP], [PASS, "ALLOWED:"])
+    case("flipped to deliberate, only an issue number kept in the reason -> BAD ALLOWLIST",
+         _run(_tree(allow=_allow([dict(_entry(), reason="Decided on purpose, see the discussion in #171 for detail.")]))), 1,
+         [BADAL + " restdefinition-thing.yaml is " + FLIP], [PASS, "ALLOWED:"])
+    case("REGRESSION: a genuinely deliberate entry with neither still passes",
+         _run(_tree(allow=_allow([_entry()]))), 0,
+         ["ALLOWED: restdefinition-thing.yaml", PASS], [BADAL, FLIP])
     case("unknown status -> BAD ALLOWLIST",
          _run(_tree(allow=_allow([dict(_entry(), status="whatever")]))), 1,
          [BADAL + " restdefinition-thing.yaml needs `status:"], [PASS])
