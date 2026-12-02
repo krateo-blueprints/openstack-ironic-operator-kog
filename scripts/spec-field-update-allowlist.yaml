@@ -1,0 +1,44 @@
+# Kinds allowed to expose settable spec fields with NO `update` action, read by
+# scripts/check-spec-field-has-an-update-path.py.
+#
+# Each entry carries its REASON and the SHAPE it was allowlisted at. The screen compares the
+# live shape to the recorded one on every run: if the kind gained an update action, or
+# gained or lost a settable property, or was renamed, the entry is STALE and the run fails
+# until someone re-examines it and rewrites the entry. Updating `shape` without re-reading
+# the reason defeats the point of recording it.
+#
+# What is NOT here, on purpose: Port, PortGroup, DeployTemplate. Their manifests say "no
+# update verb (Ironic PATCH is JSON-Patch only)", which is a LIMITATION, not a decision --
+# BaremetalNode hit the same wall and solved it with a requestTransform on its update verb.
+# Allowlisting them would record a defect as a design. They stay failing until they gain an
+# update verb or someone writes down a real reason.
+#
+# Dated 2026-12-02. Settable = create-schema body properties minus identity (identifiers,
+# path params, spec.X read into a path param), see the screen's docstring.
+allow:
+  - manifest: restdefinition-provision.yaml
+    kind: NodeProvision
+    reason: >-
+      Fire-once by design, decided 2026-11-07 and recorded in the manifest's "NO `update`
+      VERB, ON PURPOSE" block: `target` takes values like active/deleted/manage, driving to
+      `active` from `available` is a DEPLOY that wipes the disk, and Ironic drops a node back
+      to `available` by itself after a failed deploy, so converging would retry a destructive
+      operation exactly when it had just failed. The charts get a fresh fire by rendering a NEW
+      CR name per transition, not by editing a field.
+    shape:
+      update: false
+      properties: [clean_steps, configdrive, target]
+
+  - manifest: restdefinition-allocation.yaml
+    kind: Allocation
+    reason: >-
+      A claim-and-forget resource: the manifest header says "Allocations are immutable - no
+      update verb", and candidate_nodes, resource_class and traits are the criteria the
+      allocation was made against, so editing them after the fact has no meaning. CAVEAT, not
+      verified in this repo: the Ironic API reference, as I recall it, lets PATCH change an
+      allocation's `name` and `extra`, so `extra` may be a real gap. Nothing renders an
+      Allocation from a chart (only manifests/allocation-example.yaml does). Re-examine if a
+      chart starts to.
+    shape:
+      update: false
+      properties: [candidate_nodes, extra, resource_class, traits]
