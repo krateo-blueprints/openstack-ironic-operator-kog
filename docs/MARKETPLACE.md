@@ -228,6 +228,8 @@ repo makes exactly two changes, together:
   `github-actions` ecosystem, or the SHA silently goes stale.
 - `PUBLISH_TOKEN` drops the `|| secrets.RELEASE_FEED_TOKEN` fallback and passes
   `secrets.CHARTS_PUBLISH_TOKEN` alone.
+  (Planned 2026-11-07. The org has since renamed the secret and this workflow passes
+  `secrets.PACKAGES_TOKEN` alone; see "CORRECTED 2026-12-02" in the next section.)
 
 Neither could land before then: the publisher had **no tags at all** (the tags
 API 404d for the whole namespace). It has them now — 1.0.0 `a2d63ba`, 1.0.1
@@ -311,16 +313,20 @@ been wrong once each — first that a PAT was required, then that none was.
 
 `krateo-blueprints` is an **Organisation**, and it carries an organisation
 secret `RELEASE_FEED_TOKEN` at `visibility=all` — so it is already reachable
-from here. The three sibling blueprint repos resolve the token exactly this way:
+from here. On 2026-11-07 the three sibling blueprint repos resolved the token exactly
+this way. **That is no longer true: see "CORRECTED 2026-12-02" below. The block is the
+historical configuration, not the current one.**
 
 ```yaml
+# HISTORICAL (2026-11-07), NOT current: all three now read PACKAGES_TOKEN.
 # krateo-aws-blueprint, krateo-azure-blueprint, krateo-gcp-blueprint
 # .github/workflows/release-tag.yaml
 PUBLISH_TOKEN: ${{ secrets.CHARTS_PUBLISH_TOKEN || secrets.RELEASE_FEED_TOKEN }}
 ```
 
-This workflow now resolves it identically. The evidence, measured rather than
-inferred:
+This workflow resolved it identically at that date (it no longer does; it now passes
+`secrets.PACKAGES_TOKEN` alone, see the correction below). The evidence as measured on
+2026-11-07, rather than inferred:
 
 | Check | Result |
 |---|---|
@@ -334,15 +340,18 @@ conclusion rather than the run's. A skipped job also leaves a green run, so
 "the release passed" would not have shown that the channel publish actually
 happened.
 
-A repository secret `CHARTS_PUBLISH_TOKEN` takes precedence if one is set — a
-CLASSIC PAT with the `repo` scope (classic tokens have no granular
-`contents:write`).
+On 2026-11-07 a repository secret `CHARTS_PUBLISH_TOKEN` took precedence if one was
+set (none was, anywhere) — a CLASSIC PAT with the `repo` scope (classic tokens have no
+granular `contents:write`). No repo here defines one now, and this workflow no longer
+reads that name; see the correction below.
 
-**The two tokens are not interchangeable in general — only here.** In this repo
-the channel publish resolves `CHARTS_PUBLISH_TOKEN || RELEASE_FEED_TOKEN`
-(as it did at those lines until 2026-11-07, when rule 7 removed the fallback
-everywhere including the preflight), so either one unblocked it and the 401 below is a
-real verdict on the org token. `krateo-blueprints/krateo-openstack-blueprint`
+**The two tokens are not interchangeable in general — only here.** In order: until
+2026-11-07 the channel publish in this repo resolved `CHARTS_PUBLISH_TOKEN ||
+RELEASE_FEED_TOKEN`, so either one unblocked it and the 401 below is a real verdict on
+the org token. On 2026-11-07 rule 7 removed that fallback everywhere, including the
+preflight. Since PR #165 (merged 2026-12-01, `699e842`) the workflow passes `secrets.PACKAGES_TOKEN`
+alone. The rest of this paragraph describes `krateo-openstack-blueprint`, which is
+still accurate (see below). `krateo-blueprints/krateo-openstack-blueprint`
 has no such fallback: its release pushes only to GHCR and never attempts an
 index publish, its `RELEASE_FEED_TOKEN` is used solely by the release-notes
 cross-org feed step (skipped there, `feed_repo` empty), and the publisher its
@@ -375,13 +384,76 @@ credential. It still does **not** prove write scope — deliberately, because a
 preflight should not make writes — so a token that authenticates but lacks
 `repo` can still fail inside the publisher.
 
-**This likely affects every sibling blueprint repo**, since they all resolve the
-same org secret with the same `||` fallback.
+**This likely affected every sibling blueprint repo**, since they all resolved the
+same org secret with the same `||` fallback (as of 2026-11-07; they have since moved to
+`PACKAGES_TOKEN`, see the correction below).
 
 **An earlier version of this document said the opposite** — that a PAT had to be
 created here because "this is a user account, so there are no org-level
 secrets." `krateo-blueprints` is an Organisation; the claim was simply false,
 and it would have cost someone a pointless credential.
+
+**CORRECTED 2026-12-02: the org renamed the secret, and several present-tense
+sentences above are history.** Everything above stays as the record of what was
+measured on 2026-11-07, including the `37742845675` row and the rule that you read a
+JOB's conclusion, not a RUN's. What moved since:
+
+- **The siblings no longer use `CHARTS_PUBLISH_TOKEN`.** All three now read
+  `PUBLISH_TOKEN: ${{ secrets.PACKAGES_TOKEN || secrets.RELEASE_FEED_TOKEN }}`:
+  `krateo-aws-blueprint` `release-tag.yaml:117`, `krateo-azure-blueprint`
+  `release-tag.yaml:153` and `:166`, `krateo-gcp-blueprint` `release-tag.yaml:149` and
+  `:162`. The fenced block above is therefore not current configuration.
+- **This repo has no fallback and does not name the old secret.**
+  `.github/workflows/release-chart.yaml:110` passes
+  `charts_publish_token: ${{ secrets.PACKAGES_TOKEN }}` (PR #165, `699e842`). It has 0
+  repo-level Actions secrets; the org secrets available to it are exactly
+  `CHARTS_PUBLISH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `PACKAGES_TOKEN` and
+  `RELEASE_FEED_TOKEN` (4, from `repos/.../actions/organization-secrets`). An exact
+  grep of `.github/` here for `secrets.CHARTS_PUBLISH_TOKEN` returns 0, with
+  `secrets.PACKAGES_TOKEN` present as the control. So "takes precedence if one is
+  set", "resolves it identically" and "resolves `CHARTS_PUBLISH_TOKEN ||
+  RELEASE_FEED_TOKEN`" above are no longer true of this repo.
+- **Still true, and now measured here rather than relayed:**
+  `krateo-openstack-blueprint` has no fallback. Its `release-tag.yaml` is the only
+  exact reader of the old secret left in either org: `:67`
+  `CHARTS_PUBLISH_TOKEN: ${{ secrets.CHARTS_PUBLISH_TOKEN }}`, inside a step named
+  "The Marketplace index token must be present" whose `run:` block errors when the
+  value is empty, and `:165` `PUBLISH_TOKEN: ${{ secrets.CHARTS_PUBLISH_TOKEN }}`.
+  Neither has a `||`.
+- **The silent-substitution hazard is bounded.** Across `krateo-blueprints` there are
+  26 `||` fallback expressions in release workflows and every one names
+  `PACKAGES_TOKEN`; none names `CHARTS_PUBLISH_TOKEN`. The hazard this section warns
+  about, a deleted secret resolving to the empty string and falling through to a
+  different identity, no longer exists for the old name anywhere measured. The one
+  remaining reader fails loudly: its preflight at `:67` refuses the release when the
+  value is empty, which is the behaviour this repo's notes argue for.
+- **Retirement date: relayed, NOT verified by this repo.** Per a peer relay (acmp,
+  relaying nova), deleting the old secret belongs to `openstack-nova-operator-kog` and
+  is gated on `krateo-blueprints/krateo-openstack-blueprint#506` merging, which its
+  owner holds until that repo's `0.3.75` tag (planned 2026-12-08). Nova deletes it the
+  same day it confirms, after re-measuring the readers with an exact match and a
+  positive control. Treat the date as stale until someone re-reads it; it is the kind
+  of fact this section exists to distrust.
+- **A search finds candidates, not readers.** A case-INSENSITIVE code search for
+  `CHARTS_PUBLISH_TOKEN` across `krateo-platformops` and `krateo-blueprints` returns 19
+  workflow files; only 2 contain the exact string `secrets.CHARTS_PUBLISH_TOKEN`, and
+  one of those 2 is a comment. The inflation is the release-oci input key
+  `charts_publish_token:`, which differs from the secret name only by case. This
+  repo's `.github/workflows/release-chart.yaml` is among the 19 and is not a reader.
+  `gh search code` cannot answer "who reads this secret"; fetch each file and count
+  the case-sensitive string. The positive control for that count: 14 of the 19 files
+  returned exactly one `secrets.PACKAGES_TOKEN` and none came back empty, so a zero is
+  a reading and not a failed fetch. The warning was raised by acmp before it was
+  measured.
+- **A defect found in a file that is not ours.**
+  `krateo-platformops/.github/.github/workflows/release-oci.yaml:354` is the other
+  exact hit and is a comment, not a reader: a migration note telling a repo that
+  adopts the shared release to pass `charts_publish_token: secrets.CHARTS_PUBLISH_TOKEN`.
+  It does not block the deletion, but afterwards it points the next migrating repo at
+  a retired secret. Found by this repo on 2026-12-02 and reported via acmp to nova,
+  who owns that file. Relayed by acmp, NOT verified here: nova has it, with the fix
+  asked for either in the same change as the secret deletion or in nova's already-open
+  `.github` PR #142, which touches that file.
 
 ---
 
