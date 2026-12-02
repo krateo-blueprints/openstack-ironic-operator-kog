@@ -349,7 +349,7 @@ reads that name; see the correction below.
 2026-11-07 the channel publish in this repo resolved `CHARTS_PUBLISH_TOKEN ||
 RELEASE_FEED_TOKEN`, so either one unblocked it and the 401 below is a real verdict on
 the org token. On 2026-11-07 rule 7 removed that fallback everywhere, including the
-preflight. Since PR #165 (2026-12-02) the workflow passes `secrets.PACKAGES_TOKEN`
+preflight. Since PR #165 (merged 2026-12-01, `699e842`) the workflow passes `secrets.PACKAGES_TOKEN`
 alone. The rest of this paragraph describes `krateo-openstack-blueprint`, which is
 still accurate (see below). `krateo-blueprints/krateo-openstack-blueprint`
 has no such fallback: its release pushes only to GHCR and never attempts an
