@@ -1165,6 +1165,30 @@ to be. Closing the other three doors needs either a policy override mounted into
 Ironic API — there is none at the conventional paths in the API pod, measured — or a
 publisher that holds no Ironic credential at all.
 
+**CORRECTED 2026-12-02: the override is three rules that LOSE their `member` clause, not one rule
+that grants `update_extra`.** The shape `local/ironic-policy-override.example.yaml` carried when
+it was first merged, and that the plan around it described (and that another repository's plan
+copied), was a single `baremetal:node:update_extra` override. That cannot work, and the reason
+is in the rule texts quoted below, which were already in this section. `update_extra`'s default
+ALREADY admits `role:member and project_id:%(node.owner)s`, so the publisher's write of `extra`
+works as shipped (measured OK above). The publisher's problem is `baremetal:node:set_power_state`,
+which admits the same owner-project `member` clause; that is why a project-scoped member was
+measured powering off a node its project owns. A permission granted by `set_power_state` cannot
+be taken away by overriding a different rule. **The error was in the plan, not in anyone's
+measurement:** every reading above stands, and the plan was aimed at the wrong rule.
+
+What is right instead: override the three rules that grant what the publisher must not do
+(`baremetal:node:set_power_state`, `baremetal:node:set_provision_state`,
+`baremetal:node:update_instance_info`), each set to its shipped default MINUS its `role:member`
+clause, and leave `update_extra` at its default. Each keeps admin and service at system scope
+(the operator holds system-scope admin, so its own calls keep working) and admin and manager on
+`project_id:%(node.owner)s`. No project id appears in the file, because `%(node.owner)s` binds
+per node. The pass condition is `scripts/verify-publisher-scope.sh` reporting extra-write OK and
+power FORBIDDEN, with its ownership gate (6) and wrong-password gate (7) still green. The file
+is screened by `scripts/check-ironic-policy-override.py`, whose system-scope check (7) was
+corrected in the same change: it now fails `system_scope:all` only when its conjunction holds a
+role weaker than admin, and notes the admin clauses instead of failing them.
+
 **Where these rules were read from.** Not from `ironic.conf`: `/etc/ironic/ironic.conf`
 in the API pod is not the live configuration and gave two wrong answers on 2026-11-28.
 They come from the running Ironic -- `ironic.common.policy.list_policies()` (133 rules)
