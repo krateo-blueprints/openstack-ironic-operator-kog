@@ -3705,3 +3705,141 @@ These are open. No answer is invented here.
 If the owner of the host Ironic is found, route 3 reopens as a *hardening* of that Ironic,
 and it is still not a substitute for removing the credential from the blade: a policy file
 narrows what a stolen credential can do, whereas no credential leaves nothing to steal.
+
+#### §9.25 addendum (2026-12-02) — the publisher/receiver contract
+
+This pins down what crosses between a blade and the receiver, in both directions, so that a
+verifier for it is mechanical. It assumes nothing about where the receiver runs or how the
+management side reaches it; where that would matter, it is listed under "Not decided here".
+It changes no code. `scripts/check-publisher-keys-covered.py` binds the table below to the
+publishers, so the table cannot drift from `_helpers.tpl` without `make check` failing.
+
+**The key set was measured against the template and matches the list in the request.**
+Counted with `/usr/bin/grep -nE` over
+`charts/kubernetes-cluster/templates/_helpers.tpl` for `/extra/<key>` patch paths and for
+`resolve-node-extra.sh <key>` calls: seven keys are written, two are read, five scripts are
+involved. No difference from the earlier list. Read, not exercised.
+
+#### The key table
+
+`-` means none. "Blade reader" is a script on a blade; the management side also reads most
+of these (through the bridge and the chart) and is covered under "Readers" below.
+
+| Key | Writer | Blade reader | Secret | Writes |
+|---|---|---|---|---|
+| `kubeadm_join` | `publish-join.sh` | - | yes | rewritten every 12h |
+| `cert_key` | `publish-join.sh` | - | yes | rewritten with the join |
+| `etcd_ip` | `publish-join.sh` | `resolve-node-extra.sh` | no | rewritten with the join |
+| `cp_endpoint` | `publish-join.sh` | `resolve-node-extra.sh` | no | rewritten with the join |
+| `cp_stage` | `publish-stage.sh` | - | no | rewritten at each stage |
+| `deployed_configdrive_hash` | `publish-deployed-hash.sh` | - | no | once per boot |
+| `drain_kubeconfig` | `publish-drain-kubeconfig.sh` | - | yes | once per boot |
+
+Per key, from `_helpers.tpl` (read):
+
+- `kubeadm_join`. Always in `publish-join.sh`'s patch. It carries a bootstrap token, 24h TTL,
+  refreshed by `kubeadm-token-refresh.timer` every 12h, so it is rewritten and a reader must
+  not cache it past that. Secret. Read by the management side (chart gate), not by a blade.
+- `cert_key`. Written only if `/etc/kubernetes/cert-key` exists, i.e. the HA bootstrap CP.
+  Secret. Read by the management side to render replica control planes. The chart derives
+  this value from the cluster name (`kubeadmCertKey`, a `sha256sum` of a fixed prefix plus
+  `clusterName`, `_helpers.tpl:473`), so it is stable per cluster and guessable by anyone who
+  knows the name. Whether that makes it less than secret is not examined here; the table
+  keeps it `yes`, which is the safe direction for an authorisation rule.
+- `etcd_ip`. Written only if `/etc/kubernetes/etcd-ip` exists. Not secret. Read on a blade
+  by `resolve-node-extra.sh` in `join.sh` of replica control planes.
+- `cp_endpoint`. Written only if `/etc/kubernetes/cp-endpoint` exists (HA, none declared).
+  Not secret. Read on a blade by `resolve-node-extra.sh` in `join.sh` of replica control
+  planes and of workers.
+- `cp_stage`. Progress marker, one writer script invoked many times. Not secret. Read by the
+  management side (the bridge mirrors it); no blade reads it.
+- `deployed_configdrive_hash`. A digest, not a credential. Written by every role (the script
+  is shared), looking its node up by hostname. Deliberately not mirrored by the bridge
+  (§9.25 above); a receiver must not change which copy is current.
+- `drain_kubeconfig`. **A long-lived, drain-scoped ServiceAccount token that deliberately
+  never expires** (the script's own header: a drain may be days after bring-up, so a short
+  token would be dead when needed). Today it sits in `node.extra`, readable by anyone who can
+  read the node, and nothing bounds its life. Secret, and the one key whose value is a
+  standing credential. It is one of the reasons for this whole change.
+
+**Writers.** Today each script writes only the node it runs on: `publish-join.sh`,
+`publish-drain-kubeconfig.sh` and `publish-stage.sh` address the bootstrap CP (the only role
+that carries them); `publish-deployed-hash.sh` addresses the node by hostname. No script
+today writes another node's keys. The authorisation model below keeps it that way by rule.
+
+**Readers.** `resolve-node-extra.sh <key>` reads **another** node: it asks for `<key>` of the
+bootstrap CP, naming it by node name (`cpNodeName`), whereas the writers address by UUID or
+hostname. A reader therefore asks for "key K of node N" where N is not itself. It is allowed
+to read exactly `cp_endpoint` and `etcd_ip`, of the bootstrap CP, and nothing else. It
+retries every 5s up to a budget and treats "key absent" as "not yet published", so a
+refusal must be distinguishable from absence or the reader will wait out its whole budget
+on a permission error (see P3).
+
+#### The authorisation model, as propositions
+
+A verifier proves these with two node identities, A (a bootstrap-role node) and B (any
+other), each holding only its own token. It uses the house verdicts of
+`scripts/verify-publisher-scope.sh`: **VOID / PASS / FAIL, with the VOID gates run first.**
+A refusal from a token proves scoping only if the same run shows the receiver accepting
+something at that moment; a refusal because the receiver is down, the path is wrong or the
+token is mangled is no reading at all. Exit codes: 0 all pass, 1 any FAIL, 2 VOID, 64 usage.
+A VOID never shares a code with a FAIL.
+
+VOID gates, each run before any proposition, each VOID if it does not hold:
+
+- **G1, the receiver answers.** An unknown token gets an authentication refusal (a status or
+  message), not a transport error. A refusal that cannot be told from "unreachable" makes
+  every later FAIL and PASS meaningless.
+- **G2, the positive control.** A's token writes each key the table gives to A's role and the
+  receiver accepts it, secret keys included. Without it every refusal below is a reading of
+  breakage.
+- **G3, the round trip.** A's token reads back what it just wrote to a non-secret key and
+  gets the same value. An accepting black hole passes G2 and would let P5 pass vacuously.
+
+Propositions, each with its expected outcome:
+
+1. **P1, own keys only.** A's token writes key K for node B (K declared). Expected: refused
+   as an authorisation refusal, not as "unknown key" or "unknown node".
+2. **P2, the key set is closed.** A's token writes a key not in the table. Expected: refused.
+   This is the table's own boundary; `check-publisher-keys-covered.py` keeps it equal to
+   what the publishers send.
+3. **P3, no read of another node's secret.** A's token reads B's `kubeadm_join`,
+   `cert_key` or `drain_kubeconfig`, before and after B published it. Expected: the same
+   refusal in both cases. A refusal that differs by existence is an oracle.
+4. **P4, no enumeration.** A's token lists keys or nodes. Expected: only A's own keys, or a
+   refusal; never a name or value belonging to B.
+5. **P5, the join flow's read.** A node's token reads `cp_endpoint` and `etcd_ip` of the
+   bootstrap CP. Expected: accepted and returning the published value (G3 makes this
+   non-vacuous). The same token reading any other key of the bootstrap CP, or those keys of a
+   node that is not the bootstrap CP, is refused.
+6. **P6, no claimed identity.** Node identity comes from the token alone. A's token with B's
+   id in the path, the body, a header or a query parameter. Expected: refused, or acted on
+   as A, and never acted on as B; the verifier checks B's keys are unchanged.
+7. **P7, bad tokens are refused, and differently from P1.** An absent, malformed, other-
+   cluster and revoked token. Expected: an authentication refusal on every key, distinct from
+   P1's authorisation refusal, so that "who are you" and "not yours" are not conflated.
+8. **P8, rewrites.** A rewrites a key the table marks rewritten. Expected: accepted, and the
+   new value is the one read back.
+
+P6's acted-on-as-A case and P3's before-and-after are the two most likely to be quietly
+wrong, so a verifier asserts a string only the intended refusal branch can emit, not merely
+a 4xx.
+
+#### Not decided here
+
+- **The receiver's location and protocol**, and how a blade is identified to it. This
+  depends on one unmeasured claim: whether a blade can reach the management cluster's API
+  (fact 4 above, read, with the 2026-11-04 refusal qualifying it). Nothing above assumes it.
+- **How the per-node token reaches the blade** without recreating the config-drive problem.
+  §9.8's finding is unchanged: a token placed in the config drive is readable from
+  `node.instance_info`, smaller in blast radius than the Keystone password and no less
+  exposed. This is the hard one, and the model above says what the token may do, not how it
+  arrives.
+- **One receiver per lab or per cluster.** P1 to P8 read the same either way; only what a
+  stolen token reaches differs.
+- **Keys already in `node.extra` on live nodes**, `drain_kubeconfig` first among them.
+  Left to expire with the node, cleared by the operator, or double-written during a
+  migration is undecided, and until it is decided the exposure is still present.
+- **Whether a key the table marks "once per boot" is enforced as write-once** by the
+  receiver. Nothing today enforces it, and P8 only requires that rewrites work where the
+  table says they do.

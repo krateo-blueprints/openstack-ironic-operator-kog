@@ -683,6 +683,17 @@ check-worker-node-ip:   # the worker's node-ip must honour the subnet mask the b
 	python3 -I scripts/check-worker-node-ip.py --self-test && \
 		python3 -I scripts/check-worker-node-ip.py
 
+check-publisher-keys:   # the publisher/receiver contract's key table must equal what the publishers send
+	# docs/IMPLEMENTATION.md section 9.25 declares, per node.extra key, its writer and blade
+	# reader. This reads the publishers out of _helpers.tpl (cloud-init write_files, not
+	# files on disk) and the table out of the doc and fails when they disagree in EITHER
+	# direction: a key a publisher sends that the contract omits (a bypass of the new path),
+	# or a key the contract declares that nothing writes or reads (a dead entry). Exit 2 is
+	# VOID, never a pass. The self-test runs FIRST and its VOID cases prove the real run
+	# cannot pass having parsed nothing.
+	python3 -I scripts/check-publisher-keys-covered.py --self-test && \
+		python3 -I scripts/check-publisher-keys-covered.py
+
 check-lab-cd-versions:   # the LAB-path CompositionDefinitions must pin their chart's current version
 	# manifests/compositiondefinition-<chart>.yaml is what `make composition-up` applies; the
 	# in-chart marketplace copy is already screened by check-blueprint-metadata.py, this one
@@ -850,7 +861,7 @@ check-blueprints:   # the two Marketplace blueprints would publish AND render a 
 	python3 -I scripts/check-blueprint-metadata.py --self-test && \
 		python3 -I scripts/check-blueprint-metadata.py $(if $(BLUEPRINT_ONLINE),--online,)
 
-check: check-release-set-selftest check-screen-flags check-go-fmt check-findby-reachability check-upstream-arm-drift check-properties-fixture check-examples check-mapping-sources check-oas-defaults check-path-forms check-schema-warnings-selftest check-blueprints check-restdefinition-shape check-chart-version-moved check-chart-version-form check-chart-renders check-charts-render-something check-release-table check-worker-node-ip check-lab-cd-versions check-bmc-passthrough check-policy-override check-spec-update-path check-publisher-scope-selftest check-transition-gates check-arm7-selftest check-committed-credentials check-condition-flap-watcher-selftest check-capture-watch-stream-selftest check-resync-cadence-selftest   # every standing screen
+check: check-release-set-selftest check-screen-flags check-go-fmt check-findby-reachability check-upstream-arm-drift check-properties-fixture check-examples check-mapping-sources check-oas-defaults check-path-forms check-schema-warnings-selftest check-blueprints check-restdefinition-shape check-chart-version-moved check-chart-version-form check-chart-renders check-charts-render-something check-release-table check-worker-node-ip check-publisher-keys check-lab-cd-versions check-bmc-passthrough check-policy-override check-spec-update-path check-publisher-scope-selftest check-transition-gates check-arm7-selftest check-committed-credentials check-condition-flap-watcher-selftest check-capture-watch-stream-selftest check-resync-cadence-selftest   # every standing screen
 	@echo "all standing screens passed"
 
 # check-channel-entry-selftest stood here and went on 2026-11-28 with the release-chart
