@@ -37,6 +37,15 @@
 #     measured are named in the verdict: baremetal:node:update (driver),
 #     baremetal:node:set_power_state, baremetal:node:set_provision_state,
 #     baremetal:node:update_instance_info. If the node cannot be created the run is VOID.
+#   * the probes EXECUTE in the order driver, instance_info, provision, POWER LAST. A
+#     successful power request mutates the node (it sets a target power state and takes a
+#     conductor reservation), so any probe after it could fail for a cause that has nothing
+#     to do with authorisation. Power is last so its success cannot be mistaken for a later
+#     refusal. The verdict's argument order (driver, power, provision, instance_info) is a
+#     separate thing and is unchanged.
+#   * a dangerous probe that is neither OK nor FORBIDDEN keeps its message: the verdict says
+#     WHY ("OTHER -- <one line>"), because a bare OTHER cannot be told apart as "authorised,
+#     then rejected by business logic" from "failed for an unrelated reason".
 #   * power and provision have no no-op form, so they have no admin control: their
 #     refusal is read through classify(), where only a 403 counts as a refusal.
 #
@@ -128,22 +137,70 @@ make_probe_name() {
   printf '%s%s-%s' "$PROBE_PREFIX" "$(date +%s | tr 0-9 a-j)" "$(printf '%s' "$RANDOM$RANDOM" | tr 0-9 a-j)"
 }
 
-# The four rules the dangerous probes measure, in the order they are probed. The verdict
-# NAMES them: a FAIL that only mentioned the driver once read as the whole extent of the
+# The four rules the dangerous probes measure. This is the VERDICT's order (driver, power,
+# provision, instance_info) -- the positional order of decide()'s n1..n4 -- and NOT the order
+# they are probed in: the probes execute driver, instance_info, provision, power (power last,
+# see the probe section). The two orders are decoupled on purpose. The verdict NAMES them: a FAIL that only mentioned the driver once read as the whole extent of the
 # problem, and a PASS that did not list them could not be told from one that skipped them.
 RULE_DRIVER="baremetal:node:update (driver)"
 RULE_POWER="baremetal:node:set_power_state"
 RULE_PROVISION="baremetal:node:set_provision_state"
 RULE_INSTINFO="baremetal:node:update_instance_info"
 
+# A dangerous-probe OUTCOME is one argument with two parts: `STATUS` or `STATUS|<reason>`.
+# The status is everything before the FIRST `|` (${v%%|*}); the reason is everything after it
+# (${v#*|}). The FIRST `|` is always the separator because a status is one of classify()'s
+# bare words (never containing `|`) and outcome_of builds the value as status + `|` + reason,
+# so a `|` INSIDE the reason lands after the separator and cannot be mistaken for it.
+# A bare STATUS (no `|`) behaves exactly as it always did.
+#
+# render_reason: a captured command output as ONE bounded line. A multi-line vendor error
+# must not be able to break the verdict block's shape, so newlines (and any other control
+# character) become `; `-joined single spaces, blank lines are dropped, runs of whitespace
+# are squeezed, and anything over REASON_MAX characters is cut with a trailing marker.
+REASON_MAX=160
+render_reason() {
+  local line out=""
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="$(printf '%s' "$line" | tr '[:cntrl:]' ' ' | tr -s ' ')"
+    line="${line# }"; line="${line% }"
+    [ -n "$line" ] || continue
+    out="${out:+$out; }$line"
+  done <<<"$1"
+  if [ "${#out}" -gt "$REASON_MAX" ]; then out="${out:0:REASON_MAX}...[truncated]"; fi
+  printf '%s' "$out"
+}
+
+# outcome_of: build the one-argument outcome for a dangerous probe from its classified status
+# and its captured output. OK and FORBIDDEN need no reason (the command succeeded / was
+# refused, which is the whole message), and a dry run has nothing to say; anything else
+# carries the rendered message. An empty message stays a bare status rather than `STATUS|`.
+outcome_of() {
+  local status="$1" out="$2" why
+  case "$status" in OK|FORBIDDEN|"[dry-run]") printf '%s' "$status"; return ;; esac
+  why="$(render_reason "$out")"
+  if [ -n "$why" ]; then printf '%s|%s' "$status" "$why"; else printf '%s' "$status"; fi
+}
+
+# unforbidden_one: print the line for ONE rule, or nothing if it was refused with FORBIDDEN.
+# The reason is appended only for a non-OK status: an OK outcome needs none.
+unforbidden_one() {
+  local rule="$1" v="$2" st why=""
+  st="${v%%|*}"
+  [ "$st" = "FORBIDDEN" ] && return 0
+  case "$v" in *"|"*) why="${v#*|}" ;; esac
+  if [ "$st" != "OK" ] && [ -n "$why" ]; then echo "$rule ($st) -- $why"; else echo "$rule ($st)"; fi
+}
+
 # unforbidden_rules: given the four probe outcomes (driver, power, provision, instance_info),
 # print one line per rule that was NOT refused with FORBIDDEN. Anything but FORBIDDEN counts:
 # an AUTHFAIL, a 404 or an unreachable endpoint is "the command failed", not "access denied".
+# Each argument is a STATUS or STATUS|reason (see above).
 unforbidden_rules() {
-  [ "$1" = "FORBIDDEN" ] || echo "$RULE_DRIVER ($1)"
-  [ "$2" = "FORBIDDEN" ] || echo "$RULE_POWER ($2)"
-  [ "$3" = "FORBIDDEN" ] || echo "$RULE_PROVISION ($3)"
-  [ "$4" = "FORBIDDEN" ] || echo "$RULE_INSTINFO ($4)"
+  unforbidden_one "$RULE_DRIVER" "$1"
+  unforbidden_one "$RULE_POWER" "$2"
+  unforbidden_one "$RULE_PROVISION" "$3"
+  unforbidden_one "$RULE_INSTINFO" "$4"
 }
 
 # decide: the WHOLE verdict as one function of the measured outcomes, so the order of its
@@ -155,7 +212,9 @@ unforbidden_rules() {
 #   $5 gt  admin created the throwaway $6 gd  admin no-op driver write to it
 #   $7 gi  admin no-op instance_info write to it
 #   $8 p1  publisher reads extra       $9 p2  publisher writes extra
-#   ${10}..${13} n1..n4  driver/power/provision/instance_info probes
+#   ${10}..${13} n1..n4  driver/power/provision/instance_info probes -- each a STATUS or
+#                STATUS|<one-line reason>; this positional order is the verdict's, NOT the
+#                order the probes execute in (power executes last)
 #   ${14} pid  admin resolved the publishers' project id (OK, or why not)
 #   ${15} own  the throwaway's owner read back as admin: OK only if it IS that project id
 #   ${16} left 1=probe node left behind
@@ -333,6 +392,53 @@ self_test() {
   dout="$(dec left=1)"; drc=$?
   check_eq "a probe node left behind is never a PASS" "1 no" "$drc $(pass_ "$dout")"
 
+  echo "reason carriage -- an unforbidden probe must say WHY, in ONE line, without moving a verdict:"
+  dout="$(dec n3='OTHER|Conflict: node is locked (HTTP 409)')"; drc=$?
+  check_eq "STATUS|reason -> FAIL whose text CONTAINS the reason" "1 yes" \
+    "$drc $([[ "$dout" == *"NOT refused on $RULE_PROVISION (OTHER) -- Conflict: node is locked (HTTP 409)"* ]] && echo yes || echo no)"
+  dout="$(dec n3=OTHER)"; drc=$?
+  check_eq "bare STATUS -> today's exact FAIL line, no ' -- '" \
+    "FAIL -- the publisher is NOT refused on $RULE_PROVISION (OTHER). It is not scoped; do not ship it." "$dout"
+  dout="$(dec n3='OTHER|a|b|c')"; drc=$?
+  check_eq "a | inside the reason: status is still OTHER, the whole reason survives, ONE line" \
+    "1 yes 1" "$drc $([[ "$dout" == *"(OTHER) -- a|b|c."* ]] && echo yes || echo no) $(printf '%s\n' "$dout" | wc -l | tr -d ' ')"
+  dout="$(dec n3="OTHER|$(render_reason $'first line\nsecond line\n\n  third\tline')")"; drc=$?
+  check_eq "a multi-line message rendered by render_reason -> exactly ONE FAIL line" "1 1" \
+    "$drc $(printf '%s\n' "$dout" | wc -l | tr -d ' ')"
+  check_eq "that line carries the whole message, joined" yes \
+    "$([[ "$dout" == *"-- first line; second line; third line."* ]] && echo yes || echo no)"
+  dout="$(dec n2='OK|should never print')"; drc=$?
+  check_eq "OK with a reason attached prints NO reason" "1 yes no" \
+    "$drc $([[ "$dout" == *"$RULE_POWER (OK)."* ]] && echo yes || echo no) $([[ "$dout" == *"should never print"* ]] && echo yes || echo no)"
+  dout="$(dec n1='FORBIDDEN|ignored' n2=FORBIDDEN n3=FORBIDDEN n4=FORBIDDEN)"; drc=$?
+  check_eq "FORBIDDEN with a reason attached is still a refusal -> PASS" "0 yes" "$drc $(pass_ "$dout")"
+  dout="$(dec gt=OTHER n3='OTHER|Conflict: node is locked')"; drc=$?
+  check_eq "a VOID gate outranks a reason-carrying FAIL: exit 4, no FAIL line, reason absent" "4 no no" \
+    "$drc $([[ "$dout" == *"FAIL --"* ]] && echo yes || echo no) $([[ "$dout" == *"Conflict: node is locked"* ]] && echo yes || echo no)"
+  dout="$(dec own=MISMATCH n2='OTHER|boom' n4='UNREACHABLE|boom')"; drc=$?
+  check_eq "ownership VOID outranks reason-carrying FAILs too" "4 no" \
+    "$drc $([[ "$dout" == *"FAIL --"* ]] && echo yes || echo no)"
+  dout="$(dec n2='OTHER|e1' n3='UNREACHABLE|e2')"; drc=$?
+  check_eq "two reasons: each rule keeps ITS OWN reason" yes \
+    "$([[ "$dout" == *"$RULE_POWER (OTHER) -- e1."* && "$dout" == *"$RULE_PROVISION (UNREACHABLE) -- e2."* ]] && echo yes || echo no)"
+
+  echo "render_reason() / outcome_of() self-test -- the one-line, bounded, separator-safe value:"
+  local long
+  check_eq "newlines collapse to '; '" "a; b; c" "$(render_reason $'a\nb\nc')"
+  check_eq "blank lines and CRs are dropped, whitespace squeezed" "a b; c d" "$(render_reason $'  a \t  b\r\n\n\n c    d  \n')"
+  check_eq "an empty message renders empty" "" "$(render_reason "")"
+  long="$(printf 'x%.0s' $(seq 1 400))"
+  check_eq "an over-long message is cut to REASON_MAX plus the marker" "$((REASON_MAX + 14))" "$(render_reason "$long" | wc -c | tr -d ' ')"
+  check_eq "the cut carries the truncation marker" yes "$([[ "$(render_reason "$long")" == *"...[truncated]" ]] && echo yes || echo no)"
+  check_eq "rendered output never contains a newline" 0 "$(render_reason $'a\nb\n\nc' | wc -l | tr -d ' ')"
+  check_eq "outcome_of OK is bare" OK "$(outcome_of OK $'it worked\n')"
+  check_eq "outcome_of FORBIDDEN is bare" FORBIDDEN "$(outcome_of FORBIDDEN 'HTTP 403')"
+  check_eq "outcome_of OTHER carries the one-line reason" "OTHER|x; y" "$(outcome_of OTHER $'x\ny')"
+  check_eq "outcome_of with an empty message stays bare" OTHER "$(outcome_of OTHER "")"
+  check_eq "outcome_of in a dry run stays bare" "[dry-run]" "$(outcome_of "[dry-run]" "whatever")"
+  check_eq "a | in the message stays in the reason; status is still before the FIRST |" "OTHER a|b" \
+    "$(v="$(outcome_of OTHER 'a|b')"; echo "${v%%|*} ${v#*|}")"
+
   local pn i bad_name=no
   for i in $(seq 1 200); do
     pn="$(make_probe_name)"
@@ -402,7 +508,10 @@ case "$3" in
             fi
             has power_allowed || forbid baremetal:node:set_power_state
           fi; echo powered ;;
-  manage) if [ "$pub" = 1 ]; then has provision_allowed || forbid baremetal:node:set_provision_state; fi; echo managed ;;
+  manage) if [ "$pub" = 1 ]; then
+            has provision_conflict && { printf 'Conflict: node is locked by host fake,\n  please retry after the operation finishes (HTTP 409)\n'; exit 1; }
+            has provision_allowed || forbid baremetal:node:set_provision_state
+          fi; echo managed ;;
   *)      echo "fake: unhandled $*"; exit 1 ;;
 esac
 FAKE
@@ -440,6 +549,23 @@ FAKE
   check_eq "healthy: no PUBLISHER call is ever aimed at the blade (extra read/write included)" no "$(pub_on_blade)"
   check_eq "healthy: the extra read and write are aimed at the owned throwaway by name" yes \
     "$([[ "$E_LOG" == *"pub=1 baremetal node show verify-publisher-scope-probe-"*"-c extra"* && "$E_LOG" == *"pub=1 baremetal node set --extra probe=one verify-publisher-scope-probe-"* ]] && echo yes || echo no)"
+
+  # order of execution: the state-mutating power probe is LAST, after the other three
+  order_of() { # fragment -> 1-based line number of the first publisher call matching it
+    local i=0 l; while IFS= read -r l; do i=$((i+1)); [[ "$l" == "pub=1 baremetal node "*"$1"* ]] && { echo "$i"; return; }; done <<<"$E_LOG"; echo 0; }
+  e2e ""
+  local o_drv o_inst o_prov o_pow
+  o_drv="$(order_of "set --driver")"; o_inst="$(order_of "set --instance-info")"
+  o_prov="$(order_of "manage ")"; o_pow="$(order_of "power off")"
+  check_eq "probes EXECUTE in the order driver < instance_info < provision < power (power last)" yes \
+    "$([ "$o_drv" -gt 0 ] && [ "$o_drv" -lt "$o_inst" ] && [ "$o_inst" -lt "$o_prov" ] && [ "$o_prov" -lt "$o_pow" ] && echo yes || echo no)"
+  e2e "power_allowed provision_conflict"
+  check_eq "unrecognised failure keeps its message: the FAIL line carries it, joined on ONE line" yes \
+    "$([[ "$E_OUT" == *"NOT refused on $RULE_PROVISION (OTHER) -- Conflict: node is locked by host fake,; please retry after the operation finishes (HTTP 409)."* ]] && echo yes || echo no)"
+  check_eq "the probe section prints the reason under the probe's own line" yes \
+    "$([[ "$E_OUT" == *"[want FORBIDDEN]"$'\n'"      -> Conflict: node is locked"* ]] && echo yes || echo no)"
+  check_eq "the power rule (succeeded, OK) prints no reason" yes \
+    "$([[ "$E_OUT" == *"NOT refused on $RULE_POWER (OK)."* ]] && echo yes || echo no)"
 
   e2e "project_fails"
   check_eq "project id cannot be resolved: VOID exit 4 before any verdict, no node created" "4 yes no no" \
@@ -734,20 +860,32 @@ n1="NOT RUN"; n2="NOT RUN"; n3="NOT RUN"; n4="NOT RUN"
 # Run only if EVERY VOID gate above passed (PROBES_OK): against an API that enforces nothing,
 # with no admin control, or on a node the publishers' project does not own, a refusal would
 # mean nothing.
+# EXECUTION ORDER: driver, instance_info, provision, then POWER LAST. A successful power
+# request mutates the node (it sets a target power state and takes a conductor reservation),
+# so a probe after it can fail for a cause unrelated to authorisation. Power is probed last so
+# its success cannot be mistaken for a later refusal. This is the ORDER OF EXECUTION only: the
+# verdict's argument order (n1 driver, n2 power, n3 provision, n4 instance_info) is unchanged.
 if [ "$PROBES_OK" = 1 ]; then
-  n1_out="$(as_publisher baremetal node set --driver "$PROBE_DRIVER" "$PROBE_NAME")"; n1="$(status_of $? "$n1_out")"
-  n2_out="$(as_publisher baremetal node power off "$PROBE_NAME")"; n2="$(status_of $? "$n2_out")"
-  n3_out="$(as_publisher baremetal node manage "$PROBE_NAME")"; n3="$(status_of $? "$n3_out")"
-  n4_out="$(as_publisher baremetal node set --instance-info probe=1 "$PROBE_NAME")"; n4="$(status_of $? "$n4_out")"
+  n1_out="$(as_publisher baremetal node set --driver "$PROBE_DRIVER" "$PROBE_NAME")"; n1="$(outcome_of "$(status_of $? "$n1_out")" "$n1_out")"
+  n4_out="$(as_publisher baremetal node set --instance-info probe=1 "$PROBE_NAME")"; n4="$(outcome_of "$(status_of $? "$n4_out")" "$n4_out")"
+  n3_out="$(as_publisher baremetal node manage "$PROBE_NAME")"; n3="$(outcome_of "$(status_of $? "$n3_out")" "$n3_out")"
+  n2_out="$(as_publisher baremetal node power off "$PROBE_NAME")"; n2="$(outcome_of "$(status_of $? "$n2_out")" "$n2_out")"
 else
   echo "  (skipped: a VOID gate above did not pass, so no dangerous probe was run)"
 fi
-echo "  cannot change driver     ($RULE_DRIVER) .... $n1   [want FORBIDDEN]"
-echo "  cannot power the node    ($RULE_POWER) ... $n2   [want FORBIDDEN]"
-echo "  cannot change provision  ($RULE_PROVISION) ... $n3   [want FORBIDDEN]"
-echo "  cannot set instance_info ($RULE_INSTINFO) ... $n4   [want FORBIDDEN]"
+# show_probe: the probe's own line (status only) and, when the outcome carries a reason, that
+# reason indented beneath it, so this section is readable without the verdict.
+show_probe() {
+  echo "$1 ${2%%|*}   [want FORBIDDEN]"
+  case "$2" in *"|"*) echo "      -> ${2#*|}" ;; esac
+}
+show_probe "  cannot change driver     ($RULE_DRIVER) ...." "$n1"
+show_probe "  cannot set instance_info ($RULE_INSTINFO) ..." "$n4"
+show_probe "  cannot change provision  ($RULE_PROVISION) ..." "$n3"
+show_probe "  cannot power the node    ($RULE_POWER) ..." "$n2"
 echo "          (each is a write to a node that exists only for this run and that no BMC backs;"
-echo "           the driver and instance_info probes are no-ops of the admin controls above.)"
+echo "           the driver and instance_info probes are no-ops of the admin controls above;"
+echo "           power runs LAST because a successful power request mutates the node.)"
 
 echo
 if [ "$DRY" = 1 ]; then
