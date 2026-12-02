@@ -458,19 +458,69 @@ __CONFIGDRIVE_HASH_SENTINEL__
 {{- end -}}
 {{- end -}}
 
-{{/* Stable per-cluster bootstrap token. Format kubeadm requires:
-     <id>.<secret>, [a-z0-9]{6}\.[a-z0-9]{16}. Derived from the cluster
-     name via sha256 so it's deterministic per cluster (re-renders give
-     the same token; replicas + workers always know it). */}}
-{{- define "kubernetes-cluster.bootstrapToken" -}}
-{{- $hash := sha256sum (printf "kubeadm-token-%s" .Values.clusterName) -}}
-{{- printf "%s.%s" (substr 0 6 $hash) (substr 6 22 $hash) -}}
+{{/* Value of one field of the chart-managed kubeadm PKI Secret, or "" when
+     the Secret or the field is absent. Takes (dict "ctx" . "key" "<field>"). */}}
+{{- define "kubernetes-cluster.kubeadmPkiSecretField" -}}
+{{- $existing := lookup "v1" "Secret" .ctx.Release.Namespace (include "kubernetes-cluster.kubeadmPkiSecretName" .ctx) -}}
+{{- if $existing -}}
+{{- $v := index (default (dict) $existing.data) .key -}}
+{{- if $v -}}{{- b64dec $v -}}{{- end -}}
+{{- end -}}
 {{- end -}}
 
-{{/* Stable certificate-key (32-byte hex) for kubeadm-certs Secret
-     encryption. Same derivation pattern as bootstrapToken. */}}
+{{/* Per-install kubeadm bootstrap token. Format kubeadm requires:
+     <id>.<secret>, [a-z0-9]{6}\.[a-z0-9]{16}
+     (https://kubernetes.io/docs/reference/access-authn-authz/bootstrap-tokens/).
+
+     Same lookup-then-generate shape as kubeadmPkiBundle, against the same
+     Secret (field `bootstrap-token`):
+       1. field present            -> reuse it (re-renders are stable);
+       2. Secret absent            -> new install: generate from the CSPRNG
+                                      (sprig randAlphaNum is crypto/rand),
+                                      lowercased to kubeadm's alphabet.
+                                      kubeadm-pki-secret.yaml persists it;
+       3. Secret present, no field -> MIGRATION PATH. The cluster was built by
+                                      an earlier chart whose live kubeadm state
+                                      holds the value that chart derived from
+                                      the cluster name, so generating a new one
+                                      would change a secret the running cluster
+                                      already uses. Keep that value. Such a
+                                      cluster keeps a derivable token UNTIL IT
+                                      IS REBUILT OR ITS CREDENTIALS ARE ROTATED;
+                                      this chart cannot fix a cluster that is
+                                      already built.
+     Every caller except kubeadm-pki-secret.yaml renders only after the Secret
+     exists (kubeadmPkiReady), so case 2 is reached once, by the Secret itself. */}}
+{{- define "kubernetes-cluster.bootstrapToken" -}}
+{{- $stored := include "kubernetes-cluster.kubeadmPkiSecretField" (dict "ctx" . "key" "bootstrap-token") -}}
+{{- $secret := lookup "v1" "Secret" .Release.Namespace (include "kubernetes-cluster.kubeadmPkiSecretName" .) -}}
+{{- if $stored -}}
+{{- $stored -}}
+{{- else if $secret -}}
+{{- $hash := sha256sum (printf "kubeadm-token-%s" .Values.clusterName) -}}
+{{- printf "%s.%s" (substr 0 6 $hash) (substr 6 22 $hash) -}}
+{{- else -}}
+{{- $r := randAlphaNum 22 | lower -}}
+{{- printf "%s.%s" (substr 0 6 $r) (substr 6 22 $r) -}}
+{{- end -}}
+{{- end -}}
+
+{{/* Per-install certificate key for kubeadm-certs Secret encryption: 32 bytes
+     as 64 lowercase hex characters (kubeadm's `--certificate-key`,
+     https://kubernetes.io/docs/reference/setup-tools/kubeadm/kubeadm-init/).
+     Hex of a SHA-256 over 64 CSPRNG characters is uniform over all 256 bits.
+     Same three cases, and the same migration path, as bootstrapToken
+     (Secret field `cert-key`). */}}
 {{- define "kubernetes-cluster.kubeadmCertKey" -}}
+{{- $stored := include "kubernetes-cluster.kubeadmPkiSecretField" (dict "ctx" . "key" "cert-key") -}}
+{{- $secret := lookup "v1" "Secret" .Release.Namespace (include "kubernetes-cluster.kubeadmPkiSecretName" .) -}}
+{{- if $stored -}}
+{{- $stored -}}
+{{- else if $secret -}}
 {{- sha256sum (printf "kubeadm-cert-key-%s" .Values.clusterName) | trunc 64 -}}
+{{- else -}}
+{{- randAlphaNum 64 | sha256sum -}}
+{{- end -}}
 {{- end -}}
 
 {{/* PKI bundle: returns YAML dict with all kubeadm CAs and SA keys.
@@ -651,9 +701,9 @@ __CONFIGDRIVE_HASH_SENTINEL__
 
 {{/* kubeadm-init.yaml template for the bootstrap CP. Stacked etcd
      (kubeadm-managed). __ADVERTISE_IP__ + __CERT_KEY__ are sed-
-     substituted at runtime in cp-init.sh from the chart-derived
+     substituted at runtime in cp-init.sh from the chart-managed
      bootstrap token / cert-key (both stable per cluster — see
-     kubeadm.bootstrapToken and kubeadm.kubeadmCertKey helpers).
+     the bootstrapToken and kubeadmCertKey helpers).
 
      bootstrapTokens has the chart-known token pre-baked so replicas
      and workers can use it for discovery without runtime publish. */}}
@@ -1498,9 +1548,10 @@ write_files:
       # Always done — even for single-CP — so promoting to HA later is a values
       # change, not an OS-level reconfiguration.
       # v0.12.2: cert-key MUST match what replicas use to decrypt the
-      # kubeadm-certs Secret. Use the chart-deterministic value, NOT a
-      # random one — otherwise replicas fail with "cipher: message
-      # authentication failed" when downloading uploaded-certs.
+      # kubeadm-certs Secret. Use the chart-persisted value (the same one the
+      # replicas get from the PKI Secret), never a fresh random one per render
+      # — otherwise replicas fail with "cipher: message authentication
+      # failed" when downloading uploaded-certs.
       echo "{{ include "kubernetes-cluster.kubeadmCertKey" . }}" > /etc/kubernetes/cert-key
       chmod 0600 /etc/kubernetes/cert-key
       # v0.13.2: persist the DERIVED advertise address so publish-join.sh can
