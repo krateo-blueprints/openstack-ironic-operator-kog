@@ -1167,8 +1167,9 @@ publisher that holds no Ironic credential at all.
 
 **CORRECTED 2026-12-02: the override is three rules that LOSE their `member` clause, not one rule
 that grants `update_extra`.** The shape `local/ironic-policy-override.example.yaml` carried when
-it was first merged, and that the plan around it described (and that another repository's plan
-copied), was a single `baremetal:node:update_extra` override. That cannot work, and the reason
+it was first merged, and that the plan around it described, was a single
+`baremetal:node:update_extra` override -- a shape the side that owns the Ironic deployment
+proposed independently, so it was arrived at twice rather than copied once. That cannot work, and the reason
 is in the rule texts quoted below, which were already in this section. `update_extra`'s default
 ALREADY admits `role:member and project_id:%(node.owner)s`, so the publisher's write of `extra`
 works as shipped (measured OK above). The publisher's problem is `baremetal:node:set_power_state`,
