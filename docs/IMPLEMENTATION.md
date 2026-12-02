@@ -1272,6 +1272,190 @@ forbids probing power on a blade and forbids toggling `image_source`. Do not re-
 system-scope grant from the premise above; the premise ("no policy file needed") holds
 only at project scope.
 
+#### Is three complete? NO — checked 2026-12-02 against Ironic master, a CANDIDATE set
+
+**The question.** The override above closes `set_power_state`, `set_provision_state` and
+`update_instance_info`. Those three were the ones probed or read; nobody enumerated the rest.
+Which rules admit a PROJECT-scoped `member` whose project owns (or leases) the node? If the
+answer is larger than the three plus the kept `update_extra`, the override is incomplete and
+would be declared a success while the credential still has reach -- the same shape as the
+driver-only verifier that reported the narrowest of four doors as the whole finding.
+
+**Method.** On 2026-12-02 I fetched from `raw.githubusercontent.com/openstack/ironic/master`:
+`ironic/common/policy.py` (2195 lines), `ironic/api/controllers/v1/node.py` (3454 lines), and
+`openstack/oslo.policy` master `oslo_policy/policy.py` (for the deprecated-rule behaviour). No
+commit was pinned, which is the weakness of reading `master`. The downloaded code was NOT
+executed: `policy.py` was parsed with `ast`, module-level string constants resolved by a small
+evaluator (they are built by string concatenation), and every `RuleDefault` and
+`DocumentedRuleDefault` taken with its `check_str`. That yields **133 rules** (122 documented +
+11 plain), the same count as the lab's `list_policies()` on 2026-11-28 -- and the "122 quoted
+names" of the earlier fetch was only the documented subset, which dissolves that apparent gap
+but proves only the COUNT, not the content.
+
+Each check string was then evaluated as a boolean for a principal holding `member` and the
+`reader` that Keystone implies from it, with NO system scope, whose project is `node.owner`
+(second run: `node.lessee` only; third: neither). `rule:<name>` aliases are expanded
+recursively with no depth limit; the deepest chain met was three hops (a deprecated check ->
+`rule:baremetal:node:update` -> `rule:is_admin` -> `rule:admin_api`), and the only alias on a
+`member` clause is `rule:service_role`, which needs `role:service`. Two things the evaluator
+models and the lab must confirm: oslo.policy ORs a rule's `deprecated_rule` check into the
+shipped default unless `[oslo_policy] enforce_new_defaults` is true, and it does NOT do so for
+a rule that is overridden in a policy file (`if default.name in self.rules: continue`, so a
+file rule wins outright). The evaluator is a model of oslo's grammar, not oslo.
+
+**What admits an owner-project `member`, by the clause that does it** (quoted verbatim from
+the defaults; each rule's other clauses are system, service, admin and manager ones):
+
+```
+(role:member and project_id:%(node.owner)s)                                  -- owner only
+(role:member and (project_id:%(node.owner)s or project_id:%(node.lessee)s))  -- owner OR lessee
+(role:member)                                                                -- no project at all
+```
+
+```
+BUCKET (a): mutates a node or its children, publisher must not
+ owner clause
+  baremetal:node:set_provision_state           THE THREE  deploy / undeploy / clean
+  baremetal:node:update_instance_info          THE THREE  image_source
+  baremetal:node:update:driver_info            BMC address and credentials
+  baremetal:node:update:lessee                 hands the node to another project
+  baremetal:node:update:properties             scheduling-visible hardware facts
+  baremetal:node:update:instance_uuid          binds the node to an instance
+  baremetal:node:update:network_data           deploy-time network config
+  baremetal:node:update:name                   renames the node
+  baremetal:node:update:retired                takes the node out of service
+  baremetal:node:set_maintenance               also reached by PATCH /maintenance
+  baremetal:node:clear_maintenance
+  baremetal:node:set_raid_state                RAID config
+  baremetal:node:set_console_state             starts / stops the console
+  baremetal:node:set_indicator_state           blinks a chassis LED
+  baremetal:node:vif:attach                    network attachment
+  baremetal:node:vif:detach
+  baremetal:volume:update                      volume connectors / targets
+  baremetal:node:set_provision_state:clean_steps    (see note 1)
+  baremetal:node:set_provision_state:service_steps  (see note 1)
+ owner OR lessee clause
+  baremetal:node:set_power_state               THE THREE  power
+  baremetal:node:update                        generic PATCH, see note 2
+  baremetal:node:set_boot_mode                 firmware boot mode
+  baremetal:node:set_secure_boot               firmware secure boot
+  baremetal:node:vmedia:attach                 mounts media on the BMC: boots chosen code
+  baremetal:node:vmedia:detach
+ admitted ONLY through the deprecated-rule OR  (see note 3)
+  baremetal:node:disable_cleaning              default is system-admin only
+
+BUCKET (a), KEPT ON PURPOSE
+  baremetal:node:update_extra                  owner OR lessee clause: the publisher's write
+
+BUCKET (b): reads, or harmless
+  baremetal:node:validate                      asks the driver to validate; changes nothing
+  baremetal:node:get_console                   reads console info, owner clause; see note 4
+  every `:get`, `:list`, `:list_all`, `:vif:list`, `:traits:list`, `:bios:get`,
+  `:history:get`, `:inventory:get`, `:firmware:get`, `:vmedia:get`, `get_states`,
+  `get_indicator_state` on node, port, portgroup, volume, allocation, runbook
+  (reached through the implied `reader`; none writes)
+
+BUCKET (c): not about nodes, or not about the member
+  baremetal:allocation:create     `(role:member)`, no project clause; creates an allocation
+  baremetal:allocation:delete     `role:member and project_id:%(allocation.owner)s`
+  baremetal:allocation:update     `role:member and project_id:%(allocation.owner)s`
+  baremetal:allocation:create_restricted   admitted only via the deprecated OR
+  baremetal:node:ipa_heartbeat, baremetal:driver:ipa_lookup,
+  baremetal:driver:ipa_continue_inspection    check_str is '' -- open to EVERY caller
+  is_node_owner, is_node_lessee, is_allocation_owner   bare aliases, grant nothing alone
+```
+
+Not admitting an owner-project `member`, so ruled OUT: `update:driver_interfaces` (admin,
+manager and service only -- the `/driver` and `*_interface` paths), `update:owner`,
+`update:conductor_group`, `update:chassis_uuid`, `update:shard`, `update:parent_node`,
+`node:delete` and `delete:self_owned_node`, `node:create`, `set_boot_device`, `inject_nmi`,
+`traits:set`, `vendor_passthru`, `update_owner_provisioned`, and every port, portgroup,
+chassis, conductor, deploy-template and runbook write.
+
+1. `clean_steps` and `service_steps` are checked ONLY when steps are passed, after
+   `set_provision_state` itself (`node.py`, around line 1260), so closing `set_provision_state`
+   closes them. They are listed because they are one override line each and would reopen
+   arbitrary steps if `set_provision_state` were ever loosened again.
+2. `baremetal:node:update` is only the FALLBACK of the per-path map (see above), applied when
+   a patch path matches nothing in `paths_to_policy`. A path-by-path reading of that map is
+   still owed: which fields land in the generic bucket (`resource_class`, `protected`,
+   `description`, `automated_clean=true` and others) was not enumerated here.
+3. `disable_cleaning`, `list_all` and `create_restricted` have a `deprecated_rule` of
+   `rule:baremetal:node:update` (or `:get`, `:create`), and `update` admits a member, so with
+   `enforce_new_defaults` unset the shipped default for `disable_cleaning` -- system admin only
+   on its face -- is open to an owner `member` and to a LESSEE `member`. Setting
+   `automated_clean` to false is a node mutation the publisher must not have.
+4. `get_console` is filed under reads; it may return a console URL, and I did not read the
+   console code, so treat the filing as a guess.
+
+**The plain answer: NO. Three is not complete.** Against these defaults an owner-project
+`member` is admitted by 21 more mutating rules than the three, plus the two step rules. The
+override as approved closes power, provision and `instance_info` and leaves the publisher able
+to rewrite `driver_info` (the BMC address and credentials), hand the node to another
+`lessee`, rewrite `properties`, `instance_uuid`, `network_data`, `name` and `retired`, flip
+maintenance, mount virtual media, change boot mode and secure boot, edit RAID and console
+state, attach VIFs and volumes, and disable cleaning. Declaring the override a success because
+`scripts/verify-publisher-scope.sh` reports power FORBIDDEN would repeat the earlier mistake:
+that script probes one door.
+
+**Priority, if the override is widened** (each is the same edit as the three: the shipped
+default minus its `member` clause):
+
+1. `baremetal:node:update:driver_info` -- redirects or replaces the BMC credentials.
+2. `baremetal:node:vmedia:attach` (and `:detach`) -- boots caller-chosen media through the BMC.
+3. `baremetal:node:update` -- the generic PATCH, open to the lessee as well.
+4. `baremetal:node:update:lessee` -- gives the node to another project.
+5. `baremetal:node:set_boot_mode`, `set_secure_boot` -- firmware posture, owner or lessee.
+6. `baremetal:node:disable_cleaning` -- only if `enforce_new_defaults` is unset; override it
+   with its own system-admin default, since the deprecated OR does not apply to a file rule.
+7. `update:properties`, `update:instance_uuid`, `update:network_data`, `update:retired`,
+   `update:name`, `set_maintenance`, `clear_maintenance`, `set_raid_state`,
+   `set_console_state`, `set_indicator_state`, `vif:attach`, `vif:detach`, `volume:update`.
+8. `set_provision_state:clean_steps` and `:service_steps`, as defence in depth.
+
+Two cautions on widening it. `scripts/check-ironic-policy-override.py` screens the three
+rules that exist today; a widened file needs its expected-rule list widened with it, or the
+screen will pass a file that is narrower than the intent. And the publisher's own legitimate
+writes must be re-measured afterwards: `update_extra` must stay open, and the operator's
+system-scope calls must keep working.
+
+**The coordinate problem.** This is Ironic MASTER read on 2026-12-02, not the lab's running
+build. The lab reported 133 rules on 2026-11-28 and master parses to 133, but equal counts
+do not make equal rules, and master moves. **This list is a CANDIDATE set to be verified in
+the lab, not a measurement of it.** The effect of `enforce_new_defaults` and of the deprecated
+OR is modelled from `oslo.policy` master, not read from the running service.
+
+**The command that settles it** (paste into the next lab window; the policy authority is
+`list_policies()` in the API pod, never `/etc/ironic/ironic.conf`). It evaluates each rule
+with the live enforcer, so a deprecated OR, `enforce_new_defaults` and any mounted override are
+all in the answer, for a project-scoped `member` that owns the node, then for one that leases
+it. Run it once now (expect the doors listed above) and again after the override (expect only
+`update_extra` among mutating rules):
+
+```bash
+kubectl -n openstack exec deploy/ironic-api -- python3 - <<'PY'
+from ironic.common import policy as p
+e = p.get_enforcer()
+for who, tgt in (('owner', {'node.owner': 'P', 'node.lessee': 'Q'}),
+                 ('lessee', {'node.owner': 'Q', 'node.lessee': 'P'})):
+    creds = {'roles': ['member', 'reader'], 'project_id': 'P', 'system_scope': None}
+    print('==', who)
+    for r in sorted(p.list_policies(), key=lambda r: r.name):
+        if r.name.startswith('is_') or r.name in ('admin_api', 'public_api'):
+            continue
+        t = dict(tgt, **{'allocation.owner': 'Z', 'runbook.owner': 'Z'})
+        if e.enforce(r.name, t, creds):
+            print(r.name, '|', r.check_str)
+PY
+```
+
+It is not a measurement until it has been run against a known positive and a known negative:
+`baremetal:node:update_extra` must print for `owner` (it is admitted), and
+`baremetal:node:update:driver_interfaces` must NOT (it is not). If either is wrong the
+instrument is, and the output says nothing about the doors. If `p.get_enforcer()` is named
+differently in the running build, `inspect.getsource(ironic.common.policy)` in the same pod
+names the right accessor; do not fall back to reading `ironic.conf`.
+
 #### The commands (yours to run — they create a credential on the live deployment)
 
 ```bash
