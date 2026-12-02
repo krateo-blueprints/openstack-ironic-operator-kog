@@ -2,7 +2,7 @@
 # freshly-generated UUID (to avoid the earlier UUID tombstone). Apply this and
 # nothing else — the operator drives every transition autonomously.
 ---
-apiVersion: composition.krateo.io/v0-8-0
+apiVersion: composition.krateo.io/v0-8-1
 kind: BaremetalHost
 metadata:
   name: blade02

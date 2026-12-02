@@ -2,7 +2,7 @@
 # Drives an Ironic bare metal node from `enroll` through inspection to `active` via the
 # composition-dynamic-controller generated from the baremetal-host CompositionDefinition.
 #
-# apiVersion encodes the chart version (0.8.0 -> v0-8-0); Kind is the PascalCase of the
+# apiVersion encodes the chart version (0.8.1 -> v0-8-1); Kind is the PascalCase of the
 # CD metadata.name (baremetal-host -> BaremetalHost).
 #
 # Per-resource CRs (BaremetalNode / Port / NodeProvision / NodePower) are rendered by the
@@ -12,7 +12,7 @@
 # example used a flat `instance_info` and carried a plaintext BMC password; this one nests
 # the image under `spec.image` and takes the password from a Secret.
 ---
-apiVersion: composition.krateo.io/v0-8-0
+apiVersion: composition.krateo.io/v0-8-1
 kind: BaremetalHost
 metadata:
   name: baremetal-host

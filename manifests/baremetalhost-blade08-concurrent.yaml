@@ -7,7 +7,7 @@
 # deployment that commits no password at all. Left as-is here because it is a concurrency fixture, and a Secret dependency would add a variable the
 # test is not about.
 ---
-apiVersion: composition.krateo.io/v0-8-0
+apiVersion: composition.krateo.io/v0-8-1
 kind: BaremetalHost
 metadata:
   name: blade08

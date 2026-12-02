@@ -25,5 +25,5 @@ metadata:
   namespace: krateo-system
 spec:
   chart:
-    url: http://chartrepo.openstack.svc.cluster.local/kubernetes-cluster-0.17.1.tgz
-    version: "0.17.1"
+    url: http://chartrepo.openstack.svc.cluster.local/kubernetes-cluster-0.17.2.tgz
+    version: "0.17.2"

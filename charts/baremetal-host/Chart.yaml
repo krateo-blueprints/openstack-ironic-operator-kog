@@ -10,7 +10,10 @@ type: application
 # 0.8.0: `ownerProjectId` renders spec.owner, so the node's Ironic `owner` is declared
 # desired state instead of a hand-set value. Adds `owner` to the BaremetalNode CRD, which
 # is why this is a version and not a patch.
-version: 0.8.0
+# 0.8.1: comment-only. observedConfigDriveHash and the kubernetes-cluster publisher said the
+# bridge mirrors deployed_configdrive_hash; it deliberately does not (#176). Rendered output
+# is unchanged, but packaged bytes moved.
+version: 0.8.1
 appVersion: "1.0"
 
 home: https://github.com/krateo-blueprints/openstack-ironic-operator-kog

@@ -78,7 +78,7 @@ Chart.yaml version, so bumping the child without bumping this fails the build
 instead of waiting for a fresh cluster CR to discover it.
 */}}
 {{- define "kubernetes-cluster.lifecycleApiVersion" -}}
-{{- default "composition.krateo.io/v0-8-0" .Values.lifecycleApiVersion -}}
+{{- default "composition.krateo.io/v0-8-1" .Values.lifecycleApiVersion -}}
 {{- end -}}
 {{- define "kubernetes-cluster.lifecycleKind" -}}BaremetalHost{{- end -}}
 
@@ -1072,11 +1072,15 @@ __CONFIGDRIVE_HASH_SENTINEL__
   content: |
     #!/bin/bash
     # Publish the chart-baked deploy hash to Ironic.node.extra.
-    # deployed_configdrive_hash. Bridge sidecar mirrors to BaremetalNode CR
-    # spec.extra. baremetal-host chart's shouldAutoRedeploy compares
-    # current chart-rendered hash vs spec.extra value. Match = OS is
-    # in chart's intended state. Drift = teardown OR chart bump → fire
-    # transition-undeploy.
+    # deployed_configdrive_hash. The bridge sidecar DELIBERATELY does NOT
+    # mirror this key to the BaremetalNode CR, so spec.extra never carries it
+    # and baremetal-host's observedConfigDriveHash read is always empty. That
+    # emptiness is what holds shouldAutoRedeploy shut: it fires when the
+    # observed hash is non-empty and differs from the rendered one, and the
+    # rendered value is .Chart.Version, not a content hash. Mirroring it would
+    # arm a re-image of every blade on every chart bump. Make it a real
+    # content hash first; until then do not add it to the bridge's EXTRA_KEYS.
+    # See scripts/ironic-node-extra-bridge.py:82-87 and issue #176.
     set -euo pipefail
     exec >> /var/log/publish-deployed-hash.log 2>&1
     set -x
