@@ -1,11 +1,35 @@
-# Ironic policy override: narrows ONE rule so a publisher credential can only edit `extra`
-# on nodes its own project owns. oslo.policy merges this over the in-code defaults, so only
-# the rule listed here changes.
+# Ironic policy override: takes the project-scoped `member` out of THREE rules, so the
+# publisher credential (a `member` on the project that owns a node) can still edit `extra`
+# but can no longer power the node, change its provision state, or rewrite its instance_info.
+# oslo.policy merges this over the in-code defaults, so only the rules listed here change.
 #
-# SUBSTITUTE the 32 zeros below with the publishers' project ID -- the 32-character
-# lowercase hex ID from `openstack project show`, NOT the project's name. Ironic compares
-# against the token's project ID; a name matches nothing, so every probe is refused, which
-# looks exactly like correct scoping.
+# WHY these three. `baremetal:node:set_power_state`, `:set_provision_state` and
+# `:update_instance_info` each admit the owner-project `member` through the same clause that
+# lets that member write `extra`. That is why a project-scoped member was MEASURED powering
+# off a node its project owns (docs/IMPLEMENTATION.md §9.10). The way to stop it is to take
+# `role:member` out of the rules that grant the unwanted action.
+#
+# WHY NOT `baremetal:node:update_extra`. It is deliberately left at its default. The default
+# already admits `role:member and project_id:%(node.owner)s`, which is exactly the permission
+# the publisher needs and works (measured OK). Overriding it cannot remove a permission that
+# `set_power_state` grants, and narrowing it would break the one thing that must keep working.
+#
+# EACH VALUE IS THE SHIPPED DEFAULT MINUS ITS `role:member` CLAUSE. What is kept: admin and
+# service at system scope (the operator holds system-scope admin, so its own calls keep
+# working) and admin / manager on the node's owner project. Because `%(node.owner)s` binds
+# per node, NO PROJECT ID APPEARS HERE and none needs substituting. Do not add one: the lab's
+# real project id does not belong in a public repository.
+#
+# The screen prints a NOTE per rule for the `system_scope:all` clauses. That is expected:
+# they are admin/service clauses, not a failure. Do NOT add the allow-system-scope opt-out
+# to silence them -- it is file-wide and would also disarm the check against a
+# `role:member and system_scope:all` added to this file later.
+#
+# PASS CONDITION after applying: scripts/verify-publisher-scope.sh reports extra-write OK and
+# power FORBIDDEN, with its ownership gate and wrong-password gate still green. A run where
+# power is refused but a gate is not green is not a pass.
 #
 # Screened by scripts/check-ironic-policy-override.py (make check-policy-override).
-"baremetal:node:update_extra": "role:member and project_id:00000000000000000000000000000000"
+"baremetal:node:set_power_state": "(role:admin and system_scope:all) or (role:service and system_scope:all) or (role:admin and project_id:%(node.owner)s) or (role:manager and project_id:%(node.owner)s)"
+"baremetal:node:set_provision_state": "(role:admin and system_scope:all) or (role:service and system_scope:all) or (role:admin and project_id:%(node.owner)s) or (role:manager and project_id:%(node.owner)s)"
+"baremetal:node:update_instance_info": "(role:admin and system_scope:all) or (role:service and system_scope:all) or (role:admin and project_id:%(node.owner)s) or (role:manager and project_id:%(node.owner)s)"
