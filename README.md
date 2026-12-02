@@ -16,8 +16,8 @@ layers:
   and the `RestDefinition`s in `manifests/`, generating CRDs (`BaremetalNode`, `NodeProvision`,
   `Port`, `PortGroup`, `Allocation`, `DeployTemplate`, `NodePower`) and a
   `rest-dynamic-controller` per definition that talks straight to the Ironic REST API. The
-  `BaremetalNode` RestDefinition has no `update` verb on purpose (Ironic PATCH is JSON-Patch-only and
-  400s); creating a `NodeProvision` fires `PUT /v1/nodes/{id}/states/provision` once (the
+  `BaremetalNode` RestDefinition's `update` verb carries a `requestTransform` that builds the
+  JSON-Patch array, because Ironic's PATCH is JSON-Patch-only and 400s a plain body; creating a `NodeProvision` fires `PUT /v1/nodes/{id}/states/provision` once (the
   Ironic `202` sets a Pending condition that guards re-firing).
   (Corrected 2026-11-16: both of those said `Node`. The served kind is
   `BaremetalNode`. `docs/REAL-IRONIC.md` corrected this same error on 2026-11-05 and

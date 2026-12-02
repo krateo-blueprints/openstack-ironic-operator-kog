@@ -715,6 +715,16 @@ check-policy-override:   # an Ironic policy override that fails SILENTLY must fa
 	python3 -I scripts/check-ironic-policy-override.py --self-test && \
 		python3 -I scripts/check-ironic-policy-override.py local/ironic-policy-override.example.yaml
 
+check-spec-update-path:   # a settable spec field on a kind with no `update` verb is silently unappliable
+# A kind that exposes settable spec fields and declares no `update` action has nothing to
+# call when a user edits one: the edit changes nothing and the CR keeps reading healthy.
+# oasgen 1.8.2 made SpecChangeNoUpdateVerb able to fire (lab is on 0.99.0, so it is latent).
+# The allowlist (scripts/spec-field-update-allowlist.yaml) records a reason AND a shape per
+# kind, and goes STALE -- a failure -- when the shape moves. The self-test runs FIRST; the
+# real run is over the repo's own manifests, so the screen cannot be vacuous in CI.
+	python3 -I scripts/check-spec-field-has-an-update-path.py --self-test && \
+		python3 -I scripts/check-spec-field-has-an-update-path.py
+
 check-chart-renders:   # what a chart RENDERS must be a kind that exists, at a served version
 	# check-examples screens manifests, examples and README fences -- everything a reader
 	# COPIES. Nothing screened what a chart PRODUCES. So baremetal-discovery shipped,
@@ -840,7 +850,7 @@ check-blueprints:   # the two Marketplace blueprints would publish AND render a 
 	python3 -I scripts/check-blueprint-metadata.py --self-test && \
 		python3 -I scripts/check-blueprint-metadata.py $(if $(BLUEPRINT_ONLINE),--online,)
 
-check: check-release-set-selftest check-screen-flags check-go-fmt check-findby-reachability check-upstream-arm-drift check-properties-fixture check-examples check-mapping-sources check-oas-defaults check-path-forms check-schema-warnings-selftest check-blueprints check-restdefinition-shape check-chart-version-moved check-chart-version-form check-chart-renders check-charts-render-something check-release-table check-worker-node-ip check-lab-cd-versions check-bmc-passthrough check-policy-override check-publisher-scope-selftest check-transition-gates check-arm7-selftest check-committed-credentials check-condition-flap-watcher-selftest check-capture-watch-stream-selftest check-resync-cadence-selftest   # every standing screen
+check: check-release-set-selftest check-screen-flags check-go-fmt check-findby-reachability check-upstream-arm-drift check-properties-fixture check-examples check-mapping-sources check-oas-defaults check-path-forms check-schema-warnings-selftest check-blueprints check-restdefinition-shape check-chart-version-moved check-chart-version-form check-chart-renders check-charts-render-something check-release-table check-worker-node-ip check-lab-cd-versions check-bmc-passthrough check-policy-override check-spec-update-path check-publisher-scope-selftest check-transition-gates check-arm7-selftest check-committed-credentials check-condition-flap-watcher-selftest check-capture-watch-stream-selftest check-resync-cadence-selftest   # every standing screen
 	@echo "all standing screens passed"
 
 # check-channel-entry-selftest stood here and went on 2026-11-28 with the release-chart
