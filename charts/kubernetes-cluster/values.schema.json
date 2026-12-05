@@ -230,7 +230,7 @@
             "string",
             "null"
           ],
-          "description": "Stable address clients and joining nodes use to reach the API server. Required for a multi-node control plane, where it must be a load-balanced virtual address rather than any one node. Leave empty for a single node, which advertises its own address.",
+          "description": "Stable address clients and joining nodes use to reach the API server. Optional: leave empty and a single node advertises its own address, while a multi-node control plane derives a free one in the blades' subnet and publishes it. If you set one, it must be an IPv4 address (optionally with :port) inside one of the blades' own subnets, because the control plane claims it on a blade with kube-vip. A hostname, or a load balancer address outside the blades' subnets, is refused.",
           "title": "API server endpoint"
         },
         "etcd": {

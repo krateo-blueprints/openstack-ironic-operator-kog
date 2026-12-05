@@ -160,9 +160,13 @@ network:
 #                                entry back into .nodes[] for re-join.
 controlPlane:
   # Stable address kubeadm advertises as the cluster's apiserver. Empty
-  # for single-CP (kubeadm uses the node's primary IP). REQUIRED for HA
-  # (more than one entry in nodes[]): point at a load-balanced VIP —
-  # see docs/USER-GUIDE.md "Cluster ingress" for the option matrix.
+  # for single-CP (kubeadm uses the node's primary IP); on HA, empty lets
+  # the bootstrap CP derive and publish a free address (v0.13.2+). If you
+  # TYPE one it must be an IPv4 address (optionally ":port") INSIDE one of
+  # the blades' own subnets: the blade mask-matches it against its
+  # interfaces and kube-vip claims it there. A hostname, or a load
+  # balancer address outside the blades' subnets, is refused. See
+  # docs/USER-GUIDE.md "Cluster ingress" and issue #216.
   endpoint: ""
   # v0.11.0: external etcd config. HA clusters (cpNodes > 1) run a
   # 3-member etcd cluster as a systemd unit on each CP, independent of

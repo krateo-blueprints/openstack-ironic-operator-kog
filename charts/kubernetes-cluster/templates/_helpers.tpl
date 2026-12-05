@@ -346,8 +346,12 @@ services:
 {{- end -}}
 
 {{/* Strip the optional ":port" off controlPlane.endpoint and return just
-     the host (or IP). Used by the kube-vip static-pod manifest to know
-     which address to claim. Empty when the user hasn't set endpoint. */}}
+     the host. In practice that host is always an IPv4 address inside a
+     blade's own subnet: the CP bootstrap mask-matches it against the blade's
+     interfaces and kube-vip claims it, and a hostname is refused (see the
+     typed-endpoint check in cpUserData; issue #216). Used by the kube-vip
+     static-pod manifest to know which address to claim. Empty when no
+     endpoint is set or derived. */}}
 {{- define "kubernetes-cluster.controlPlaneVip" -}}
 {{- $ep := include "kubernetes-cluster.controlPlaneEndpoint" . -}}
 {{- if $ep -}}
