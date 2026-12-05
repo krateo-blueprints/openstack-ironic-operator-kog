@@ -871,6 +871,36 @@ check-policy-override:   # an Ironic policy override that fails SILENTLY must fa
 	python3 -I scripts/check-ironic-policy-override.py --self-test && \
 		python3 -I scripts/check-ironic-policy-override.py local/ironic-policy-override.example.yaml
 
+check-screens-are-wired:   # every scripts/check-*.py must be REACHABLE from `check:`
+# THE RECIPE RUNS THE SELF-TEST FIRST, because 31 of the 34 standing targets do and the three
+# that do not are the exception, not the pattern -- measured, after my first wiring made this a
+# fourth. A self-test that CI never runs is a self-test that rots: its arms would keep asserting
+# message text that the script had stopped producing, and nothing would say so.
+# A SCREEN NOBODY RUNS REPORTS SUCCESS BY NEVER REPORTING ANYTHING, and until this target
+# existed nothing guarded that. Found 2026-12-05 the only way it can be found -- by accident:
+# check-findby-resolves.py classified correctly when classify() was called directly, but
+# `make check-screen-flags` DID NOT LIST IT, because that meta-screen derives its list from the
+# `check:` line below. So every meta-screen we have is blind to a screen that is on disk and
+# unwired. Measured then: 26 on disk, 25 reachable, 1 unwired.
+# IT COMPARES TWO POPULATIONS THAT ARE EASY TO CONFLATE, and reports both so the difference
+# cannot hide: "named anywhere in the Makefile" and "named in the recipe of a target that is on
+# the `check:` line". A screen can have a target that nobody lists, and that screen never runs
+# either -- so the two FAIL messages are deliberately distinct (NO-TARGET vs TARGET-NOT-LISTED),
+# because the remedies differ.
+# NO ALLOWLIST, AND THAT IS A DELIBERATE CHOICE. The invariant held at 26 of 26 the moment it
+# was written, so there was no legitimate exception to encode -- and an allowlist is a record
+# only for as long as nobody can re-label an entry into it. If a future screen seems to need an
+# exemption, the honest move is to wire it or delete it.
+# ITS OWN SELF-TEST COULD NOT PASS UNTIL THIS TARGET EXISTED: the "real repo passes" case failed
+# while the screen was unwired, because the screen correctly reported ITSELF. That is the
+# property to preserve -- it is self-referential and it does not exempt itself.
+# THE LIMIT IT CANNOT FIX, printed in its own output rather than left implicit: if someone
+# unwires THIS screen, it stops running and cannot report its own absence. Nothing inside the
+# repo can close that, and a self-exemption would only hide it. CI counting files is the
+# external check -- see the 223-vs-224 instance where the missing file WAS the screen.
+	@python3 -I scripts/check-screens-are-wired.py --self-test
+	@python3 -I scripts/check-screens-are-wired.py
+
 check-findby-resolves:   # a `findby` whose method+path does not exist in any OAS document
 # rest-dynamic-controller's #1080 path A is guarded on "API call not found for FindBy". If a
 # declared `findby` resolves to nothing, that branch fires. MEASURED HERE: it does not -- all 7
@@ -1111,7 +1141,7 @@ check-blueprints:   # the two Marketplace blueprints would publish AND render a 
 	python3 -I scripts/check-blueprint-metadata.py --self-test && \
 		python3 -I scripts/check-blueprint-metadata.py $(if $(BLUEPRINT_ONLINE),--online,)
 
-check: check-release-set-selftest check-screen-flags check-go-fmt check-findby-reachability check-upstream-arm-drift check-properties-fixture check-examples check-mapping-sources check-oas-defaults check-path-forms check-schema-warnings-selftest check-blueprints check-restdefinition-shape check-chart-version-moved check-chart-version-form check-chart-renders check-charts-render-something check-release-table check-worker-node-ip check-publisher-keys check-lab-cd-versions check-bmc-passthrough check-policy-override check-spec-update-path check-publisher-scope-selftest check-transition-gates check-arm7-selftest check-committed-credentials check-condition-flap-watcher-selftest check-capture-watch-stream-selftest check-resync-cadence-selftest check-core-provider-upgrade-path check-findby-resolves   # every standing screen
+check: check-release-set-selftest check-screen-flags check-go-fmt check-findby-reachability check-upstream-arm-drift check-properties-fixture check-examples check-mapping-sources check-oas-defaults check-path-forms check-schema-warnings-selftest check-blueprints check-restdefinition-shape check-chart-version-moved check-chart-version-form check-chart-renders check-charts-render-something check-release-table check-worker-node-ip check-publisher-keys check-lab-cd-versions check-bmc-passthrough check-policy-override check-spec-update-path check-publisher-scope-selftest check-transition-gates check-arm7-selftest check-committed-credentials check-condition-flap-watcher-selftest check-capture-watch-stream-selftest check-resync-cadence-selftest check-core-provider-upgrade-path check-findby-resolves check-screens-are-wired   # every standing screen
 	@echo "all standing screens passed"
 
 # check-channel-entry-selftest stood here and went on 2026-11-28 with the release-chart
