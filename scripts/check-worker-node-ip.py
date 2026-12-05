@@ -29,6 +29,17 @@ against the shipped block, then against the same block with the OLD /24 string-p
 derivation spliced back in, and requires that mutant to FAIL exactly the cases that
 motivated the fix while still passing the /24 ones.
 
+V0.17.3 -- THE OTHER THREE SITES (issue #128, the part the worker fix did not reach). The
+bootstrap CP's cp-init.sh (HA ADVERTISE_IP/VIP_IFACE, and the VIP probe), the replica
+join.sh (VIP_IFACE and the etcd-learner ADVERTISE_IP) all took the VIP's first three
+octets as a string, and the probe scanned `seq 250 -1 200` of that /24. They now call
+`subnet_ifaddr` / `vip_candidates` from the shared `ipv4SubnetHelpers` template, rendered
+into each script. This screen renders cp-init.sh in BOTH shapes (endpoint declared -> HA
+path; two nodes and no endpoint -> probe path) and the replica join.sh, cuts the helper
+functions out of each RENDERED script, executes them against a case table, and asserts
+each site still CALLS them and no longer carries the awk-prefix idiom. The /24 cases are
+the control: they must answer exactly as the old code did (`.250` down to `.200`).
+
 EXIT CODES: 0 pass, 1 finding, 2 VOID (cannot measure: helm or bash missing, the block
 not found in the render), 3 PyYAML missing. VOID is never a pass.
 """
@@ -50,13 +61,17 @@ except ImportError:
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CHART = os.path.join(REPO, "charts", "kubernetes-cluster")
 PROBE_NAME = "worker-node-ip-probe"
-PROBE = """apiVersion: v1
+HELPERS = ("workerUserData", "cpUserData", "cpReplicaUserData")
+PROBE = """{{- range $h := list "workerUserData" "cpUserData" "cpReplicaUserData" }}
+---
+apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: %s
+  name: %s-{{ $h | lower }}
 data:
   userdata: |
-    {{- include "kubernetes-cluster.workerUserData" . | nindent 4 }}
+    {{- include (printf "kubernetes-cluster.%%s" $h) $ | nindent 4 }}
+{{- end }}
 """ % PROBE_NAME
 KUBELET_PATH = "/etc/default/kubelet"
 
@@ -127,8 +142,8 @@ CASES = [
 ]
 
 
-def render(chart_dir=CHART):
-    """The rendered join.sh of the REAL workerUserData helper, as text."""
+def render_script(helper, path, sets=(), chart_dir=CHART):
+    """The rendered script at `path` of the REAL `helper` userData builder, as text."""
     if shutil.which("helm") is None:
         raise Void("helm is not on PATH; the chart cannot be rendered")
     if shutil.which("bash") is None:
@@ -138,18 +153,27 @@ def render(chart_dir=CHART):
         shutil.copytree(chart_dir, dst)
         with open(os.path.join(dst, "templates", "zz-worker-node-ip-probe.yaml"), "w") as f:
             f.write(PROBE)
-        r = subprocess.run(["helm", "template", "probe", dst], capture_output=True, text=True)
+        cmd = ["helm", "template", "probe", dst]
+        for kv in sets:
+            cmd += ["--set", kv]
+        r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode != 0:
         raise Void("helm template failed: %s" % r.stderr.strip()[:300])
+    want = "%s-%s" % (PROBE_NAME, helper.lower())
     for d in yaml.safe_load_all(r.stdout):
         if isinstance(d, dict) and d.get("kind") == "ConfigMap" \
-                and (d.get("metadata") or {}).get("name") == PROBE_NAME:
+                and (d.get("metadata") or {}).get("name") == want:
             cc = yaml.safe_load(d["data"]["userdata"])
             for wf in cc.get("write_files") or []:
-                if wf.get("path") == "/etc/kubernetes/join.sh":
+                if wf.get("path") == path:
                     return wf["content"]
-            raise Void("rendered cloud-config has no /etc/kubernetes/join.sh")
-    raise Void("the probe ConfigMap is not in the render")
+            raise Void("rendered %s cloud-config has no %s" % (helper, path))
+    raise Void("the probe ConfigMap %s is not in the render" % want)
+
+
+def render(chart_dir=CHART):
+    """The rendered join.sh of the REAL workerUserData helper, as text."""
+    return render_script("workerUserData", "/etc/kubernetes/join.sh", chart_dir=chart_dir)
 
 
 def extract_block(joinsh):
@@ -249,10 +273,189 @@ def mutate_to_old(block):
     return block.replace(call, OLD_DERIVATION)
 
 
+# ---- v0.17.3: the shared helpers (cp-init.sh, replica join.sh) ---------------------------
+
+HA_SETS = ("controlPlane.endpoint=10.20.30.100:6443",
+           "controlPlane.nodes[0].nodeName=a", "controlPlane.nodes[1].nodeName=b")
+PROBE_SETS = ("controlPlane.nodes[0].nodeName=a", "controlPlane.nodes[1].nodeName=b")
+# The awk-prefix idiom the old code used at every site; it must be gone from every script.
+OLD_IDIOM = re.compile(r'print \$1"\."\$2"\."\$3')
+
+
+def extract_helpers(script):
+    """From `ip4_to_int() {` through the closing brace of `vip_candidates`."""
+    a = re.search(r"^ip4_to_int\(\) \{$", script, re.M)
+    b = re.search(r"^vip_candidates\(\) \{$", script, re.M)
+    if not a or not b or b.start() < a.start():
+        raise Void("the shared subnet helpers are not in the rendered script")
+    end = re.search(r"^\}$", script[b.start():], re.M)
+    if not end:
+        raise Void("vip_candidates() is not closed in the rendered script")
+    return script[a.start(): b.start() + end.end()]
+
+
+def run_fn(helpers, call, cidrs):
+    """-> (stdout lines, exit status) of `call` run after the helpers, with `ip` stubbed."""
+    # an entry may be (ifname, cidr) to put several addresses on ONE interface
+    lines = [LO] + [ipline(i + 2, *(c if isinstance(c, tuple) else ("eth%d" % i, c)))
+                    for i, c in enumerate(cidrs)]
+    with tempfile.TemporaryDirectory() as td:
+        fixture = os.path.join(td, "ip.out")
+        script = os.path.join(td, "run.sh")
+        with open(fixture, "w") as f:
+            f.write("\n".join(lines) + "\n")
+        with open(script, "w") as f:
+            # Same discipline as the worker harness: and the SAME shell options the real
+            # scripts run under (cp-init.sh is set -euo pipefail).
+            f.write('set -euo pipefail\n'
+                    'ip() { [ "$*" = "-o -4 addr show" ] || { echo "unexpected ip args: $*" >&2; exit 99; }\n'
+                    '  cat "%s"; }\n%s\n%s\n' % (fixture, helpers, call))
+        r = subprocess.run(["bash", script], capture_output=True, text=True)
+    if r.returncode == 99:
+        raise AssertionError("unexpected ip invocation: %s" % r.stderr.strip()[:200])
+    return r.stdout.split("\n")[:-1], r.returncode
+
+
+# (name, VIP, [interface cidrs], expected "IFACE ADDR PLEN" or None)
+IFADDR_CASES = [
+    ("/24 control: data NIC beside an OOB NIC",
+     "10.20.30.100", ["192.168.1.5/24", "10.20.30.7/24"], "eth1 10.20.30.7 24"),
+    ("/22: third octet differs, same subnet -> MUST select (iface name too)",
+     "10.20.30.100", ["192.168.1.5/24", "10.20.29.7/22"], "eth1 10.20.29.7 22"),
+    ("/16: third octet differs widely -> MUST select",
+     "10.20.30.100", ["192.168.1.5/24", "10.20.200.9/16"], "eth1 10.20.200.9 16"),
+    ("/22: the NEXT /22 -> must NOT select",
+     "10.20.30.100", ["10.20.32.7/22"], None),
+    ("same first three octets, different /26 (old code selected it) -> must NOT select",
+     "10.20.30.100", ["10.20.30.200/26"], None),
+    ("VIP given with a port",
+     "10.20.30.100:6443", ["10.20.29.7/22"], "eth0 10.20.29.7 22"),
+    ("unparseable VIP -> no selection",
+     "not-an-ip", ["10.20.30.7/24"], None),
+    ("no interfaces -> no selection",
+     "10.20.30.100", [], None),
+    # DECISION (not an accident of kernel output order): when two addresses on one interface
+    # both contain the VIP, the FIRST in `ip -o -4 addr show` order wins -- the same rule the
+    # worker's derive_node_ip and the pre-0.17 code used. Most-specific-mask was the other
+    # defensible choice; it would change the worker's known-good site, so it is not taken here.
+    ("one iface, two masks both containing the VIP, /22 listed first -> the /22 address wins",
+     "10.20.30.250", [("dummy0", "10.20.29.7/22"), ("dummy0", "10.20.30.9/24")], "dummy0 10.20.29.7 22"),
+    ("one iface, two masks both containing the VIP, /24 listed first -> the /24 address wins",
+     "10.20.30.250", [("dummy0", "10.20.30.9/24"), ("dummy0", "10.20.29.7/22")], "dummy0 10.20.30.9 24"),
+]
+
+# (name, ADDR, PLEN, expected first, expected last, expected count)
+CAND_CASES = [
+    ("/24 control: .250 down to .200, exactly what `seq 250 -1 200` produced",
+     "10.20.30.7", "24", "10.20.30.250", "10.20.30.200", 51),
+    ("/22: top of the /22, NOT the top of the host's own /24",
+     "10.20.29.7", "22", "10.20.31.250", "10.20.31.200", 51),
+    ("/16: top of the /16",
+     "10.20.200.9", "16", "10.20.255.250", "10.20.255.200", 51),
+    ("/26 (.0-.63): window clamped by the subnet, not by the octet",
+     "10.20.30.7", "26", "10.20.30.58", "10.20.30.8", 51),
+    ("/29: tiny subnet, window clamps to net+1",
+     "10.20.30.1", "29", "10.20.30.2", "10.20.30.1", 2),
+    ("/30: only .1/.2 are hosts, bcast-5 is below the network",
+     "10.20.30.1", "30", "10.20.30.2", "10.20.30.1", 2),
+]
+CAND_REFUSED = [("/32 has no room", "10.20.30.7", "32"), ("/0 is nonsense", "10.20.30.7", "0"),
+                ("non-numeric plen", "10.20.30.7", "xx"), ("empty plen (no interface matched)", "10.20.30.7", ""),
+                ("unparseable address", "nope", "24")]
+
+
+def evaluate_helpers(helpers):
+    out = []
+    for name, vip, cidrs, want in IFADDR_CASES:
+        try:
+            got, rc = run_fn(helpers, 'subnet_ifaddr %s' % shell_quote(vip), cidrs)
+        except AssertionError as e:
+            out.append((name, False, str(e)))
+            continue
+        ok = (got == [want] and rc == 0) if want else (got == [] and rc == 1)
+        out.append(("subnet_ifaddr " + name, ok, "want %s got %s rc=%d" % (want, got, rc)))
+    for name, addr, plen, first, last, count in CAND_CASES:
+        try:
+            got, rc = run_fn(helpers, "vip_candidates %s %s" % (addr, plen), [])
+        except AssertionError as e:
+            out.append((name, False, str(e)))
+            continue
+        ok = rc == 0 and len(got) == count and got[0] == first and got[-1] == last
+        out.append(("vip_candidates " + name, ok,
+                    "want %s..%s x%d got %s..%s x%d rc=%d" % (
+                        first, last, count, got[:1], got[-1:], len(got), rc)))
+    for name, addr, plen in CAND_REFUSED:
+        try:
+            got, rc = run_fn(helpers, "vip_candidates %s '%s'" % (shell_quote(addr), plen), [])
+        except AssertionError as e:
+            out.append((name, False, str(e)))
+            continue
+        out.append(("vip_candidates refuses: " + name, rc == 1 and got == [], "got %s rc=%d" % (got, rc)))
+    # Every candidate must lie inside the subnet it was derived for (oracle, not the algorithm).
+    for addr, plen in [("10.20.29.7", 22), ("10.20.200.9", 16), ("172.16.5.9", 20), ("10.20.30.7", 24)]:
+        got, rc = run_fn(helpers, "vip_candidates %s %d" % (addr, plen), [])
+        net = ipaddress.IPv4Network("%s/%d" % (addr, plen), strict=False)
+        ok = rc == 0 and got and all(ipaddress.IPv4Address(g) in net
+                                     and ipaddress.IPv4Address(g) not in (net.network_address, net.broadcast_address)
+                                     for g in got)
+        out.append(("vip_candidates oracle: all inside %s, none network/broadcast" % net, bool(ok), "%d addrs" % len(got)))
+    return out
+
+
+def site_wiring(sites):
+    """Each rendered script must CALL the helpers and must not carry the old idiom."""
+    out = []
+    for label, script, must in sites:
+        out.append((label + ": old awk-prefix idiom is gone", not OLD_IDIOM.search(script), ""))
+        out.append((label + ": no `seq 250 -1 200` /24 window", "seq 250 -1 200" not in script, ""))
+        for needle in must:
+            out.append((label + ": calls `%s`" % needle, needle in script, ""))
+    return out
+
+
+def fn_text(script, name):
+    m = re.search(r"^%s\(\) \{$.*?^\}$" % re.escape(name), script, re.M | re.S)
+    if not m:
+        raise Void("%s() not found in a rendered script" % name)
+    return " ".join(m.group(0).split())  # whitespace-normalised: indentation differs by template nesting
+
+
+def copies_agree(worker_join, shared_scripts):
+    """The worker keeps its own ip4_to_int (v0.17.0, deliberately not unified in 0.17.3).
+    It must stay logically identical (whitespace-normalised) to the shared copy, or drift is silent."""
+    ref = fn_text(worker_join, "ip4_to_int")
+    return [("ip4_to_int in %s is identical (whitespace-normalised) to the worker's" % label, fn_text(sc, "ip4_to_int") == ref, "")
+            for label, sc in shared_scripts]
+
+
+def render_sites():
+    ha = render_script("cpUserData", "/etc/kubernetes/cp-init.sh", HA_SETS)
+    probe = render_script("cpUserData", "/etc/kubernetes/cp-init.sh", PROBE_SETS)
+    # the VIP_IFACE site is `with controlPlaneVip`-gated: it renders only with an endpoint declared
+    rep = render_script("cpReplicaUserData", "/etc/kubernetes/join.sh", HA_SETS)
+    if "HA: VIP=" not in ha:
+        raise Void("the HA-shaped render has no HA path in cp-init.sh")
+    if "DERIVED_VIP" not in probe:
+        raise Void("the probe-shaped render has no VIP probe in cp-init.sh")
+    return [
+        ("cp-init.sh HA path", ha, ['subnet_ifaddr "$VIP"']),
+        ("cp-init.sh VIP probe", probe, ['subnet_ifaddr "$ADVERTISE_IP"', 'vip_candidates "$ADVERTISE_IP"']),
+        ("replica join.sh", rep, ['read -r VIP_IFACE _ < <(subnet_ifaddr "$VIP")',
+                                  'read -r _ ADVERTISE_IP _ < <(subnet_ifaddr "$VIP")']),
+    ]
+
+
 def run():
     block = extract_block(render())
     results = evaluate(block) + oracle_sweep(block)
+    sites = render_sites()
+    extra = site_wiring(sites) + copies_agree(render(), [(l, sc) for l, sc, _ in sites])
+    helper_runs = []
+    for label, script, _ in sites:
+        for name, ok, detail in evaluate_helpers(extract_helpers(script)):
+            helper_runs.append(("[%s] %s" % (label, name), ok, detail))
     bad = [r for r in results if not r[1]]
+    bad_extra = [r for r in extra + helper_runs if not r[1]]
     print("check-worker-node-ip: %d case(s) against the RENDERED worker join.sh" % len(results))
     for name, ok, detail in results[:len(CASES)]:
         print("  %-4s %s  [%s]" % ("ok" if ok else "FAIL", name, detail))
@@ -261,8 +464,11 @@ def run():
     for name, _, detail in bad:
         if name.startswith("oracle"):
             print("  FAIL %s  [%s]" % (name, detail))
-    if bad:
-        print("FINDING: %d case(s) failed" % len(bad))
+    print("check-worker-node-ip: %d site-wiring + helper case(s) against the RENDERED cp-init.sh (HA, probe) and replica join.sh" % len(extra + helper_runs))
+    for name, ok, detail in extra + helper_runs:
+        print("  %-4s %s%s" % ("ok" if ok else "FAIL", name, ("  [%s]" % detail) if detail else ""))
+    if bad or bad_extra:
+        print("FINDING: %d case(s) failed" % (len(bad) + len(bad_extra)))
         return 1
     print("OK")
     return 0
@@ -312,6 +518,43 @@ def selftest():
             assertion("VOID when the render has %s" % label, False)
         except Void:
             assertion("VOID when the render has %s" % label, True)
+
+    # 5. v0.17.3 helpers: pass shipped, FAIL the /24 mutants, and VOID when absent
+    sites = render_sites()
+    helpers = extract_helpers(sites[0][1])
+    assertion("shipped helpers pass all %d helper cases" % len(evaluate_helpers(helpers)),
+              all(r[1] for r in evaluate_helpers(helpers)))
+    assertion("all three sites wired to the helpers", all(r[1] for r in site_wiring(sites)))
+    # the three scripts carry identical (whitespace-normalised) helper text (one template, no drift)
+    assertion("the helper text is identical in all three rendered scripts",
+              len({extract_helpers(x[1]) for x in sites}) == 1)
+    # negative control A: subnet_ifaddr masks with a hardcoded /24 -> must fail the wide cases
+    m_if = helpers.replace("mask=$(( (0xFFFFFFFF << (32 - plen)) & 0xFFFFFFFF ))",
+                           "mask=$(( 0xFFFFFF00 ))")
+    assertion("mutant: subnet_ifaddr masked at a fixed /24 is caught (fixture changed the text)",
+              m_if != helpers and not all(r[1] for r in evaluate_helpers(m_if)))
+    assertion("mutant /24 still passes the /24 control (the table is not just failing everything)",
+              [r for r in evaluate_helpers(m_if) if r[0].startswith("subnet_ifaddr /24 control")][0][1])
+    # negative control B: the candidate window pinned to .250-.200 of the host's /24
+    m_c = helpers.replace("hi=$(( bcast - 5 ))", "hi=$(( (aint & 0xFFFFFF00) + 250 ))")
+    assertion("mutant: vip_candidates pinned to the host's /24 is caught",
+              m_c != helpers and not all(r[1] for r in evaluate_helpers(m_c)))
+    # negative control C: the old idiom spliced into a site is caught by the wiring check
+    rewired = [(sites[0][0], sites[0][1] + "\nX=$(echo $V | awk -F. '{print $1\".\"$2\".\"$3\".\"}')\n", sites[0][2])]
+    assertion("wiring check catches the old awk-prefix idiom coming back",
+              not all(r[1] for r in site_wiring(rewired)))
+    wj = render()
+    assertion("all four ip4_to_int copies (worker + three shared) are identical (whitespace-normalised)",
+              all(r[1] for r in copies_agree(wj, [(l, sc) for l, sc, _ in sites])))
+    drifted = wj.replace("(( 10#$o <= 255 ))", "(( 10#$o <= 256 ))", 1)
+    assertion("mutant: a drifted worker ip4_to_int is caught (fixture changed the text)",
+              drifted != wj and not all(r[1] for r in copies_agree(drifted, [(l, sc) for l, sc, _ in sites])))
+    for label, text in [("no helpers", "echo hi\n"), ("no vip_candidates", "ip4_to_int() {\n:\n}\n")]:
+        try:
+            extract_helpers(text)
+            assertion("VOID when the script has %s" % label, False)
+        except Void:
+            assertion("VOID when the script has %s" % label, True)
 
     print("selftest: %d cases, %d failure(s)" % (total, total - passed))
     print("SELF-TEST: %d/%d assertions passed" % (passed, total))

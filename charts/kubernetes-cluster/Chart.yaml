@@ -27,10 +27,15 @@ type: application
 # persisted in the kubeadm PKI Secret, instead of being computed from the cluster name.
 # Clusters built by an earlier chart keep the values they were built with (migration path
 # in _helpers.tpl). No input changes.
+# 0.17.3: the /24 assumption is gone from the other four live sites (#128): cp-init.sh's HA
+# ADVERTISE_IP/VIP_IFACE and its VIP probe, and the replica join.sh's VIP_IFACE and etcd-learner
+# ADVERTISE_IP. All use the mask each interface has (shared `ipv4SubnetHelpers`, pure bash). The
+# probe's candidate window is now the top of the VIP's own subnet (.250-.200 of a /24, unchanged).
+# Verified by rendering and a case table; NOT yet on a live /22 or /16 lab. No input changes.
 # 0.17.2: comment-only. The publish-deployed-hash.sh comment said the bridge mirrors
 # deployed_configdrive_hash to the CR; it deliberately does not (#176). Also moves the default
 # `lifecycleApiVersion` to baremetal-host 0.8.1 (v0-8-1), which the child bump requires.
-version: 0.17.2
+version: 0.17.3
 appVersion: "1.0"
 
 home: https://github.com/krateo-blueprints/openstack-ironic-operator-kog

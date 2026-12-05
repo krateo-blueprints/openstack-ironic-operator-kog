@@ -36,6 +36,7 @@ import argparse
 import glob
 import os
 import re
+import subprocess
 import sys
 import tempfile
 
@@ -418,8 +419,42 @@ def _manifests_with_krateo_crs(root=None):
     return out
 
 
-def targets():
-    """manifests a reader is meant to apply, plus every production RestDefinition"""
+def split_gitignored(files, root=None):
+    """-> (kept, skipped): `skipped` are the files git ignores AND does not track.
+
+    SCOPE, 2026-12-05 (#128). manifests/kubernetescluster-lab-ha.yaml and
+    manifests/kubernetescluster-ettore-lab.yaml are gitignored on purpose: they are
+    RECORDS of the parked and live clusters (one holds a plaintext BMC password and its
+    header says editing it would make it disagree with the running cluster), not
+    examples to apply. CI never sees them, so a screen that read them failed on every
+    local run and passed in CI, which teaches readers to ignore a red check. The fix is
+    to this SCOPE, not to the files -- bumping them would falsify the record.
+
+    The narrowing is stated, never silent: the caller prints the count and the paths.
+    `git check-ignore` reports nothing for a TRACKED file even when a pattern matches
+    it, so a force-added file is still screened. No git, or not a repo: nothing is
+    skipped (the stricter reading).
+    """
+    root = root or REPO
+    files = list(files)
+    if not files:
+        return [], []
+    try:
+        r = subprocess.run(["git", "-C", root, "check-ignore", "--stdin", "-z"],
+                           input="\0".join(files) + "\0", capture_output=True, text=True)
+    except OSError:
+        return files, []
+    if r.returncode not in (0, 1):
+        return files, []
+    ignored = {x for x in r.stdout.split("\0") if x}
+    return [f for f in files if f not in ignored], [f for f in files if f in ignored]
+
+
+def targets(skipped=None):
+    """manifests a reader is meant to apply, plus every production RestDefinition.
+
+    Gitignored, untracked files are dropped (see split_gitignored); pass a list as
+    `skipped` to receive them so the caller can report the narrowing."""
     out = sorted(glob.glob(os.path.join(REPO, "examples/**/*.yaml"), recursive=True))
 
     # SELECTED BY CONTENT, NOT BY FILENAME. This used to read
@@ -467,7 +502,10 @@ def targets():
             continue
         seen.add(f)
         uniq.append(f)
-    return uniq
+    kept, dropped = split_gitignored(uniq)
+    if skipped is not None:
+        skipped.extend(dropped)
+    return kept
 
 
 def self_test():
@@ -757,6 +795,45 @@ def self_test():
                     "the deliberately-exposed ArmOr fixture no longer trips the "
                     "multi-identifier rule -- either the fixture or the rule changed")
 
+    # Arm: the gitignored skip is BOUNDED. An ignored+untracked file with a deliberately
+    # wrong apiVersion is skipped AND counted; a TRACKED file with the same defect --
+    # including one that matches an ignore pattern but was force-added -- still FAILS.
+    # Without the second half the exclusion could widen unnoticed.
+    with tempfile.TemporaryDirectory() as td:
+        def sh(*a):
+            return subprocess.run(["git", "-C", td] + list(a), capture_output=True, text=True)
+        bad = ("apiVersion: composition.krateo.io/v0-1-0\nkind: KubernetesCluster\n"
+               "metadata:\n  name: x\n")
+        names = ["ignored-record.yaml", "tracked-example.yaml", "ignored-but-forced.yaml"]
+        for n in names:
+            with open(os.path.join(td, n), "w") as fh:
+                fh.write(bad)
+        with open(os.path.join(td, ".gitignore"), "w") as fh:
+            fh.write("ignored-*.yaml\n")
+        ok_git = sh("init", "-q").returncode == 0
+        ok_git = ok_git and sh("add", "tracked-example.yaml").returncode == 0
+        ok_git = ok_git and sh("add", "-f", "ignored-but-forced.yaml").returncode == 0
+        cases += 1
+        if not ok_git:
+            failures.append("could not build the git fixture for the gitignored-skip arm (git missing?)")
+        else:
+            paths = [os.path.join(td, n) for n in names]
+            kept, dropped = split_gitignored(paths, td)
+            kb = sorted(os.path.basename(f) for f in kept)
+            db = sorted(os.path.basename(f) for f in dropped)
+            cases += 1
+            if db != ["ignored-record.yaml"]:
+                failures.append("gitignored skip is not bounded: skipped %s, wanted exactly "
+                                "['ignored-record.yaml']" % db)
+            cases += 1
+            if kb != ["ignored-but-forced.yaml", "tracked-example.yaml"]:
+                failures.append("a tracked file was dropped by the gitignored skip: kept %s" % kb)
+            cases += 1
+            probs, _ = check(kept, charts, valid, td, rmap)
+            flagged = {p.split(":")[0].split("/")[-1] for p in probs}
+            if not {"tracked-example.yaml", "ignored-but-forced.yaml"} <= flagged:
+                failures.append("a TRACKED file with a wrong apiVersion no longer fails: %s" % probs)
+
     # Arm: the fence collector must report a fence it could not parse, and must
     # still screen the ones it can. The silent skip is what hid a broken example:
     # charts/kubernetes-cluster/README.md shipped `…` elisions, parsed nowhere,
@@ -1042,10 +1119,15 @@ def main():
     rmap = resource_kinds()
     with tempfile.TemporaryDirectory() as td:
         snippets, unparseable = doc_snippets(td)
-        files = targets() + snippets
+        skipped_ignored = []
+        files = targets(skipped_ignored) + snippets
         charts = chart_versions()
         problems, seen = check(files, charts, config_kinds(), REPO, rmap,
                                required_spec_fields())
+    if skipped_ignored:
+        print(f"  {len(skipped_ignored)} file(s) skipped: gitignored and untracked "
+              f"(records of running clusters, not examples; CI cannot see them): "
+              + ", ".join(os.path.relpath(f, REPO) for f in sorted(skipped_ignored)))
     problems += check_lifecycle_fallback(charts)
     problems += check_configdrive_hash_interlock()
     problems += check_kubeconfig_isolation()
