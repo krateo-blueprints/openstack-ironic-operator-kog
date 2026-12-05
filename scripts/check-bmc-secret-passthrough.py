@@ -118,11 +118,15 @@ def self_test():
     cases = 0
     failures = 0
 
-    def case(label, reader, want_findings):
+    def case(label, reader, want_findings, must=()):
+        # `must` is the WHOLE text of each finding this arm exists to produce. An arm that
+        # asserts only `len(got) > 0` passes on ANY finding, so a mutant that trips a
+        # different check than the one named in its label is indistinguishable from the
+        # right one -- it reports "some failure happened", not "this failure happened".
         nonlocal cases, failures
         cases += 1
         got, _ = audit(reader)
-        ok = (len(got) > 0) == want_findings
+        ok = (len(got) > 0) == want_findings and all(m in got for m in must)
         print(f"  {label:<62} {'ok' if ok else 'FAILED'}")
         if not ok:
             failures += 1
@@ -138,7 +142,11 @@ def self_test():
             return BMC.sub("", t, count=1)
         return t
 
-    case("a parent site loses its bmcSecret block -> FINDING", drop_one_bmc, True)
+    case("a parent site loses its bmcSecret block -> FINDING", drop_one_bmc, True,
+         must=["charts/kubernetes-cluster/templates/lifecycle-workers.yaml: 2 bmcSecret site(s) but 3 ownerProjectId site(s) -- "
+               "a blade of the missing shape is silently unowned",
+               "charts/kubernetes-cluster/templates/lifecycle-workers.yaml: $w has 3 driver_info site(s) but 2 bmcSecret site(s) -- "
+               "a node of this shape silently loses its Secret pointer"])
 
     def drop_one_owner(p):
         t = read_real(p)
@@ -146,7 +154,9 @@ def self_test():
             return OWNER.sub("", t, count=1)
         return t
 
-    case("a parent site loses its ownerProjectId block -> FINDING", drop_one_owner, True)
+    case("a parent site loses its ownerProjectId block -> FINDING", drop_one_owner, True,
+         must=["charts/kubernetes-cluster/templates/lifecycle-workers.yaml: 3 bmcSecret site(s) but 2 ownerProjectId site(s) -- "
+               "a blade of the missing shape is silently unowned"])
 
     # A MISSING parent template must be a FINDING, not a silent skip. Without
     # this arm, deleting the `findings.append(f"{p}: missing")` line survives the
@@ -159,7 +169,8 @@ def self_test():
         return read_real(p)
 
     case("a parent template is MISSING -> FINDING, not a silent skip",
-         hide_one_parent, True)
+         hide_one_parent, True,
+         must=["charts/kubernetes-cluster/templates/lifecycle-cp-replicas.yaml: missing"])
 
     def drop_guard(p):
         t = read_real(p)
@@ -167,7 +178,9 @@ def self_test():
             return t.replace("{{- fail ", "{{- /* no guard */ -}}{{- print ")
         return t
 
-    case("the child's fail guard is removed -> FINDING", drop_guard, True)
+    case("the child's fail guard is removed -> FINDING", drop_guard, True,
+         must=["charts/baremetal-host/templates/_helpers.tpl: nodeExtra has no `fail` guard -- "
+               "declaring bmcSecret AND driver_info.redfish_password would render silently"])
 
     def rename_pointer(p):
         t = read_real(p)
@@ -175,7 +188,9 @@ def self_test():
             return t.replace("spec.extra.bmc_secret.name", "spec.extra.bmc_pointer.name")
         return t
 
-    case("the resolver's pointer path is renamed -> FINDING", rename_pointer, True)
+    case("the resolver's pointer path is renamed -> FINDING", rename_pointer, True,
+         must=["manifests/restdefinition-node.yaml: resolver does not reference "
+               "spec.extra.bmc_secret.name, but the chart renders it -- the pointer leads nowhere"])
 
     def drop_child_include(p):
         t = read_real(p)
@@ -183,7 +198,8 @@ def self_test():
             return t.replace('include "baremetal-host.nodeExtra"', 'include "baremetal-host.nothing"')
         return t
 
-    case("the child stops rendering spec.extra -> FINDING", drop_child_include, True)
+    case("the child stops rendering spec.extra -> FINDING", drop_child_include, True,
+         must=["charts/baremetal-host/templates/node.yaml: does not render spec.extra via nodeExtra"])
 
     print(f"selftest: {cases} cases, {failures} failure(s)")
     return failures

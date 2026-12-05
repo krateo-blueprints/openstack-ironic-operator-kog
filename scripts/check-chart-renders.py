@@ -306,12 +306,19 @@ def selftest():
     bad_kind = "apiVersion: baremetal.ogen.krateo.io/v1alpha1\nkind: Node\nmetadata:\n  name: a\n"
     f, ours = audit("c", bad_kind, kinds)
     case("kind that no RestDefinition declares -> FINDING",
-         len(f) == 1 and "NO RestDefinition declares" in f[0][1] and ours == ["Node"])
+         len(f) == 1 and ours == ["Node"]
+         # the WHOLE message, not its first clause: "NO RestDefinition declares" stopped before
+         # the list of real kinds and the failing `kubectl apply` text that tell a reader what to do.
+         and f[0][1] == "renders kind 'Node', which NO RestDefinition declares. The kinds "
+                        "that exist are BaremetalNode. `kubectl apply` fails with "
+                        "\"no matches for kind Node\"")
 
     bad_ver = "apiVersion: baremetal.ogen.krateo.io/v1alpha1\nkind: BaremetalNode\nmetadata:\n  name: a\n"
     f, _ = audit("c", bad_ver, kinds)
     case("real kind at an unserved version -> FINDING",
-         len(f) == 1 and "served at" in f[0][1])
+         len(f) == 1
+         and f[0][1] == "renders BaremetalNode at 'baremetal.ogen.krateo.io/v1alpha1', "
+                        "but that kind is served at 'baremetal.ogen.krateo.io/v1-0-0'")
 
     # OVER-EAGERNESS: resources outside our group are none of this screen's business
     other = "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: a\n"

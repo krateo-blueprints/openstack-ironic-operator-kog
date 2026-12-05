@@ -265,7 +265,12 @@ def selftest():
     # the defect this screen exists for
     f, ch = audit(["a"], lambda c: True, lambda c: "1.0.0", lambda c: "1.0.0")
     case("content moved, version did NOT -> FINDING",
-         len(f) == 1 and "OVERWRITING" in f[0][3] and ch == ["a"])
+         len(f) == 1 and ch == ["a"]
+         # the WHOLE message: a bare "OVERWRITING" pinned only the consequence word, so the
+         # condition clause (what the screen actually observed) could be rewritten freely.
+         and f[0][3] == "content changed since the tag but `version:` did NOT. A release "
+                        "re-pushes this chart at 1.0.0, OVERWRITING bytes consumers already "
+                        "hold at that version. Bump the version")
 
     # the same chart, bumped
     f, ch = audit(["a"], lambda c: True, lambda c: "1.0.0", lambda c: "1.0.1")
@@ -283,7 +288,9 @@ def selftest():
     # a Chart.yaml with no version at all is a finding, not a silent skip
     f, ch = audit(["a"], lambda c: True, lambda c: "1.0.0", lambda c: None)
     case("no `version:` key -> FINDING, and NOT counted as checked",
-         len(f) == 1 and "declares no" in f[0][3] and ch == [])
+         len(f) == 1 and ch == []
+         and f[0][3] == "Chart.yaml declares no `version:` -- helm cannot package it, "
+                        "and this screen cannot tell whether it moved")
 
     # several charts, only the offender reported
     f, ch = audit(["a", "b", "c"],
