@@ -4058,3 +4058,105 @@ traced); CRD generation, where a comment claims crdgen once stamped `default: {}
 object parents and the stamping code was not located; and any default set outside
 `oasgen-provider/`. So the claim is "exactly one authored default **under that selector**", and a
 reader who needs the stronger version has three specific places to look.
+
+#### §9.26 (2026-12-05) — issue #171: three traps between the obvious fix and a working one
+
+**#171:** `Port`, `PortGroup` and `DeployTemplate` declare `get`, `findby`, `create`, `delete`
+and **no `update`**, so an edit to a settable field is silently dropped while `Ready` stays
+`True`. `pxe_enabled` is chart-reachable, so the blade PXE-loops several hops from the cause.
+
+**The fix recorded here was NOT the planned one.** The plan was a `requestTransform`. That is a
+no-op, and two further traps sit behind it. All three were established by oasgen-provider against
+their own source and a real Ironic; the vendor half was measured here against the upstream API
+reference. Recorded in full because each trap is individually invisible and the first two **pass
+a naive test**.
+
+##### Trap 1 — `requestTransform` cannot cause a request, and the test that proves it works lies
+
+From `unstructured-runtime` v1.43.1 `pkg/controller/worker.go`:
+
+```
+createWithheld := !observation.ResourceExists && !decision.May(Create)
+updateWithheld :=  observation.ResourceExists && !observation.ResourceUpToDate
+                                              && !decision.May(Update)
+if !observation.ResourceExists && !createWithheld {              <- CREATE fires here
+} else if observation.ResourceExists && !observation.ResourceUpToDate
+          && !updateWithheld {                                   <- UPDATE fires here
+```
+
+A matching `findby` makes `ResourceExists` true, so the create branch is false and a transform
+attached to `create` decorates a call that never happens. The update branch is false too,
+because with no `update` declared `May(Update)` is false and `updateWithheld` is true.
+**Neither branch issues a request.**
+
+**And a test would have passed.** A fixture that creates a *fresh* resource enters the create
+branch, where the transform does fire. **The passing test and the broken fix are the same code
+path from two opposite starting states**, so no amount of reading the fixture reveals it. This is
+worse than the familiar "setup cannot produce the condition": the setup produces a *different*
+condition that exercises the same code. **The guard is to assert the BRANCH, not the outcome** --
+a test for an existing-resource edit must assert the update path ran, not merely that the vendor
+received a request.
+
+##### Trap 2 — the premise was wrong, and it reverses the obvious alternative
+
+If Ironic had no update for these kinds, the honest shape would be immutability: an
+`x-kubernetes-validations` `oldSelf == self` rule refusing the edit at admission, which is a far
+better failure than a PXE-looping blade. **Measured against the vendor, that is wrong.**
+
+| path | PATCH? | floor |
+|---|---|---|
+| `/v1/ports/{port_id}` | yes, `pxe_enabled` in `PATCH_ALLOWED_FIELDS` | field since mv **1.19** |
+| `/v1/portgroups/{portgroup_ident}` | yes | resource since mv **1.24** |
+| `/v1/deploy_templates/{id}` | yes | mv **1.55 or 1.57** -- upstream docs disagree and neither is picked here |
+
+We pin **1.109**, above every floor. **Our OAS declares only `get`, `post`, `get{uuid}`,
+`delete{uuid}`** for each kind, so the missing update is a gap in **our document, not in Ironic**
+-- the "a declaration is not the vendor" rule running in the *under*-declaring direction, which
+is the direction nobody looks. An immutability rule would have refused at admission an edit the
+vendor would have honoured.
+
+##### Trap 3 — the body is an array, and the media type is taken from the document
+
+Ironic's PATCH body is an **RFC 6902 JSON Patch document**: a top-level array of
+`{op, path, value}`. Two independent things must hold.
+
+**A floor of `RDC >= 0.43.0.`** `requestTransform` is a whole-document jq program applied after
+the body is assembled, and jq can emit an array -- but a map-only type assertion rejected it, so
+a transform producing RFC-6902 was *reachable, documented and non-functional*, dying one layer
+later as `invalid body type: []interface {}`. Fixed in `82d79a1e` (2026-10-30), first released in
+**0.43.0**. Below that this fix is a **second** no-op that also passes a naive test. This repo
+already documents an `RDC >= 0.26.1` floor for credential-header redaction and **pins no RDC
+version at all**, so both floors are prose. Check the running tag before building.
+A deliberate detail: an empty ops array `[]` is NOT treated like an unset body `{}` -- `[]` is a
+well-formed no-op patch and does reach the server.
+
+**The media type must be declared, and declared alone.** `Content-Type` is derived from the OAS
+operation, not from the body shape, so a document declaring `application/json` while sending an
+ops array produces the right body with the wrong label: a strict server answers 415, **a lenient
+one accepts a patch document as a plain object**. The resolver prefers an exact
+`application/json` first and otherwise takes the single declared entry, so:
+
+```yaml
+requestBody:
+  content:
+    application/json-patch+json:    # the ONLY entry -- declaring both lets application/json win
+      schema: ...
+```
+
+##### The fix, in the order it has to happen
+
+1. Add the three PATCH operations to `oas/ironic-{port,portgroup,deploy-template}.yaml`, with
+   `application/json-patch+json` as the only declared media type.
+2. Declare `action: update` in each RestDefinition. **This is what opens the update branch** --
+   `May(Update)` becomes true.
+3. Add a `requestTransform` to shape the assembled body into an ops array. **Cause and shape,
+   each doing only its own work**: `update` causes the request, the transform shapes it. The
+   transform was never the thing that could make the call happen.
+4. Verify by asserting the update branch ran against an **existing** resource, and by reading the
+   value back from Ironic directly. Status is secondary and events are not evidence: the emitter
+   here is rdc, so the 1024-byte note cap depends on **rdc's** plumbing version, not the cdc's.
+
+**#171 undercounts the affected kinds.** A census of all seven RestDefinitions: `node` and
+`power` declare `update`; `allocation`, `deploy-template`, `port`, `portgroup` and `provision` do
+not. The issue names three. **`allocation` has the same `findby`+`create`+no-update shape** and
+`provision` declares only `findby`+`create`.
