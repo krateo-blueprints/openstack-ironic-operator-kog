@@ -415,6 +415,19 @@ smoke-test:   # drive a fake node enroll->active against the local Ironic (CLEAN
 # "5 of 5" because the table keys the two SpecChange reasons together and 2.13.96 appears
 # twice -- reasons and boundaries are different populations, and the collapsed key made the
 # count of one read as the count of the other.
+# DECIDED 2026-12-05, Diego's call, once the arithmetic above was in front of him: STOP AT
+# 2.13.158. There is NO step two planned. The pin is not an intermediate parked on the way to
+# 2.13.160 -- it is the destination, chosen because it carries the whole benefit and keeps the
+# ability to roll back. Diego's earlier answer had been 2.13.160, taken before anyone had
+# established that 2.13.160 closes nothing 2.13.158 does not; he changed it on the arithmetic,
+# so this supersedes that choice rather than contradicting it.
+# WHAT THIS MEANS FOR A FUTURE READER: do not take 2.13.159+ as owed work, and do not read the
+# gap to latest as drift to be closed. Crossing provider-runtime v1.28.0 renames the finalizer
+# on every managed object and forbids rolling back below 2.13.157 afterwards, so it needs a
+# reason of its own -- some behaviour only available above 2.13.158 that we actually want. The
+# forward and backward rules above stay recorded precisely so that whoever has that reason
+# follows them, and scripts/check-core-provider-upgrade-path.py refuses the jump without a
+# dated, digest-based record that the v1.27.0 build rolled out fully.
 # 2.13.158 verified before pinning, index digests via `buildx imagetools inspect --raw |
 # shasum -a 256`:
 #   core-provider                   sha256:54b67545355b480b83b9beb00cdee8fb3e427bbe999e8d13d57ae6a99f5dabcd
