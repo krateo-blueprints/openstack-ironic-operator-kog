@@ -574,10 +574,32 @@ exit "$FINAL_RC"
 
 # =================================================================================================
 if [ "$DRY" = 1 ]; then
-  fails=0
-  chk() { # $1 label, then command
+  fails=0; passes=0; nas=0; NA_LIST=""
+  chk() { # $1 label, then command. Two outcomes: ok / FAIL.
     local l="$1"; shift
-    if "$@"; then printf '  ok   %s\n' "$l"; else printf '  FAIL %s\n' "$l"; fails=$((fails+1)); fi
+    if "$@"; then printf '  ok   %s\n' "$l"; passes=$((passes+1)); else printf '  FAIL %s\n' "$l"; fails=$((fails+1)); fi
+  }
+  # THIRD OUTCOME: "not applicable on this host". Neither a pass nor a failure; counted, named in the verdict line.
+  # An arm that asserts a property of the HOST (not of the script) uses these instead of chk.
+  na() {  # $1 label  $2 reason
+    printf '  n/a  %s (%s)\n' "$1" "$2"; nas=$((nas+1)); NA_LIST="${NA_LIST:+$NA_LIST; }$1"
+  }
+  operator_host() { [ -e "$HOME/krateo/heavy.sh" ]; }   # the one host where host-property arms mean something
+  # host_exec_arm LABEL PATH REASON: absent -> n/a; present and executable -> ok; present and NOT executable -> FAIL.
+  host_exec_arm() {
+    if [ ! -e "$2" ]; then na "$1" "absent here; $3"; else chk "$1" test -x "$2"; fi
+  }
+  # dry_verdict: prints the final line; returns 0 OK, 1 FAILED, 3 VOID (observed nothing). Never prints "all checks passed" unless nas=0.
+  dry_verdict() {
+    if [ "$fails" -gt 0 ]; then
+      printf 'DRY-RUN FAILED: %s check(s) failed, %s passed, %s not applicable on this host\n' "$fails" "$passes" "$nas"; return 1
+    elif [ "$passes" -eq 0 ]; then
+      printf 'DRY-RUN VOID: 0 checks passed, %s not applicable on this host (%s); nothing was observed, this is not a pass\n' "$nas" "${NA_LIST:-none}"; return 3
+    elif [ "$nas" -eq 0 ]; then
+      printf 'DRY-RUN OK: all %s checks passed\n' "$passes"; return 0
+    else
+      printf 'DRY-RUN OK: %s passed, %s not applicable on this host (%s)\n' "$passes" "$nas" "$NA_LIST"; return 0
+    fi
   }
   TOUCHED=""
   docker()  { TOUCHED="$TOUCHED docker $*;";  return 99; }   # shadows: any call from the dry-run body is recorded and fails
@@ -594,10 +616,12 @@ if [ "$DRY" = 1 ]; then
   for k in "${KINDS[@]}"; do
     spec=$(declare_kind "$k"); chk "oas/${spec%%|*} exists" test -s "$REPO/oas/${spec%%|*}"
   done
-  chk "~/krateo/heavy.sh exists" test -x "$HOME/krateo/heavy.sh"
+  host_exec_arm "~/krateo/heavy.sh exists and is executable" "$HOME/krateo/heavy.sh" "the header's run-under-heavy.sh claim cannot be checked on this host"
 
   note "-- results directory creatable"
-  mkdir -p "$RESULTS_ROOT" && chk "results root writable ($RESULTS_ROOT)" test -w "$RESULTS_ROOT"
+  if mkdir -p "$RESULTS_ROOT"; then chk "results root writable ($RESULTS_ROOT)" test -w "$RESULTS_ROOT"
+  elif operator_host; then chk "results root creatable ($RESULTS_ROOT)" false
+  else na "results root creatable ($RESULTS_ROOT)" "cannot create it on this host, and this is not the operator host"; fi
   chk "scratch dir created" test -d "$DRYTMP"
 
   note "-- OAS documents parse; single-GET path and declared key set per kind"
@@ -791,9 +815,24 @@ if [ "$DRY" = 1 ]; then
 
   note "-- docker/kind/kubectl were never invoked by the dry-run body"
   chk "no container or cluster verb ran (shadow functions record any call: '${TOUCHED:-none}')" test -z "$TOUCHED"
+  note "-- third outcome (not applicable on this host), counted and named in the verdict line"
+  t3() { ( fails=0; passes=0; nas=0; NA_LIST=""; "$@"; dry_verdict; echo "rc=$? passes=$passes fails=$fails nas=$nas" ); }
+  : > "$RES/h-exec"; chmod 755 "$RES/h-exec"; : > "$RES/h-noexec"; chmod 644 "$RES/h-noexec"
+  o=$(t3 host_exec_arm "H" "$RES/h-absent" "R"); printf '%s\n' "$o" > "$RES/t3-absent.out"
+  chk "heavy.sh absent: the n/a line carries the label and reason" $GREP -qxF '  n/a  H (absent here; R)' "$RES/t3-absent.out"
+  chk "heavy.sh absent: skip count 1, no failure, and with nothing else passing the verdict is VOID rc=3, not a pass" $GREP -q 'rc=3 passes=0 fails=0 nas=1' "$RES/t3-absent.out"
+  chk "...and the VOID line names the skipped arm and does not say 'all checks passed'" bash -c '/usr/bin/grep -q "^DRY-RUN VOID: 0 checks passed, 1 not applicable on this host (H)" "$0" && ! /usr/bin/grep -q "all .* checks passed" "$0"' "$RES/t3-absent.out"
+  o=$(t3 eval 'host_exec_arm H2 "'"$RES/h-absent"'" R; chk another true'); printf '%s\n' "$o" > "$RES/t3-mixed.out"
+  chk "one arm n/a plus one ok: exit 0 and the 'N passed, M not applicable' form NAMING the arm" $GREP -qxF 'DRY-RUN OK: 1 passed, 1 not applicable on this host (H2)' "$RES/t3-mixed.out"
+  o=$(t3 eval 'host_exec_arm H3 "'"$RES/h-exec"'" R; chk another true'); printf '%s\n' "$o" > "$RES/t3-present.out"
+  chk "heavy.sh present and executable: ok, skip count 0, the 'all 2 checks passed' form" bash -c '/usr/bin/grep -q "^  ok   H3" "$0" && /usr/bin/grep -qx "DRY-RUN OK: all 2 checks passed" "$0" && /usr/bin/grep -q "rc=0 passes=2 fails=0 nas=0" "$0"' "$RES/t3-present.out"
+  o=$(t3 eval 'host_exec_arm H4 "'"$RES/h-noexec"'" R; chk another true'); printf '%s\n' "$o" > "$RES/t3-false.out"
+  chk "heavy.sh present but NOT executable: FAIL and rc=1 (the check is not weakened where the file exists)" bash -c '/usr/bin/grep -q "^  FAIL H4" "$0" && /usr/bin/grep -q "rc=1 passes=1 fails=1 nas=0" "$0" && /usr/bin/grep -q "^DRY-RUN FAILED" "$0"' "$RES/t3-false.out"
+  o=$(t3 eval 'na A1 r; na A2 r'); printf '%s\n' "$o" > "$RES/t3-all.out"
+  chk "EVERY arm skipping never prints 'all checks passed' and is not rc=0" bash -c '! /usr/bin/grep -q "checks passed\$" "$0" && /usr/bin/grep -q "^DRY-RUN VOID: 0 checks passed, 2 not applicable on this host (A1; A2)" "$0" && /usr/bin/grep -q "rc=3" "$0"' "$RES/t3-all.out"
   rm -rf "$DRYTMP"
-  if [ "$fails" -eq 0 ]; then note "DRY-RUN OK: all checks passed"; exit 0; fi
-  note "DRY-RUN FAILED: $fails check(s)"; exit 1
+  dry_verdict; vrc=$?
+  exit "$vrc"
 fi
 
 
