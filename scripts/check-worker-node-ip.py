@@ -296,7 +296,9 @@ def extract_helpers(script):
 
 def run_fn(helpers, call, cidrs):
     """-> (stdout lines, exit status) of `call` run after the helpers, with `ip` stubbed."""
-    lines = [LO] + [ipline(i + 2, "eth%d" % i, c) for i, c in enumerate(cidrs)]
+    # an entry may be (ifname, cidr) to put several addresses on ONE interface
+    lines = [LO] + [ipline(i + 2, *(c if isinstance(c, tuple) else ("eth%d" % i, c)))
+                    for i, c in enumerate(cidrs)]
     with tempfile.TemporaryDirectory() as td:
         fixture = os.path.join(td, "ip.out")
         script = os.path.join(td, "run.sh")
@@ -332,6 +334,14 @@ IFADDR_CASES = [
      "not-an-ip", ["10.20.30.7/24"], None),
     ("no interfaces -> no selection",
      "10.20.30.100", [], None),
+    # DECISION (not an accident of kernel output order): when two addresses on one interface
+    # both contain the VIP, the FIRST in `ip -o -4 addr show` order wins -- the same rule the
+    # worker's derive_node_ip and the pre-0.17 code used. Most-specific-mask was the other
+    # defensible choice; it would change the worker's known-good site, so it is not taken here.
+    ("one iface, two masks both containing the VIP, /22 listed first -> the /22 address wins",
+     "10.20.30.250", [("dummy0", "10.20.29.7/22"), ("dummy0", "10.20.30.9/24")], "dummy0 10.20.29.7 22"),
+    ("one iface, two masks both containing the VIP, /24 listed first -> the /24 address wins",
+     "10.20.30.250", [("dummy0", "10.20.30.9/24"), ("dummy0", "10.20.29.7/22")], "dummy0 10.20.30.9 24"),
 ]
 
 # (name, ADDR, PLEN, expected first, expected last, expected count)
