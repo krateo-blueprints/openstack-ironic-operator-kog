@@ -67,24 +67,59 @@ jobs:
   # PACKAGES_TOKEN.
   #
   # ONE VERSION OF krateo-platformops/.github PER REPOSITORY. This call, security.yml,
-  # lint.yaml and release-notes.yaml all sit at 2.3.2 (ce078932): a shared internal script
-  # called at two versions is what that rule exists to prevent. Their workflow_call
-  # contracts (inputs, secrets, required-ness) are identical at 5787de78 (2.3.0) and
-  # ce078932 (2.3.2), so no `with:` or `secrets:` changed.
+  # lint.yaml and release-notes.yaml all sit at 3.5.1 (5da09934): a shared internal script
+  # called at two versions is what that rule exists to prevent. NOTHING ENFORCES THIS --
+  # it is this comment plus Dependabot's grouping, which happens to move all four at once.
+  # A bump that split them would pass every check in this repository.
   #
-  # DELIBERATELY AHEAD OF DEPENDABOT'S COOLDOWN. 2.3.2 was adopted by hand, inside the
-  # cooldown window for new releases, because it pins publish-chart at charts 1.14.1,
+  # 2.3.2 -> 3.5.1 (#180) IS A MAJOR BUMP AND THE CONTRACT DID CHANGE. The 2.x note that
+  # stood here said the workflow_call contracts were identical. That was true across
+  # 2.3.0 -> 2.3.2 and is NOT true across 2.x -> 3.x. What changed, and why this caller
+  # survives it:
+  #
+  #   dry_run   type boolean -> string; default false -> "auto"; and 3.x REFUSES an empty
+  #             value outright ("Pass auto, true or false"). Its error text names the usual
+  #             cause: a caller passing the documented expression without declaring its own
+  #             dry_run input with a default. This caller declares one (boolean, default
+  #             true, just below), so a dispatch sends "true" and a tag push sends "false",
+  #             and both are accepted. DO NOT DELETE THAT DEFAULT.
+  #   ref, vendored_dependencies   new inputs, both optional ("" and false).
+  #   mode, resolved_sha   new outputs; 3.x decides the mode and the commit in one `mode`
+  #             job that every other job reads, instead of each job reading inputs.dry_run.
+  #   index_channel   still the ONLY required input, and still passed (blueprints). It
+  #             became required in 2.0.0, and a caller that bumps past 2.0.0 WITHOUT it
+  #             gets startup_failure with 0 jobs, no logs and no annotations: the tag
+  #             exists and the other checks pass while nothing is published. installer
+  #             burnt 0.3.752 that way. So after any tag, confirm release-oci RAN JOBS --
+  #             "tag cut, checks green" is not evidence that anything shipped.
+  #
+  # PR CI CANNOT VALIDATE THIS CALL: release-oci runs on a tag push or a dispatch, so a
+  # green pull request says nothing about it. #180 was therefore rehearsed before any tag
+  # with a dry_run dispatch, which is also the first real exercise of
+  # actions/download-artifact@v8 in verify-release-set below.
+  #
+  # THE BOUNDED CURL SURVIVED THE BUMP, VERIFIED RATHER THAN ASSUMED. 2.3.2 was adopted by
+  # hand inside Dependabot's cooldown because it pinned publish-chart at charts 1.14.1,
   # which puts --connect-timeout 10 --max-time 30 on the two curls in publish-chart's wait
   # loop. At charts 1.13.2 they had no timeout, so the loop's 20 x 30s budget bounded only
   # the sleeps: a connection that hung could consume the job timeout and die without
-  # printing "the served ${CHANNEL} index still lacks: ...", the one diagnostic the #53
-  # fix exists to produce. This repo's next tag is the first real exercise of that loop
-  # anywhere (no other caller pins publish-chart at 1.12.0 or later), so it should run
-  # with the bounded curl. Do not move any of the four back to "match" an older pin, and
-  # do not read the early bump as a mistake to revert.
+  # printing "the served ${CHANNEL} index still lacks: ...", the one diagnostic the #53 fix
+  # exists to produce. 3.5.1 pins publish-chart NOT at a tagged charts version but at a
+  # main commit, cf6280d1 (2026-12-01). Three probes of that file, counting timeout flags:
+  #
+  #   charts 1.13.2  -> 0   known absent, the control
+  #   charts 1.14.1  -> 2   known present, the control
+  #   cf6280d1       -> 2   what 3.5.1 pins
+  #
+  # So the property holds. But note what the pin no longer tells you: the next bump cannot
+  # be cleared by reading a charts VERSION number, because there is not one. Re-run that
+  # probe against whatever commit the new release pins.
+  #
+  # Do not move any of the four back to "match" an older pin, and do not read a bump ahead
+  # of the cooldown as a mistake to revert.
   #
   # Verify the commit with
-  #   git ls-remote https://github.com/krateo-platformops/.github.git 'refs/tags/2.3.2^{}'
+  #   git ls-remote https://github.com/krateo-platformops/.github.git 'refs/tags/3.5.1^{}'
   # -- the `^{}` is load-bearing: it peels an annotated tag to the commit.
   #
   # `permissions` is explicit on the CALLING job although the workflow already sets it: a
@@ -135,7 +170,9 @@ jobs:
 
   # `verify-channel-entry` stood here until 2026-11-28 and was deleted with
   # hack/verify-channel-entry.py: release-oci 2.3.0 ran publish-chart at charts 1.13.2,
-  # which carries krateo-blueprints/charts#53 (this repo is now on 2.3.2, charts 1.14.1, so
-  # the condition still holds), so the publisher's own anonymous
+  # which carries krateo-blueprints/charts#53 (this repo is now on 3.5.1, whose publish-chart
+  # pin is the main commit cf6280d1 rather than a charts tag -- the condition still holds,
+  # verified by probing that file for the #53 diagnostic and the bounded curls, not by
+  # reading a version number), so the publisher's own anonymous
   # `helm pull` check is no longer vacuous (PUBLISHING.md rule 8, "Callers don't need
   # their own check"). The history is in docs/MARKETPLACE.md.
