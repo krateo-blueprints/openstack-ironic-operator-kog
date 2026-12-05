@@ -372,7 +372,46 @@ smoke-test:   # drive a fake node enroll->active against the local Ironic (CLEAN
 # the 1.0.x lineage and NO 2.x at all, so a version-only bump against it would cross lineages.
 # NOT YET INSTALLED: the lab is still on 2.13.65 and this pin is now AHEAD of it rather than
 # behind, the safe direction. The pin moving is not the lab moving.
-KRATEO_CORE_VERSION ?= 2.13.160
+# Still true after the correction, and it is why this cost a PR edit rather than a stuck
+# cluster: nothing has rolled, so the forbidden jump was never taken.
+# CORRECTION, before anything rolled: 2.13.65 -> 2.13.160 IN ONE STEP IS FORBIDDEN by the
+# vendor's own documentation, and this pin read 2.13.160 for about fifteen minutes. Caught by
+# the core-provider session, who volunteered it as their own omission rather than waiting to be
+# asked. Verified at the primary source, core-provider docs/usage.md section "Upgrading to
+# 2.13.159 or later (provider-runtime v1.28.0)", and then independently against each tag's
+# go/core-provider/go.mod rather than taking the table on trust:
+#   tag        provider-runtime   finalizer the runtime ADDS            removes
+#   2.13.65    v1.7.2             finalizer.managedresource.krateo.io   old name only
+#   2.13.156   v1.25.0            finalizer.managedresource.krateo.io   old name only
+#   2.13.158   v1.27.0            finalizer.managedresource.krateo.io   BOTH names
+#   2.13.160   v1.28.0            managedresource.krateo.io/finalizer   BOTH names
+# All four rows measured from go.mod at that tag; the doc's own table agrees.
+# FORWARD RULE: a cluster must already run 2.13.157 or later, FULLY ROLLED OUT (one ReplicaSet,
+# every pod on the new image), before 2.13.159+ is pinned. From 2.13.156 or older, go to
+# 2.13.157 or 2.13.158 first -- either is a valid v1.27.0 intermediate -- wait for the rollout,
+# then take 2.13.159+.
+# BACKWARD RULE: once 2.13.159 has run, NEVER roll back below 2.13.157.
+# WHY, because the failure is silent: after v1.28.0 runs, objects carry only the new finalizer
+# name, and a pre-v1.27.0 build cannot remove a name it does not know -- so deleting such an
+# object hangs in Terminating WITH NO EVENT AND NO ERROR. v1.27.0 removes both names, which is
+# why 2.13.157 is the floor. And during a roll, a pre-v1.27.0 pod and a v1.28.0 pod write
+# against each other one write per pass until one is gone, which is why the forward rule wants
+# a full rollout and not merely a started one.
+# SO THIS PIN IS 2.13.158, THE INTERMEDIATE, not the destination. Step two is 2.13.160, and it
+# is gated on a VERIFIED rollout of this one: one ReplicaSet, every pod on the new image. Do
+# not take step two from a pin bump alone.
+# 2.13.158 verified before pinning, index digests via `buildx imagetools inspect --raw |
+# shasum -a 256`:
+#   core-provider                   sha256:54b67545355b480b83b9beb00cdee8fb3e427bbe999e8d13d57ae6a99f5dabcd
+#   composition-dynamic-controller  sha256:b89e1215689d7d9951dd918f9fb3256e1b06a05bd77ff9d91d18aef24dfaa68c
+# Chart pull: 2.13.158 -> 40385 bytes (2.13.160 -> 40397, 2.13.65 -> 26193 positive control,
+# 99.99.99 refused negative control).
+# ON THE 057 EVIDENCE for 2.13.160, re-weighted after asking: core-provider calls it a partial
+# proxy. It proves THE RELEASE WORKS -- a real multi-node GKE fleet, 90 CompositionDefinitions
+# Ready=True, clean cdc replacement -- but NOT that this upgrade PATH works, because 057 came
+# from 2.13.157, not from 2.13.65, and our shape is a single kind node with 7 generated
+# controllers and 32 CRs under rdc 1.8.3. "The release works" is not "your jump works".
+KRATEO_CORE_VERSION ?= 2.13.158
 # The https://charts.krateo.io index stops at oasgen 0.11.1; the real releases
 # live in the OCI registry, which is where the 0.47.0 install actually came
 # from. Pinning the stale index version here meant `make krateo-up` would have
