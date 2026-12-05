@@ -794,7 +794,8 @@ Moving the lab to these versions means registering both new
 re-renders six live hosts. Three things follow from `0.14.0`'s contract change
 and should be done in the same step:
 
-- Manifests that set `ironicApiUrl` or `ironicApiVersion` must drop them — they
+- Manifests that set `ironicApiUrl` or `ironicApiVersion` must drop them (both
+  removed in 0.14.0) — they
   are now rejected with `unknown field`, not ignored. Done in this repo's
   `manifests/`.
 - Any `KubernetesCluster` setting `lifecycleApiVersion` explicitly must move to
@@ -836,7 +837,7 @@ and the convergence on 2026-11-07 measured it:
 
 | object | label moved | pruned |
 |---|---|---|
-| `lab-ha` (KubernetesCluster) | `v0-13-26` → `v0-14-0` | `ironicApiUrl`, `ironicApiVersion` |
+| `lab-ha` (KubernetesCluster) | `v0-13-26` → `v0-14-0` | `ironicApiUrl`, `ironicApiVersion` (removed in 0.14.0) |
 | six `lab-ha-*` BaremetalHosts | `v0-6-2` → `v0-6-3` | **nothing** |
 
 Only `kubernetes-cluster` 0.14.0 removes fields. `baremetal-host` 0.6.4 removed a
@@ -862,10 +863,12 @@ when nothing had happened. The real convergence on 2026-11-07 settled it, with
 the same witness:
 
     label                 v0-13-26 -> v0-14-0        (the migration genuinely ran)
+    (ironicApiUrl was removed in 0.14.0; the lines below are its pruned value)
     krateo.io/pruned-fields  {"spec":{"ironicApiUrl":"http://ironic.openstack
                               .svc.cluster.local:6385","ironicApiVersion":"1.81"}}
     pruned-fields-truncated  absent (under the 16 KiB cap)
     spec.ironicApiUrl        gone
+    (ironicApiUrl: removed in 0.14.0)
     CompositionFieldsPruned  1 Warning, on lab-ha
 
 So the two versions behave identically on this path, and the values were
