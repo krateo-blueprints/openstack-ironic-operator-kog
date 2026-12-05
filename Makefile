@@ -871,6 +871,28 @@ check-policy-override:   # an Ironic policy override that fails SILENTLY must fa
 	python3 -I scripts/check-ironic-policy-override.py --self-test && \
 		python3 -I scripts/check-ironic-policy-override.py local/ironic-policy-override.example.yaml
 
+check-core-provider-upgrade-path:   # pinning core-provider >= 2.13.159 without a recorded rollout of the v1.27.0 intermediate
+# The vendor forbids 2.13.159+ unless the cluster ALREADY runs 2.13.157 or later, fully rolled
+# out. Crossing it renames the finalizer on every managed object, and a pre-v1.27.0 build
+# cannot remove a name it does not know -- so a later rollback leaves objects hanging in
+# Terminating WITH NO EVENT AND NO ERROR. A rule whose violation is silent cannot be left to a
+# comment, which is why this is a screen and not a paragraph.
+# IT READS THE PIN FROM THIS FILE, NEVER FROM THE ENVIRONMENT, and that is tested: an env
+# override would make the screen answer about something other than what ships. I made exactly
+# that mistake on 2026-12-05 against check-restdefinition-shape -- overrode an env var it does
+# not read, got two identical readings, and nearly reported them as agreement.
+# ITS POSITIVE CASE IS A CONFIGURATION WE HAVE DECIDED NEVER TO CREATE: we stop at 2.13.158,
+# so no healthy state of this repo can make this screen fire. The self-test IS the coverage,
+# permanently. Do not delete either as "unexercised" -- unexercised is the goal here.
+# WHAT A PASS DOES NOT MEAN: it proves the acknowledgement record is well-formed and
+# internally consistent, NOT that a cluster ever looked that way -- someone could write
+# consistent numbers that were never observed. It does not compare the recorded digest against
+# the registry, because an index digest and a pod's per-platform imageID are different values,
+# so that comparison is left to the person filling the record. And the backward rule -- never
+# roll back below 2.13.157 -- is not enforceable from a repo file at all.
+	python3 -I scripts/check-core-provider-upgrade-path.py --self-test && \
+		python3 -I scripts/check-core-provider-upgrade-path.py
+
 check-spec-update-path:   # a settable spec field on a kind with no `update` verb is silently unappliable
 # A kind that exposes settable spec fields and declares no `update` action has nothing to
 # call when a user edits one: the edit changes nothing and the CR keeps reading healthy.
@@ -1008,7 +1030,7 @@ check-blueprints:   # the two Marketplace blueprints would publish AND render a 
 	python3 -I scripts/check-blueprint-metadata.py --self-test && \
 		python3 -I scripts/check-blueprint-metadata.py $(if $(BLUEPRINT_ONLINE),--online,)
 
-check: check-release-set-selftest check-screen-flags check-go-fmt check-findby-reachability check-upstream-arm-drift check-properties-fixture check-examples check-mapping-sources check-oas-defaults check-path-forms check-schema-warnings-selftest check-blueprints check-restdefinition-shape check-chart-version-moved check-chart-version-form check-chart-renders check-charts-render-something check-release-table check-worker-node-ip check-publisher-keys check-lab-cd-versions check-bmc-passthrough check-policy-override check-spec-update-path check-publisher-scope-selftest check-transition-gates check-arm7-selftest check-committed-credentials check-condition-flap-watcher-selftest check-capture-watch-stream-selftest check-resync-cadence-selftest   # every standing screen
+check: check-release-set-selftest check-screen-flags check-go-fmt check-findby-reachability check-upstream-arm-drift check-properties-fixture check-examples check-mapping-sources check-oas-defaults check-path-forms check-schema-warnings-selftest check-blueprints check-restdefinition-shape check-chart-version-moved check-chart-version-form check-chart-renders check-charts-render-something check-release-table check-worker-node-ip check-publisher-keys check-lab-cd-versions check-bmc-passthrough check-policy-override check-spec-update-path check-publisher-scope-selftest check-transition-gates check-arm7-selftest check-committed-credentials check-condition-flap-watcher-selftest check-capture-watch-stream-selftest check-resync-cadence-selftest check-core-provider-upgrade-path   # every standing screen
 	@echo "all standing screens passed"
 
 # check-channel-entry-selftest stood here and went on 2026-11-28 with the release-chart
