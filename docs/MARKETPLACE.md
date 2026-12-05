@@ -409,8 +409,12 @@ JOB's conclusion, not a RUN's. What moved since:
   `release-tag.yaml:153` and `:166`, `krateo-gcp-blueprint` `release-tag.yaml:149` and
   `:162`. The fenced block above is therefore not current configuration.
 - **This repo has no fallback and does not name the old secret.**
-  `.github/workflows/release-chart.yaml:110` passes
-  `charts_publish_token: ${{ secrets.PACKAGES_TOKEN }}` (PR #165, `699e842`). It has 0
+  `.github/workflows/release-chart.yaml` passes
+  `charts_publish_token: ${{ secrets.PACKAGES_TOKEN }}` in the `publish-chart` call's
+  `with:` block (PR #165, `699e842`). **This cited `:110` until PR #183 inserted ~35 lines
+  of pin rationale above it, moving the line to 145 without touching it** -- the second
+  citation my own same-day edit broke, after §9.25's `cert_key` passage. Cite the key, not
+  the line. It has 0
   repo-level Actions secrets; the org secrets available to it are exactly
   `CHARTS_PUBLISH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `PACKAGES_TOKEN` and
   `RELEASE_FEED_TOKEN` (4, from `repos/.../actions/organization-secrets`). An exact
