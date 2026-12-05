@@ -171,31 +171,59 @@ pyrun() { python3 -I -c "$PYSRC" "$@"; }
 
 # ---- probe 1 parsing: one kind, given a body file ------------------------------------------------
 # Prints a one-line verdict through verdict(); writes $2.diff.json. $1 kind, $2 body file, $3 url used.
+# body_class FILE HTTP -> one label. WHAT WAS TRANSMITTED, not what the parsed document holds:
+#   NO-BODY          zero bytes transmitted, or HTTP 204
+#   WHITESPACE-ONLY  bytes were transmitted but all of them whitespace
+#   EMPTY-OBJECT     a JSON document that is {} (zero members)
+#   EMPTY-ARRAY      a JSON document that is [] (zero elements)
+#   NOT-AN-OBJECT    non-empty array, scalar, null, or unparseable
+#   DOCUMENT         a non-empty JSON object (the ordinary case)
+body_class() {
+  local f="$1" http="$2" t
+  if [ "$http" = 204 ] || [ "$(wc -c < "$f" | tr -d ' ')" = 0 ]; then echo NO-BODY; return; fi
+  if [ -z "$(tr -d '[:space:]' < "$f")" ]; then echo WHITESPACE-ONLY; return; fi
+  t=$(jq -r 'if type=="object" or type=="array" then "\(type) \(length)" else type end' "$f") || { echo NOT-AN-OBJECT; return; }
+  case "$t" in
+    "object 0") echo EMPTY-OBJECT ;;
+    "array 0")  echo EMPTY-ARRAY ;;
+    "object "*) echo DOCUMENT ;;
+    *)          echo NOT-AN-OBJECT ;;
+  esac
+}
+BODY_LABELS="NO-BODY WHITESPACE-ONLY EMPTY-OBJECT EMPTY-ARRAY NOT-AN-OBJECT DOCUMENT"
+
+# ---- probe 1 parsing: one kind, given a body file ------------------------------------------------
+# Writes a verdict and one column row. $1 kind, $2 body file, $3 url used. HTTP status and the server's
+# content-length come from "$2.meta" (written by ironic_get: "<http>\t<content-length|absent>"); a fixture
+# without one records "n/a".
 p1_diff() {
-  local kind="$1" body="$2" url="$3" spec oas out rc nu nm bytes empty
+  local kind="$1" body="$2" url="$3" spec oas out rc nu nm bytes cls http cl first tag
   spec=$(declare_kind "$kind"); oas="$REPO/oas/${spec%%|*}"
-  # Body-length column (oasgen-provider #1080 path B): is a 2xx GET body EMPTY? Recorded for every kind,
-  # whether or not the diff then runs. An empty 2xx is a successful read of NOTHING; a non-object body is a
-  # parse failure. They are different observations and get different verdict text.
+  http="n/a"; cl="n/a"
+  if [ -s "$body.meta" ]; then http=$(cut -f1 "$body.meta"); cl=$(cut -f2 "$body.meta"); fi
   bytes=$(wc -c < "$body" | tr -d ' ')
-  if [ -z "$(tr -d '[:space:]' < "$body")" ]; then empty=EMPTY; else empty=non-empty; fi
-  [ -n "${P1_COLS:-}" ] && printf '%s\t%s\t%s\t%s\n' "$kind" "$url" "$bytes" "$empty" >> "$P1_COLS"
-  if [ "$empty" = EMPTY ]; then
-    verdict "probe1/$kind" VOID "EMPTY 2xx body ($bytes bytes): the read succeeded and returned nothing, so there is no key set to diff (not a parse failure); url=$url"
-    return
-  fi
+  first=$(LC_ALL=C tr -d ' \t\r\n' < "$body" | head -c1); [ -n "$first" ] || first="(none)"
+  cls=$(body_class "$body" "$http")
+  tag="[body=$cls http=$http content-length=$cl bytes=$bytes first-byte=$first]"
+  [ -n "${P1_COLS:-}" ] && printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$kind" "$http" "$cl" "$bytes" "$first" "$cls" "$url" >> "$P1_COLS"
+  case "$cls" in
+    NO-BODY)         verdict "probe1/$kind" VOID "$tag nothing was transmitted: a successful read of nothing, no key set to diff; url=$url"; return ;;
+    WHITESPACE-ONLY) verdict "probe1/$kind" VOID "$tag bytes were transmitted but all whitespace: a body, though no document; no key set to diff; url=$url"; return ;;
+    EMPTY-ARRAY)     verdict "probe1/$kind" VOID "$tag the document is [] where an object is declared: no key set to diff; url=$url"; return ;;
+    NOT-AN-OBJECT)   verdict "probe1/$kind" VOID "$tag the body is not a JSON object (non-empty array, scalar, null or unparseable): diff cannot run; url=$url"; return ;;
+  esac
   out=$(pyrun keydiff "$oas" "$body"); rc=$?
   printf '%s\n' "$out" > "$body.diff.json"
   if [ "$rc" -ne 0 ]; then
-    verdict "probe1/$kind" VOID "NON-OBJECT/UNPARSEABLE body ($bytes bytes, non-empty): diff could not run (py rc=$rc): $(printf '%s' "$out" | head -c 200); url=$url"
+    verdict "probe1/$kind" VOID "$tag diff could not run (py rc=$rc): $(printf '%s' "$out" | head -c 200); url=$url"
     return
   fi
   nu=$(printf '%s' "$out" | jq -r '.sent_not_declared|length')
   nm=$(printf '%s' "$out" | jq -r '.declared_not_sent|length')
   if [ "$nu" = 0 ] && [ "$nm" = 0 ]; then
-    verdict "probe1/$kind" PASS "key sets identical; url=$url oas=${spec%%|*}"
+    verdict "probe1/$kind" PASS "$tag key sets identical; url=$url oas=${spec%%|*}"
   else
-    verdict "probe1/$kind" FAIL "vendor sent but undeclared: $(printf '%s' "$out" | jq -c '.sent_not_declared'); declared but not sent: $(printf '%s' "$out" | jq -c '.declared_not_sent'); url=$url oas=${spec%%|*}"
+    verdict "probe1/$kind" FAIL "$tag vendor sent but undeclared: $(printf '%s' "$out" | jq -c '.sent_not_declared'); declared but not sent: $(printf '%s' "$out" | jq -c '.declared_not_sent'); url=$url oas=${spec%%|*}"
   fi
 }
 
@@ -357,15 +385,39 @@ if [ "$DRY" = 1 ]; then
   printf '[1,2]\n' > "$RES/node.bad.json"
   p1_diff node "$RES/node.bad.json" "FIXTURE" > "$RES/p1c.out"
   chk "a non-object body is VOID, not FAIL and not PASS" $GREP -q '^\[VOID\] probe1/node' "$RES/p1c.out"
-  # control C2: EMPTY 2xx body -> VOID with its OWN text, column row recorded, not the parse-failure text
-  : > "$RES/node.empty.json"; P1_COLS="$RES/cols.tsv"; : > "$P1_COLS"
-  p1_diff node "$RES/node.empty.json" "FIXTURE" > "$RES/p1e.out"
-  chk "an EMPTY body is VOID with the 'EMPTY 2xx' text, distinct from the non-object VOID" $GREP -q '^\[VOID\] probe1/node: EMPTY 2xx body (0 bytes)' "$RES/p1e.out"
-  chk "the non-object VOID does not say EMPTY" bash -c '! /usr/bin/grep -q EMPTY "$0"' "$RES/p1c.out"
-  printf '  \n' > "$RES/node.ws.json"; p1_diff node "$RES/node.ws.json" "FIXTURE" > "$RES/p1f.out"
-  chk "a whitespace-only body counts as EMPTY" $GREP -q 'EMPTY 2xx' "$RES/p1f.out"
-  p1_diff node "$RES/node.fixture.json" "FIXTURE" > "$RES/p1g.out"
-  chk "column rows: EMPTY 0, EMPTY 3, non-empty (got: $(awk -F'\t' '{printf "%s/%s ",$4,$3}' "$P1_COLS"))" test "$(awk -F'\t' '{print $4}' "$P1_COLS" | tr '\n' ' ')" = "EMPTY EMPTY non-empty "
+  # control C2: the four outcomes (+2 more) are distinguished by LABEL in the verdict text
+  P1_COLS="$RES/cols.tsv"; : > "$P1_COLS"
+  mk() { printf "$2" > "$RES/b-$1.json"; }
+  mk nobody ''; mk ws '  \n\t\n'; mk eobj '{}'; mk earr '[]'; mk doc '{"uuid":"u"}'; mk scalar '"x"'
+  for c in nobody ws eobj earr doc scalar; do p1_diff node "$RES/b-$c.json" FIXTURE > "$RES/c2-$c.out"; done
+  printf '204\tabsent\n' > "$RES/b-nobody.json.meta"; : > "$RES/b-204.json"; printf '204\tabsent\n' > "$RES/b-204.json.meta"
+  printf '{}' > "$RES/b-204x.json"; printf '204\t2\n' > "$RES/b-204x.json.meta"
+  chk "outcome 1: zero bytes -> NO-BODY"                   test "$(body_class "$RES/b-nobody.json" 200)" = NO-BODY
+  chk "outcome 1: HTTP 204 -> NO-BODY even if bytes appear" test "$(body_class "$RES/b-204x.json" 204)" = NO-BODY
+  chk "outcome 2: whitespace-only -> WHITESPACE-ONLY (explicitly NOT NO-BODY)" test "$(body_class "$RES/b-ws.json" 200)" = WHITESPACE-ONLY
+  chk "outcome 3a: {} -> EMPTY-OBJECT"                     test "$(body_class "$RES/b-eobj.json" 200)" = EMPTY-OBJECT
+  chk "outcome 3b: [] -> EMPTY-ARRAY (different label from {})" test "$(body_class "$RES/b-earr.json" 200)" = EMPTY-ARRAY
+  chk "outcome 4: non-empty object -> DOCUMENT"            test "$(body_class "$RES/b-doc.json" 200)" = DOCUMENT
+  chk "scalar -> NOT-AN-OBJECT"                            test "$(body_class "$RES/b-scalar.json" 200)" = NOT-AN-OBJECT
+  # mutual distinctness IN THE OUTPUT TEXT: each verdict line carries exactly its own label, none of the others
+  distinct=1
+  for pair in nobody:NO-BODY ws:WHITESPACE-ONLY eobj:EMPTY-OBJECT earr:EMPTY-ARRAY doc:DOCUMENT scalar:NOT-AN-OBJECT; do
+    f=${pair%%:*}; want=${pair#*:}; n=0
+    for l in $BODY_LABELS; do
+      if $GREP -q "body=$l " "$RES/c2-$f.out"; then n=$((n+1)); [ "$l" = "$want" ] || distinct=0; fi
+    done
+    [ "$n" = 1 ] || distinct=0
+  done
+  chk "six body outcomes print six mutually distinct labels, each line carrying exactly one (no label a substring-clash)" test "$distinct" = 1
+  g_has() { $GREP -q "^\[$2\] probe1/node: \[body=$3 " "$RES/c2-$1.out"; }
+  all_verdicts_ok() { g_has nobody VOID NO-BODY && g_has ws VOID WHITESPACE-ONLY && g_has earr VOID EMPTY-ARRAY && g_has scalar VOID NOT-AN-OBJECT && g_has eobj FAIL EMPTY-OBJECT && g_has doc FAIL DOCUMENT; }
+  chk "VOID for NO-BODY / WHITESPACE-ONLY / EMPTY-ARRAY / NOT-AN-OBJECT; {} and a document reach the diff (FAIL here: declared keys absent)" all_verdicts_ok
+  chk "the column row carries first-byte: { for {}, [ for [], (none) for NO-BODY" test "$(awk -F'\t' '$6=="EMPTY-OBJECT"{a=$5} $6=="EMPTY-ARRAY"{b=$5} $6=="NO-BODY"{c=$5} END{print a b c}' "$P1_COLS")" = '{[(none)'
+  p1_diff node "$RES/b-204.json" FIXTURE > "$RES/c2-204.out"
+  chk "the status and content-length from the .meta file reach the row (http=204 cl=absent)" $GREP -q 'body=NO-BODY http=204 content-length=absent' "$RES/c2-204.out"
+  printf '200\t0\n' > "$RES/b-nobody.json.meta"; p1_diff node "$RES/b-nobody.json" FIXTURE > "$RES/c2-cl0.out"
+  chk "content-length 0 and content-length absent are recorded differently" bash -c '! /usr/bin/grep -q "content-length=absent" "$0" && /usr/bin/grep -q "content-length=0 " "$0"' "$RES/c2-cl0.out"
+  chk "a non-object body's text does not contain any other label" test "$($GREP -o 'body=[A-Z-]*' "$RES/p1c.out")" = "body=NOT-AN-OBJECT"
   unset P1_COLS
   # control D: Node vs the power document differ, so the same body must not give the same answer
   o2=$(pyrun keydiff "$REPO/oas/ironic-power.yaml" "$RES/node.fixture.json")
@@ -481,7 +533,7 @@ note "API ready after ~$(( (i-1)*5 ))s"
 # ---------------------------------------------------------------------------------------------
 note ""; note "== probe 1: vendor key set vs declared key set =="
 P1=$RES/probe1; mkdir -p "$P1"
-P1_COLS=$RES/probe1.body-columns.tsv; printf 'kind\turl\tbytes\tbody\n' > "$P1_COLS"
+P1_COLS=$RES/probe1.body-columns.tsv; printf 'kind\thttp\tcontent-length\tbytes\tfirst-byte\tclass\turl\n' > "$P1_COLS"
 IRONIC_IP=$(kc -n "$IRONIC_NS" get service ironic -o jsonpath='{.spec.clusterIP}') || IRONIC_IP=""
 TOKEN=""
 if kc -n "$IRONIC_NS" get secret ironic-keystone-token >/dev/null; then
@@ -494,10 +546,13 @@ HDRS="X-OpenStack-Ironic-API-Version: $MICROVERSION"$'\n'"Accept: application/js
 [ -n "$TOKEN" ] && HDRS="$HDRS"$'\n'"X-Auth-Token: $TOKEN"
 
 ironic_get() {   # $1 path $2 outfile -> echoes HTTP code (000 = transport failure). READ ONLY: curl default method GET.
-  local raw rc code
-  raw=$(printf '%s\n' "$HDRS" | docker exec -i "$CONTAINER" curl -sS --max-time 20 -H @- -w '\n%{http_code}' "http://$IRONIC_IP:$IRONIC_PORT$1"); rc=$?
+  local raw rc code tail cl
+  raw=$(printf '%s\n' "$HDRS" | docker exec -i "$CONTAINER" curl -sS --max-time 20 -H @- -w '\n%{http_code}\t%header{content-length}' "http://$IRONIC_IP:$IRONIC_PORT$1"); rc=$?
   if [ "$rc" -ne 0 ]; then printf '%s\n' "transport-error rc=$rc" > "$2"; echo 000; return; fi
-  code=${raw##*$'\n'}; printf '%s' "${raw%$'\n'*}" > "$2"; echo "$code"
+  tail=${raw##*$'\n'}; code=${tail%%$'\t'*}; cl=${tail#*$'\t'}
+  [ "$tail" = "$code" ] && cl="UNKNOWN"
+  case "$cl" in "") cl=absent ;; *[!0-9]*) cl="UNKNOWN(curl without %header{})" ;; esac
+  printf '%s' "${raw%$'\n'*}" > "$2"; printf '%s\t%s\n' "$code" "$cl" > "$2.meta"; echo "$code"
 }
 
 p1_ok=1
@@ -538,8 +593,9 @@ if [ "$p1_ok" = 1 ]; then
     case "$ocode" in 2??) ;; *) verdict "probe1/$k" VOID "GET $url -> http $ocode"; continue ;; esac
     p1_diff "$k" "$P1/$k.object.json" "GET $url (collection $cpath had $n item(s); microversion $MICROVERSION)"
   done
-  note ""; note "probe 1 body-length column (2xx single-resource GET; EMPTY = zero non-whitespace bytes):"
-  awk -F'\t' '{printf "  %-16s %-8s %-10s %s\n", $1, $3, $4, $2}' "$P1_COLS"
+  note ""; note "probe 1 body column (what the vendor TRANSMITTED on the single-resource GET; content-length 'absent' is not 0):"
+  note "  mapping to rdc branches (NO-BODY -> #1080 path B guard; EMPTY-OBJECT -> empty compare; EMPTY-ARRAY -> map assertion) is aruba's reading of rdc source: an ATTRIBUTION, not measured here."
+  awk -F'\t' 'NR>1 {printf "  %-16s http=%-4s cl=%-8s bytes=%-6s first=%-7s %-16s %s\n", $1, $2, $3, $4, $5, $6, $7}' "$P1_COLS"
   verdict "probe1/provision" VOID "ironic-provision.yaml declares no single-resource GET response schema, so there is nothing to diff against; checking would mean diffing /v1/nodes/{uuid} against a schema the document does not declare for it"
 fi
 
