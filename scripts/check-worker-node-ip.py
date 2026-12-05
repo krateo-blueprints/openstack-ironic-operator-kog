@@ -403,6 +403,21 @@ def site_wiring(sites):
     return out
 
 
+def fn_text(script, name):
+    m = re.search(r"^%s\(\) \{$.*?^\}$" % re.escape(name), script, re.M | re.S)
+    if not m:
+        raise Void("%s() not found in a rendered script" % name)
+    return m.group(0)
+
+
+def copies_agree(worker_join, shared_scripts):
+    """The worker keeps its own ip4_to_int (v0.17.0, deliberately not unified in 0.17.3).
+    It must stay byte-identical to the shared copy, or drift is silent."""
+    ref = fn_text(worker_join, "ip4_to_int")
+    return [("ip4_to_int in %s is byte-identical to the worker's" % label, fn_text(sc, "ip4_to_int") == ref, "")
+            for label, sc in shared_scripts]
+
+
 def render_sites():
     ha = render_script("cpUserData", "/etc/kubernetes/cp-init.sh", HA_SETS)
     probe = render_script("cpUserData", "/etc/kubernetes/cp-init.sh", PROBE_SETS)
@@ -424,7 +439,7 @@ def run():
     block = extract_block(render())
     results = evaluate(block) + oracle_sweep(block)
     sites = render_sites()
-    extra = site_wiring(sites)
+    extra = site_wiring(sites) + copies_agree(render(), [(l, sc) for l, sc, _ in sites])
     helper_runs = []
     for label, script, _ in sites:
         for name, ok, detail in evaluate_helpers(extract_helpers(script)):
@@ -518,6 +533,12 @@ def selftest():
     rewired = [(sites[0][0], sites[0][1] + "\nX=$(echo $V | awk -F. '{print $1\".\"$2\".\"$3\".\"}')\n", sites[0][2])]
     assertion("wiring check catches the old awk-prefix idiom coming back",
               not all(r[1] for r in site_wiring(rewired)))
+    wj = render()
+    assertion("all four ip4_to_int copies (worker + three shared) are byte-identical",
+              all(r[1] for r in copies_agree(wj, [(l, sc) for l, sc, _ in sites])))
+    drifted = wj.replace("(( 10#$o <= 255 ))", "(( 10#$o <= 256 ))", 1)
+    assertion("mutant: a drifted worker ip4_to_int is caught (fixture changed the text)",
+              drifted != wj and not all(r[1] for r in copies_agree(drifted, [(l, sc) for l, sc, _ in sites])))
     for label, text in [("no helpers", "echo hi\n"), ("no vip_candidates", "ip4_to_int() {\n:\n}\n")]:
         try:
             extract_helpers(text)
