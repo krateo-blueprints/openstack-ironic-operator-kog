@@ -107,8 +107,8 @@ spec:
 
       The `KubernetesCluster` CR carries: `clusterName`, `k8sVersion`,
       `cni.{install,manifestUrl}`, `network.{podCIDR,serviceCIDR}`,
-      `image.{source,checksum}`, `ironicApiUrl` + `ironicAuth` (Keystone creds
-      baked into the CP's cloud-init), `managementCluster.{caBundle,serviceAccountNamespace}`,
+      `image.{source,checksum}`, `ironicAuth` (Keystone creds
+      baked into the CP's cloud-init; `ironicApiUrl` was removed in 0.14.0), `managementCluster.{caBundle,serviceAccountNamespace}`,
       `configurationRef` (the KOG endpoint singleton), `controlPlane.{node,
       endpoint,upgrade.targetNode,recovery.failedNodes}`, and `workers.{nodes,
       removed,drainTimeout}`.

@@ -120,7 +120,7 @@ branch on the chosen option.
 | External LB (haproxy/F5) | infra dependency | enterprise prod default |
 | NodePort + DNS RR | zero infra, no HA failover | single-CP dev only |
 
-The MVP `managementCluster.apiUrl` already pins the address; this
+The MVP `managementCluster.apiUrl` (removed in 0.13.25, see the note below) already pins the address; this
 milestone formalises the requirement that whatever you choose, the LB
 IP equals `controlPlaneEndpoint` — kubeadm enforces this.
 

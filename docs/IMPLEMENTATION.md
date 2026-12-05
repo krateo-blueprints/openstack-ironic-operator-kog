@@ -323,7 +323,7 @@ Stating these saves the next person from assuming they were overlooked.
 - **No operator-settable Ironic microversion.** `ironicApiVersion` exists in
   two charts' values, in four manifests and on the live cluster CR, and is
   read by **nothing** — verified by checking every top-level values key
-  against the whole template tree; it and `ironicApiUrl` were the only two
+  against the whole template tree; it and `ironicApiUrl` (both removed in 0.14.0) were the only two
   with zero mentions, while the control (`ironicAuth`) resolves in
   `_helpers.tpl` (20 mentions; a line number stood here and had rotted -- see the
   coordinate note in §9.25). The microversion is declared in the OAS documents
@@ -2903,7 +2903,7 @@ Found by reading the served CRDs rather than the chart:
 Both are now in the contract. Neither got a schema `default`, for the reason
 below.
 
-#### `ironicApiUrl` / `ironicApiVersion` are gone
+#### `ironicApiUrl` / `ironicApiVersion` are gone (removed in 0.14.0)
 
 `values.yaml` had scheduled this since 2026-11-04 — *"Delete both at the next
 parent chart bump, manifests included"* — and this is that bump. Re-verified

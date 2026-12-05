@@ -824,6 +824,13 @@ check-ingress-docs:   # the guide's HA controlPlane.endpoint claims must match w
 	python3 -I scripts/check-ingress-docs.py --selftest && \
 		python3 -I scripts/check-ingress-docs.py
 
+check-retired-key-instructions:   # a retired values key may only be mentioned beside its removal marker (#216 follow-up)
+	# apiUrl / serviceAccountName (0.13.25) and ironicApiUrl (0.14.0) are gone from the schema, and the docs
+	# kept telling operators to set them. Every mention must carry the retiring version and a removal word
+	# within 2 lines. Self-test first; the real pre-#218 guide text is a permanent failing case.
+	python3 -I scripts/check-retired-key-instructions.py --selftest && \
+		python3 -I scripts/check-retired-key-instructions.py
+
 check-worker-node-ip:   # the worker's node-ip must honour the subnet mask the blade has (#128)
 	# Through kubernetes-cluster 0.16.1 the join matched the VIP's first three octets as a
 	# string -- a /24 assumption. This renders the REAL worker userData with helm, cuts the
@@ -1282,7 +1289,7 @@ check-blueprints:   # the two Marketplace blueprints would publish AND render a 
 	python3 -I scripts/check-blueprint-metadata.py --self-test && \
 		python3 -I scripts/check-blueprint-metadata.py $(if $(BLUEPRINT_ONLINE),--online,)
 
-check: check-release-set-selftest check-screen-flags check-go-fmt check-findby-reachability check-upstream-arm-drift check-properties-fixture check-examples check-mapping-sources check-oas-defaults check-path-forms check-schema-warnings-selftest check-blueprints check-restdefinition-shape check-chart-version-moved check-chart-version-form check-chart-renders check-charts-render-something check-release-table check-ingress-docs check-worker-node-ip check-publisher-keys check-lab-cd-versions check-bmc-passthrough check-policy-override check-spec-update-path check-publisher-scope-selftest check-transition-gates check-arm7-selftest check-committed-credentials check-condition-flap-watcher-selftest check-capture-watch-stream-selftest check-resync-cadence-selftest check-core-provider-upgrade-path check-findby-resolves check-findby-identifier-in-item check-screens-are-wired check-lab-probe-dryrun   # every standing screen
+check: check-release-set-selftest check-screen-flags check-go-fmt check-findby-reachability check-upstream-arm-drift check-properties-fixture check-examples check-mapping-sources check-oas-defaults check-path-forms check-schema-warnings-selftest check-blueprints check-restdefinition-shape check-chart-version-moved check-chart-version-form check-chart-renders check-charts-render-something check-release-table check-ingress-docs check-retired-key-instructions check-worker-node-ip check-publisher-keys check-lab-cd-versions check-bmc-passthrough check-policy-override check-spec-update-path check-publisher-scope-selftest check-transition-gates check-arm7-selftest check-committed-credentials check-condition-flap-watcher-selftest check-capture-watch-stream-selftest check-resync-cadence-selftest check-core-provider-upgrade-path check-findby-resolves check-findby-identifier-in-item check-screens-are-wired check-lab-probe-dryrun   # every standing screen
 	@echo "all standing screens passed"
 
 # check-channel-entry-selftest stood here and went on 2026-11-28 with the release-chart
@@ -1607,7 +1614,7 @@ bifrost-up:   # deploy the in-cluster proxy and point `ironic` Service at a remo
 # dropping a chart, and local-up's unresolvable credential.
 LAB_CLUSTER ?= ironic-kog
 WG_CONF     ?= local/wireguard/ironic-lab.conf
-# NOTE: `managementCluster.apiUrl` (http://198.51.100.5:8443) has no listener.
+# NOTE: `managementCluster.apiUrl` (http://198.51.100.5:8443; removed in chart 0.13.25) had no listener.
 #
 # Measured 2026-11-04, and the ADDRESS is fine -- the LISTENER is gone:
 #   * the live wg-lab-route pod still holds 198.51.100.5/32 on wg0, and the
