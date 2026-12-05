@@ -918,10 +918,26 @@ check-findby-resolves:   # a `findby` whose method+path does not exist in any OA
 # conflation -- and the manifests record that only Port and NodeProvision reach findby at all.
 # `/v1/nodes` resolves in FOUR documents, one of which (arm-identifier-match) is a TEST FIXTURE
 # no definition names. The count is of documents containing the path, not of candidate sources.
-# ALSO NOT SCREENED: literal-vs-normalised path shape. Every findby path here is a collection
-# path with no `{param}`, so the two agree by construction; the distinction can only bite on
-# `get` paths, where power's `{node_id}` and node's `{uuid}` are the same shape with different
-# names. The verdict uses shape. That gap is real and is not covered.
+# "ALSO NOT SCREENED: literal-vs-normalised path shape ... that gap is real and is not covered"
+# -- REFUTED 2026-12-05 by a planted defect, a few hours after I merged it. I had reasoned about
+# what THIS screen does not do and wrote the conclusion as though it were about all 27 of them,
+# which is an absence claim with no positive control behind it.
+# WHAT THE PROBE DID: changed power's `/v1/nodes/{node_id}` to `/v1/nodes/{uuid}` -- the exact
+# confusion the sentence named -- in all 5 occurrences, ran `make -k check`, reverted via a trap.
+# Clean tree: those screens exit 0. Planted tree: they exit non-zero and the run never prints
+# "all standing screens passed". So the mismatch IS detected, by at least check-mapping-sources,
+# check-restdefinition-shape and check-findby-reachability.
+# BUT IT IS DETECTED AS A **VOID**, NOT DIAGNOSED AS A FAIL, which is the finding worth keeping
+# and is neither "covered" nor "uncovered":
+#     check-mapping-sources        VOID  "OAS document not resolved -- not audited, not cleared"
+#     check-restdefinition-shape   VOID  "no verbs"
+# A VOID is correct -- it refuses to claim a pass over something it could not read -- and it is
+# strictly weaker than a FAIL naming the cause. A reader who breaks a path param gets told a
+# document would not resolve, and has to work back from that to "a parameter was renamed". The
+# screens will not let a mismatch through silently; they also will not tell you what you did.
+# Not citing exit codes here beyond zero-versus-non-zero: the -k run and the individual runs
+# disagreed on 1 vs 2, which I did not chase, and an unexplained number does not belong in a
+# comment that will be read as measured.
 # THE FAIL SEVERITY IS NOW VENDOR-CONFIRMED, not my inference. I asked the oasgen-provider
 # session whether an unresolvable findby is ever a LEGITIMATE state, saying that if it were I
 # would soften this screen to a warning, because a FAIL asserting a non-invariant is worse than
