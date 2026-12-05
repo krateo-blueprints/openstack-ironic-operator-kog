@@ -962,16 +962,42 @@ check-findby-resolves:   # a `findby` whose method+path does not exist in any OA
 # Synced of its own. THE ASSERTED STATE NAMES ITSELF, and the message even says which path
 # produced it ("API call not found for FindBy" vs "Returned body is nil"), so one read of
 # .status.conditions[?(@.type=="Ready")].reason answers two questions at once.
-# I MERGED THE WRONG STATE BECAUSE A COMMENT SAID SO, AND THE COMMENT IS PAST TENSE: :529 opens
-# "This used to set condition.Available() ...", describing the behaviour that was REMOVED, and
-# :538 says "The STATUS stays True on purpose; see AssumedUpToDate for why Unknown would be
-# worse." A comment can be a changelog entry; quoting one as present-tense behaviour reads as
-# sourced and is not. Third time today a quoted comment answered a different question than the
-# one it was cited for -- here the difference was the TENSE.
+# I MERGED THE WRONG STATE BECAUSE A MIDDLE CLAUSE OF A COMMENT SAID SO. Corrected again after
+# reading the WHOLE paragraph, which is a different finding from the one I first recorded: the
+# comment does NOT mislead. At 0.99.0 it opens at :527 with
+#     // ASSERTED, NOT OBSERVED, AND THE REASON NOW SAYS SO (#709).
+# then describes what it USED TO do (:529 "This used to set condition.Available() ..."), then
+# gives the rationale. IT LEADS WITH THE CURRENT STATE. The author did this right; two readers,
+# in two different sessions and from two different refs, each quoted the middle clause.
+# SO THE RULE IS NOT "DISTRUST COMMENTS", IT IS: READ TO THE START OF THE PARAGRAPH, NOT THE
+# START OF THE LINE -- and prefer the declaration a comment describes over the comment. A tense
+# mismatch is invisible to grepping, invisible to opening the file, and invisible to reading the
+# line; only the paragraph carries it, and this author put the live state in the HEADING, which
+# is exactly where a line-range quote cannot see it. Credit to the aruba-provider-kog session,
+# whose rule this is; my "a comment can be a changelog entry" was half of it.
+# AND NAME THE REF WHEN YOU CITE A LINE. That block is :527-532 at 0.99.0 and :551-556 at 1.8.3,
+# a 24-line shift, and the AssumedUpToDate constructor is not in restResources.go at all. Two
+# sessions quoted the same prose at different numbers and nearly concluded the other was reading
+# the wrong file. File, ref, line: we each had two.
 # WHAT THIS CHANGES ABOUT THE SEVERITY, and it is not smaller: the signal is NOT missing. The
 # reason is distinct and greppable. What cannot distinguish it is a CONSUMER -- a composition
 # rollup reading only status: True -- so the gap is a consumer, not an absent signal, and the
-# remedy that follows is a different one from what a missing-signal reading suggests. A
+# remedy that follows is a different one from what a missing-signal reading suggests.
+# THERE MAY BE NO EXISTS-SIDE REMEDY AT ALL, which the same paragraph says and which changes
+# what #1103 can deliver. Verified present at both 0.99.0 and 1.8.3:
+#     // THE RETURN VALUE BELOW IS UNCHANGED, also on purpose. Reporting exists:false here would
+#     // make the runtime dispatch a create on every reconcile for a kind that can never be
+#     // observed, which is the duplicate-create shape. The defect was the asserted CONDITION,
+#     // not the assumed existence.
+# So exists:true is DELIBERATE and the alternative is named and rejected. The choice is three-way
+# -- exists:true never creates, exists:false creates every reconcile, or the kind is refused --
+# and oasgen's "a condition-only fix leaves exists:true in place" describes an accepted cost
+# rather than an oversight. THIS REPO REACHED THE SAME CONCLUSION FROM THE OTHER SIDE on
+# 2026-11-12 and recorded it as a property, not a bug: a fire-once action modelled as a CR has no
+# observable existence, because Ironic exposes no endpoint that 404s before the transition and
+# 200s after. Diego accepted it and we read provision_state off the BaremetalNode instead. Two
+# estates converging on "unobservable by construction", neither having read the other, is worth
+# more than either note alone. A
 # condition-only fix leaves exists:true in place: the failure becomes visible and the resource
 # still never works. So this screen guards an outage, not drift.
 # BUT "IT FIRES ON THE FIRST OBSERVE" IS NOT TRUE OF EVERY KIND HERE, measured today against
