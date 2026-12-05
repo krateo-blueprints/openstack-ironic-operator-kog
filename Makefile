@@ -942,8 +942,28 @@ check-findby-resolves:   # a `findby` whose method+path does not exist in any OA
 # is that false negative, and it is not an edge case but the only input path A exists for.
 # So the invariant does not rest on "nobody has declared one". It rests on the exemption's own
 # reasoning REQUIRING the call to resolve.
-# THE ENFORCEMENT POINT IS OPEN -- oasgen is re-deciding it, and the predicate is not in
-# question. DO NOT write down a decision here. I had recorded "not an admission refusal" with
+# THE ENFORCEMENT POINT IS STILL OPEN, but the SHAPE of the defect is now measured -- by me,
+# here, at 1.8.3, which is the tag this lab would run and not just the main the vendor reads:
+#     restResources.go @ 1.8.3
+#       :509   comment: "...only the second is a defect, and declaresVerb is what separates them"
+#       :525   if declaresVerb(clientInfo.Resource.VerbsDescription, string(apiaction.Get)) {
+#     declaresVerb occurrences in the whole file: 2 -- the comment, and that one call.
+#     Control: apiaction.Get|FindBy appears 9 times, so the query reaches the file.
+# SO THE SEPARATION EXISTS FOR `get` AND NOT FOR `findby`:
+#     get      declared but broken   separated, reported as a defect, returns an error
+#     findby   declared but broken   NOT separated -> lands in the "unobservable by
+#                                    declaration" branch, whose comment is true of the next
+#                                    row and false of this one
+#     findby   not declared          same branch, which is CORRECT
+# A declared-but-unresolvable findby is therefore handled identically to declaring none at all.
+# That asymmetry is the finding, and this screen is the thing that catches it from outside.
+# WHAT IS STILL THEIRS AND STILL MOVING: the oasgen session's current direction is to extend the
+# existing `NoIdentifierRecorded` + `ReadyAssessed(error)` pattern to the second verb rather than
+# add a condition type or refuse at admission -- the `ReadyAssessed` wrapper being load-bearing
+# because the plain error path replaces the reason with a generic ObserveFailed. RECORDED AS
+# THEIR DIRECTION, NOT AS SETTLED. I have written a peer's in-flight conclusion into this file as
+# settled once today already and had to unwrite it; the asymmetry above is measured, the remedy
+# is not mine, and #1103 is where it lands. I had recorded "not an admission refusal" with
 # two reasons attributed to them; they then verified both in their own code and both are wrong.
 # The first quoted a comment about returning an error from OBSERVE to reject refusing at
 # ADMISSION -- two different enforcement points, and admission never runs inside a reconcile
