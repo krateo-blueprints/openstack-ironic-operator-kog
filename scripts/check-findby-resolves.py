@@ -11,6 +11,36 @@ the one the definition names (oasPath configmap `ironic-X-oas` -> oas/ironic-X.y
 "which document it resolves in" is a RESULT. A definition whose named document does not
 carry the path+verb while another does is reported (MISNAMED) and is a FAIL.
 
+"EVERY document in oas/" INCLUDES A FIXTURE, AND THAT IS SAFE ONLY BECAUSE OF THE MISNAMED
+ARM. oas/ holds EIGHT files, not seven: arm-identifier-match.yaml is a fixture for the
+oasgen-provider#439 identifier-match arms, is NOT in the configmap mapping (no kind loads
+it), is referenced only by the Makefile -- and it declares /v1/nodes and /v1/nodes/{uuid},
+the same paths as the real ironic-node.yaml. So the fixture DOES participate in findby
+resolution, and the `resolvable` COUNT ALONE WOULD ACCEPT ITS EVIDENCE.
+
+MEASURED 2026-12-05, by planting the defect rather than reasoning about it. Removing
+/v1/nodes from the REAL ironic-node.yaml and leaving the fixture intact:
+
+    COUNTS: resolvable=7 unresolvable=0        <- the count stays clean: it only asks
+                                                  "resolves SOMEWHERE", and somewhere
+                                                  includes the fixture
+    FAIL misnamed oasPath: BaremetalNode: GET /v1/nodes resolves in
+         ['arm-identifier-match.yaml', 'ironic-power.yaml', 'ironic-provision.yaml']
+         but definition names ironic-node.yaml            -> rc=1
+
+Control, stripping /v1/nodes from the fixture too: the document list drops to two and the
+FAIL remains, which is what proves the fixture was genuinely in the evidence base rather
+than incidental. (The other two are REAL documents: ironic-power.yaml and
+ironic-provision.yaml legitimately declare /v1/nodes for NodePower's and NodeProvision's
+own findby.)
+
+SO: DO NOT "SIMPLIFY" THIS BY TRUSTING THE resolvable COUNT AND DROPPING THE MISNAMED ARM.
+The count is loose by design and the misnamed arm is the only thing standing between a
+fixture and a false pass. I formed the opposite hypothesis from this docstring alone --
+that a fixture could silently vouch for a path the real document had lost -- and the
+planted defect refuted it, because the misnamed arm was already there and I had not read
+past the paragraph above.
+
 MATCHING. Both are computed and compared: LITERAL (string equality) and SHAPE
 (every `{param}` collapsed to `{}`, so /v1/nodes/{uuid} == /v1/nodes/{node_id}). The
 verdict uses SHAPE (the server routes by shape); a literal/shape disagreement is printed
