@@ -879,8 +879,13 @@ check-lab-probe-dryrun:   # the lab probe's ~30 dry-run arms, which CI never ran
 # "the established convention". THAT POPULATION IS NOT REPRODUCIBLE. It came from grepping for
 # the STRING `--dry-run|--self-test`, not for the concept, and re-measured with a different
 # glob it gives five, not six. Counting arms instead did not rescue it either: a regex over
-# three helper names (chk|assert|verdict) reports verify-publisher-scope.sh as having ZERO,
-# which is false. And `classify()` in check-screen-flags.py cannot settle it -- it classifies
+# three helper names (chk|assert|verdict) reports verify-publisher-scope.sh as having ZERO.
+# MEASURED, not inferred: that script runs 91 self-test cases ("self-test: 91 cases, 0
+# failure(s)", exit 0), under the idiom `check_eq` (81 line-start occurrences) and `check` (11).
+# My regex guessed three helper names and the file uses two others, so the zero was my
+# vocabulary, not its coverage. I first justified this by pointing at its shell-guarded
+# CLASS, which is the same substituting-an-inference-for-a-measurement move this comment
+# exists to correct. And `classify()` in check-screen-flags.py cannot settle it -- it classifies
 # FLAG-HANDLING SHAPE, not whether a script is a screen. So the repo has no instrument for
 # "is this a screen with arms", and I should not have asserted a count as measured.
 #
