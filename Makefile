@@ -892,6 +892,37 @@ check-findby-resolves:   # a `findby` whose method+path does not exist in any OA
 # path with no `{param}`, so the two agree by construction; the distinction can only bite on
 # `get` paths, where power's `{node_id}` and node's `{uuid}` are the same shape with different
 # names. The verdict uses shape. That gap is real and is not covered.
+# THE FAIL SEVERITY IS NOW VENDOR-CONFIRMED, not my inference. I asked the oasgen-provider
+# session whether an unresolvable findby is ever a LEGITIMATE state, saying that if it were I
+# would soften this screen to a warning, because a FAIL asserting a non-invariant is worse than
+# no screen. Answered from their code, 2026-12-05, and filed as their #1103: it is NEVER
+# legitimate, so this stays a FAIL. Do not soften it.
+# THEIR REASON IS BETTER THAN MY INVARIANT. Two sides of their own system disagree on exactly
+# this input, and both read green:
+#   generation  unanswerable_existence.go:78-79  a declared findby makes the resource
+#               answerable regardless of the get, "BECAUSE FINDBY IS THE FALLBACK THE RUNTIME
+#               REACHES FOR"
+#   observe     restResources.go:569             "Resource is assumed to be up-to-date. API
+#               call not found for FindBy."
+# The generation-side exemption is granted on the DECLARATION and justified by the runtime's
+# behaviour. When the call does not resolve the runtime never reaches for it, so the
+# justification is false for precisely that input: one check exempts the resource because the
+# other will handle it, and the other asserts up-to-date because it cannot. Their own comment
+# two lines on already says "A FALSE NEGATIVE IS POSSIBLE AND A FALSE POSITIVE IS NOT" -- this
+# is that false negative, and it is not an edge case but the only input path A exists for.
+# So the invariant does not rest on "nobody has declared one". It rests on the exemption's own
+# reasoning REQUIRING the call to resolve.
+# NOT GOING TO BE AN ADMISSION REFUSAL, correcting the direction I relayed from the aruba
+# session: returning an error from Observe gives Synced=False/ReconcileError but ENDS THE PASS
+# before Create, Update and Delete, with backoff -- and for an unanswerable existence that is
+# exactly wrong, because the resource needs the pass to continue. It becomes a condition of its
+# own type instead, and explicitly NOT a status.schemaWarnings entry, which they measured
+# non-empty on 23 of 25 healthy definitions: a warning nobody reads.
+# MEASURED BY THEM: nothing in either repo checks this today. Their only grep hit,
+# identifiers_match_policy.go:93, is about a findby's RESPONSE SCHEMA (#445), not its call.
+# Both of this screen's limits went into #1103 as implementation requirements rather than
+# footnotes -- resolve against every document, and beware that "resolves in >= 1 document" is
+# satisfiable by a fixture sitting in the directory.
 	python3 -I scripts/check-findby-resolves.py --self-test && \
 		python3 -I scripts/check-findby-resolves.py
 
