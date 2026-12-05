@@ -117,7 +117,7 @@ served, so this is clean — which is the second reason step 1 comes first.
 A three-node control plane with three workers:
 
 ```yaml
-apiVersion: composition.krateo.io/v0-17-2
+apiVersion: composition.krateo.io/v0-17-3
 kind: KubernetesCluster
 metadata:
   name: lab-ha

@@ -407,14 +407,14 @@ def fn_text(script, name):
     m = re.search(r"^%s\(\) \{$.*?^\}$" % re.escape(name), script, re.M | re.S)
     if not m:
         raise Void("%s() not found in a rendered script" % name)
-    return m.group(0)
+    return " ".join(m.group(0).split())  # whitespace-normalised: indentation differs by template nesting
 
 
 def copies_agree(worker_join, shared_scripts):
     """The worker keeps its own ip4_to_int (v0.17.0, deliberately not unified in 0.17.3).
-    It must stay byte-identical to the shared copy, or drift is silent."""
+    It must stay logically identical (whitespace-normalised) to the shared copy, or drift is silent."""
     ref = fn_text(worker_join, "ip4_to_int")
-    return [("ip4_to_int in %s is byte-identical to the worker's" % label, fn_text(sc, "ip4_to_int") == ref, "")
+    return [("ip4_to_int in %s is identical (whitespace-normalised) to the worker's" % label, fn_text(sc, "ip4_to_int") == ref, "")
             for label, sc in shared_scripts]
 
 
@@ -515,7 +515,7 @@ def selftest():
     assertion("shipped helpers pass all %d helper cases" % len(evaluate_helpers(helpers)),
               all(r[1] for r in evaluate_helpers(helpers)))
     assertion("all three sites wired to the helpers", all(r[1] for r in site_wiring(sites)))
-    # the three scripts carry byte-identical helper text (one template, no drift)
+    # the three scripts carry identical (whitespace-normalised) helper text (one template, no drift)
     assertion("the helper text is identical in all three rendered scripts",
               len({extract_helpers(x[1]) for x in sites}) == 1)
     # negative control A: subnet_ifaddr masks with a hardcoded /24 -> must fail the wide cases
@@ -534,7 +534,7 @@ def selftest():
     assertion("wiring check catches the old awk-prefix idiom coming back",
               not all(r[1] for r in site_wiring(rewired)))
     wj = render()
-    assertion("all four ip4_to_int copies (worker + three shared) are byte-identical",
+    assertion("all four ip4_to_int copies (worker + three shared) are identical (whitespace-normalised)",
               all(r[1] for r in copies_agree(wj, [(l, sc) for l, sc, _ in sites])))
     drifted = wj.replace("(( 10#$o <= 255 ))", "(( 10#$o <= 256 ))", 1)
     assertion("mutant: a drifted worker ip4_to_int is caught (fixture changed the text)",
