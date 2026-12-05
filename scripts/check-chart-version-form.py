@@ -209,47 +209,93 @@ def self_test():
         chart(t, "charts/a", a)
         chart(t, "charts/b", b)
 
+    # `must` is the WHOLE text of each line this arm exists to produce; "{tmp}" stands for
+    # the fixture directory. The exit code alone says "rejected", not "rejected by the rule
+    # the label names": the verdict is shared by every rule, so a malformed version caught
+    # by the wrong check would still satisfy it. Where several arms share one message
+    # (the PASS line, the VOID-on-no-charts line, the pruned-directory report) they share
+    # it because ONE rule covers all of them; the fixtures differ and the text names which.
+    def refused(name, version):
+        return ["::error::%s %s: not a plain X.Y.Z release version. The index would refuse "
+                "it after it is already in GHCR, leaving the artifact published and the "
+                "index entry missing (PUBLISHING.md rules 12 and 13)" % (name, version),
+                "FAIL -- 1 published chart version(s) would be pushed and then refused by "
+                "the indexer."]
+
+    def unreleased(path, version):
+        return ["  reported, not fatal: %s %s: not a plain X.Y.Z, but release-oci does not "
+                "release this chart (pruned directory or vendored subchart), so it never "
+                "reaches GHCR" % (path, version),
+                "PASS -- every published chart version is a plain X.Y.Z, so none can be "
+                "pushed to GHCR and then refused at index time."]
+
+    PASS = ["checked 2 published chart(s) against rule 13: a, b",
+            "PASS -- every published chart version is a plain X.Y.Z, so none can be pushed "
+            "to GHCR and then refused at index time."]
+    NO_CHARTS = ["VOID -- discovery (release-oci's rule) found no first-class chart under "
+                 "{tmp}, so which charts are published cannot be established",
+                 "This is NOT a pass: nothing about chart versions was established."]
+
     cases = [
-        # (label, builder, expected exit)
-        ("two clean X.Y.Z versions pass", lambda t: two(t), 0),
-        ("a -prerelease is REFUSED", lambda t: two(t, a="1.2.3-rc1"), 1),
-        ("a v-prefix is REFUSED", lambda t: two(t, a="v1.2.3"), 1),
-        ("a two-component version is REFUSED", lambda t: two(t, a="1.2"), 1),
-        ("a leading zero is REFUSED", lambda t: two(t, a="01.2.3"), 1),
-        ("+build metadata is REFUSED", lambda t: two(t, a="1.2.3+build"), 1),
-        ("0.0.0 is a legitimate plain version and PASSES", lambda t: two(t, a="0.0.0"), 0),
+        # (label, builder, expected exit, must)
+        ("two clean X.Y.Z versions pass", lambda t: two(t), 0, PASS),
+        ("a -prerelease is REFUSED", lambda t: two(t, a="1.2.3-rc1"), 1,
+         refused("a", "1.2.3-rc1")),
+        ("a v-prefix is REFUSED", lambda t: two(t, a="v1.2.3"), 1, refused("a", "v1.2.3")),
+        ("a two-component version is REFUSED", lambda t: two(t, a="1.2"), 1,
+         refused("a", "1.2")),
+        ("a leading zero is REFUSED", lambda t: two(t, a="01.2.3"), 1,
+         refused("a", "01.2.3")),
+        ("+build metadata is REFUSED", lambda t: two(t, a="1.2.3+build"), 1,
+         refused("a", "1.2.3+build")),
+        ("0.0.0 is a legitimate plain version and PASSES", lambda t: two(t, a="0.0.0"), 0,
+         PASS),
         # Discovery. A chart ADDED to charts/ with no edit to this file must be covered:
         # that is the property the old workflow-derived list had and this one must keep.
         ("a chart added under charts/ is discovered and refused",
-         lambda t: (two(t), chart(t, "charts/c", "1.0.0-rc1")), 1),
+         lambda t: (two(t), chart(t, "charts/c", "1.0.0-rc1")), 1,
+         ["checked 3 published chart(s) against rule 13: a, b, c"] + refused("c", "1.0.0-rc1")),
         ("a chart outside charts/ is discovered too (release-oci takes any layout)",
-         lambda t: (two(t), chart(t, "deploy/d", "1.0")), 1),
-        ("an EMPTY tree is VOID, not a pass", lambda t: None, 2),
+         lambda t: (two(t), chart(t, "deploy/d", "1.0")), 1,
+         ["checked 3 published chart(s) against rule 13: a, b, d"] + refused("d", "1.0")),
+        ("an EMPTY tree is VOID, not a pass", lambda t: None, 2, NO_CHARTS),
         ("a tree whose only charts are all pruned is VOID",
-         lambda t: chart(t, "tests/charts/p", "0.0.1"), 2),
+         lambda t: chart(t, "tests/charts/p", "0.0.1"), 2, NO_CHARTS),
         ("a chart with no version: is VOID",
-         lambda t: (two(t), chart(t, "charts/c", None)), 2),
+         lambda t: (two(t), chart(t, "charts/c", None)), 2,
+         ["VOID -- charts/c/Chart.yaml declares no top-level `version:`",
+          "This is NOT a pass: nothing about chart versions was established."]),
     ]
     # every directory release-oci prunes must be pruned HERE, with a bad version beside a
     # good release: a name missing from PRUNED would turn a fixture into a failure.
     for pruned in sorted(PRUNED - {".git"}):
         cases.append((
             "a bad-version chart under %s/ is NOT released, so it is not fatal" % pruned,
-            (lambda pr: lambda t: (two(t), chart(t, pr + "/p", "0.0.1-rc1")))(pruned), 0))
+            (lambda pr: lambda t: (two(t), chart(t, pr + "/p", "0.0.1-rc1")))(pruned), 0,
+            ["checked 2 published chart(s) against rule 13: a, b"]
+            + unreleased(pruned + "/p", "0.0.1-rc1")))
     cases.append((
         "a vendored subchart (charts/<dep> inside a chart) is not released",
-        lambda t: (two(t), chart(t, "charts/a/charts/dep", "9.9")), 0))
+        lambda t: (two(t), chart(t, "charts/a/charts/dep", "9.9")), 0,
+        ["checked 2 published chart(s) against rule 13: a, b"]
+        + unreleased("charts/a/charts/dep", "9.9")))
 
-    for label, builder, want in cases:
+    for label, builder, want, must in cases:
         tmp = tempfile.mkdtemp()
         try:
             builder(tmp)
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 got = main(tmp)
+            lines = [ln.strip() for ln in buf.getvalue().splitlines()]
+            missing = [m for m in must if m.replace("{tmp}", tmp).strip() not in lines]
             if got != want:
                 fails += 1
                 print("  %-72s FAILED (wanted exit %d, got %d)" % (label, want, got))
+                print("    output: %s" % buf.getvalue().strip().replace("\n", " | ")[:200])
+            elif missing:
+                fails += 1
+                print("  %-72s FAILED (right exit, wrong reason: missing %r)" % (label, missing[0][:80]))
                 print("    output: %s" % buf.getvalue().strip().replace("\n", " | ")[:200])
             else:
                 print("  %-72s ok" % label)
