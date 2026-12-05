@@ -872,14 +872,33 @@ check-policy-override:   # an Ironic policy override that fails SILENTLY must fa
 		python3 -I scripts/check-ironic-policy-override.py local/ironic-policy-override.example.yaml
 
 check-lab-probe-dryrun:   # the lab probe's ~30 dry-run arms, which CI never ran
-# THE PROBE'S DRY-RUN IS A SELF-TEST THAT NOTHING EXERCISED. Measured 2026-12-05: of the six
-# shell scripts here carrying a self-test or dry-run, THREE are reachable from `check:`
-# (check-go-fmt.sh, verify-publisher-scope.sh, arm7.sh) and three were not. So wiring a shell
-# self-test in is the established convention and this was a gap in it, not a novelty.
-# IT IS THE ONLY ONE OF THE THREE THAT CAN SAFELY RUN HERE, measured rather than assumed:
-#     create-ironic-oas-configmap.sh  --dry-run  exit 1, and it REACHES THE DOCKER DAEMON
-#     probe-0430-config-header.sh     --dry-run  exit 2
-#     lab-probe-receiver-questions.sh --dry-run  exit 0, no daemon contact      <- this one
+# THE PROBE'S DRY-RUN IS A SELF-TEST THAT NOTHING EXERCISED -- 101 arms, wired here 2026-12-05.
+#
+# CORRECTING MY OWN EARLIER COMMENT, which claimed "of the six shell scripts here carrying a
+# self-test, THREE are reachable from `check:` and three were not", and called wiring one in
+# "the established convention". THAT POPULATION IS NOT REPRODUCIBLE. It came from grepping for
+# the STRING `--dry-run|--self-test`, not for the concept, and re-measured with a different
+# glob it gives five, not six. Counting arms instead did not rescue it either: a regex over
+# three helper names (chk|assert|verdict) reports verify-publisher-scope.sh as having ZERO,
+# which is false. And `classify()` in check-screen-flags.py cannot settle it -- it classifies
+# FLAG-HANDLING SHAPE, not whether a script is a screen. So the repo has no instrument for
+# "is this a screen with arms", and I should not have asserted a count as measured.
+#
+# WHAT IS ACTUALLY MEASURED, and it is the more useful fact: `--dry-run` MEANS THREE DIFFERENT
+# THINGS across these scripts, which is the real reason only one of them can be wired:
+#   lab-probe-receiver-questions.sh  a SELF-TEST against recording stand-ins. exit 0, 101 arms,
+#                                    no daemon, no network. THE ONLY ONE THAT IS A SCREEN.
+#   create-ironic-oas-configmap.sh   KUBECTL's server-side dry-run. exit 1 reaching
+#                                    localhost:8080/openapi/v2; needs a live apiserver. 0 arms.
+#                                    Not a screen at all -- same flag, unrelated meaning.
+#   probe-0430-config-header.sh      A REAL PROBE that still intends a `kind create`, refusing
+#                                    on a load ceiling: exit 2 "ABORT: max load above the
+#                                    ceiling" (measured at MAX=37.36 vs ceiling 25). Its arms
+#                                    are real, but wiring it would create clusters in CI.
+#
+# So the other two stay unwired because of what their flag DOES, not because of a convention
+# nobody wrote down. Wiring all three would have broken the build twice over -- one needs an
+# apiserver, one builds a cluster.
 # The other two stay unwired on purpose. Their dry-runs would fail in CI for reasons unrelated
 # to the arms they contain, and a check that reaches for a Docker daemon is a liability rather
 # than a screen. Wiring all three "for consistency" would have broken the build.
