@@ -119,7 +119,7 @@ jobs:
   # of the cooldown as a mistake to revert.
   #
   # Verify the commit with
-  #   git ls-remote https://github.com/krateo-platformops/.github.git 'refs/tags/2.3.2^{}'
+  #   git ls-remote https://github.com/krateo-platformops/.github.git 'refs/tags/3.5.1^{}'
   # -- the `^{}` is load-bearing: it peels an annotated tag to the commit.
   #
   # `permissions` is explicit on the CALLING job although the workflow already sets it: a
@@ -170,7 +170,9 @@ jobs:
 
   # `verify-channel-entry` stood here until 2026-11-28 and was deleted with
   # hack/verify-channel-entry.py: release-oci 2.3.0 ran publish-chart at charts 1.13.2,
-  # which carries krateo-blueprints/charts#53 (this repo is now on 2.3.2, charts 1.14.1, so
-  # the condition still holds), so the publisher's own anonymous
+  # which carries krateo-blueprints/charts#53 (this repo is now on 3.5.1, whose publish-chart
+  # pin is the main commit cf6280d1 rather than a charts tag -- the condition still holds,
+  # verified by probing that file for the #53 diagnostic and the bounded curls, not by
+  # reading a version number), so the publisher's own anonymous
   # `helm pull` check is no longer vacuous (PUBLISHING.md rule 8, "Callers don't need
   # their own check"). The history is in docs/MARKETPLACE.md.

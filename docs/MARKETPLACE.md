@@ -273,9 +273,12 @@ pins `publish-chart.yaml` and `release-preflight.yaml` at `5825f896...`, charts 
 repo calls 2.3.0 as of that date, so the publisher it runs is the fixed one, and rule 8
 finally applies to it. The reading discriminates (it separated 1.11.0 from 1.12.0), so it is
 not a failed grep. The lesson that held throughout: re-measure the PIN of the release-oci a
-repo calls, never the PR number, because a merged fix nothing calls changes nothing. The pin has since moved to 2.3.2
-(charts 1.14.1), which keeps the fix and adds `--connect-timeout 10 --max-time 30` to the
-wait loop's curls.
+repo calls, never the PR number, because a merged fix nothing calls changes nothing. The pin has since moved to 3.5.1
+(#180, 2026-12-05). It keeps the fix and the `--connect-timeout 10 --max-time 30` on the
+wait loop's curls -- but 3.5.1 pins publish-chart at a **main commit** (`cf6280d1`,
+2026-12-01) rather than a charts tag, so that property can no longer be cleared by reading
+a charts version. It was verified by probing the file at three refs, counting timeout
+flags: charts 1.13.2 gives 0, charts 1.14.1 gives 2, `cf6280d1` gives 2.
 
 What was NOT shown: this repo's own job record was 10 green runs of 18, 2 skipped, 6 before
 it existed, and it never failed. Nobody ever ran a positive control against the live job. The
@@ -288,7 +291,9 @@ CompositionDefinition), because the chart renders per instance.
 
 ```
 git tag 1.2.3 && git push --tags
-      └─ release-chart.yaml / release           → krateo-platformops/.github release-oci 2.3.2, which runs
+      └─ release-chart.yaml / release           → krateo-platformops/.github release-oci 3.5.1, which runs
+                                                   mode (decides dry-run vs publish and the commit, once,
+                                                     for every job below -- new in 3.x),
                                                    index-preflight (token present, no whitespace),
                                                    verify-images, release-preflight (hack/release-preflight),
                                                    package-and-push → oci://ghcr.io/krateo-blueprints/charts/<name>
@@ -635,8 +640,9 @@ path" above. It was a detector that ran after the publish: it read the URL the i
 pipeline that used the consumer's credentials rather than the publisher's, and its
 purpose was to make an unfetchable entry loud on the first release instead of silent until
 someone tried to install. That job is now the publisher's (release-oci 2.3.0 at charts
-1.13.2 when it was deleted; this repo is now on 2.3.2, charts 1.14.1, which also bounds the
-wait loop's curls; PUBLISHING.md rule 8). The script is in git history before the deletion commit.
+1.13.2 when it was deleted; this repo is now on 3.5.1, whose publish-chart pin is the main
+commit `cf6280d1`, which still carries #53 and still bounds the wait loop's curls --
+verified by probe, since there is no charts version number to read; PUBLISHING.md rule 8). The script is in git history before the deletion commit.
 
 Both were exercised before shipping, each branch with a control:
 
