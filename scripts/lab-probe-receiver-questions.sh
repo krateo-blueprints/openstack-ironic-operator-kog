@@ -171,6 +171,45 @@ pyrun() { python3 -I -c "$PYSRC" "$@"; }
 
 # ---- probe 1 parsing: one kind, given a body file ------------------------------------------------
 # Prints a one-line verdict through verdict(); writes $2.diff.json. $1 kind, $2 body file, $3 url used.
+# attrib_for CLASS HTTP -> aruba's reading of rdc 1.8.2 for what a body of this class does. ATTRIBUTION, not measured.
+attrib_for() {
+  case "$1" in
+    NO-BODY) case "$2" in 200|201|202|203|204|205|304) echo "nil(path-B)" ;; n/a) echo "n/a" ;; *) echo "hard-error(requires-a-body)" ;; esac ;;
+    WHITESPACE-ONLY) echo "hard-error(handling-response)" ;;
+    EMPTY-OBJECT)    echo "empty-map(passes-guard)" ;;
+    EMPTY-ARRAY)     echo "map-assertion-fails" ;;
+    *)               echo "-" ;;
+  esac
+}
+
+# attribution_text: printed under the probe 1 table. It must carry all six rows AND the verification boundary.
+attribution_text() {
+  cat <<'TXT'
+  ATTRIBUTION -- aruba-provider-kog's reading of rdc 1.8.2 source (#1080 path B). NOT measured here. The 'attrib' column applies it.
+    vendor sends                                  ResponseBody  1.8.2 behaviour (their reading)
+    any status in the verb's tolerateCodes        nil           path B -- BODY NEVER READ
+    0 bytes, status in {200,201,202,203,204,205,304}  nil       path B
+    0 bytes, any other status                     --            hard error, "requires a body"
+    whitespace only                               --            hard error, "handling response"
+    {}                                            empty map     passes guard, compares an empty object
+    []                                            empty slice   passes guard, map assertion fails
+  SCOPE OF THIS PROBE:
+    - it examines 2xx single-resource GETs only. 304 is in the nil-status set but is NOT 2xx: unreachable here.
+    - NO-BODY observes only the STATUS-GATED nil route. The tolerateCodes route never reads the body, so it is invisible to a
+      body-content probe by construction. It is out of scope because this repo declares zero tolerateCodes (measured 2026-12-05 with a
+      planted positive control and a traversal control; the repo measured the same on 2026-11-07).
+    - "bodyless 2xx" is not one category: a bodyless 206 (or other non-listed 2xx) hard-errors instead of returning nil (see 'attrib').
+    - mechanism note (their reading): handleResponse parses the body as JSON unconditionally, so the response Content-Type has no
+      consumer on the parse path and is deliberately NOT recorded. handleResponse ALSO has its own zero-length check
+      (len(data)==0 -> nil), separate from the two in the caller; our NO-BODY still corresponds to a nil ResponseBody.
+    - not visible to a body-class probe: a declared NotFoundBody predicate (a body-based counterpart to notFoundCodes) would treat the
+      resource as absent from the BODY. This repo declares zero (measured, with a planted positive control). If a body shape here ever
+      looks unexpected, that is a mechanism to check first.
+    - both nil blocks are mirrored in CallForPagination: a paginated read behaves the same. The single-resource GETs here are not
+      paginated; the collection GETs (first page only, body not classified) can be, see the 'next' line below.
+TXT
+}
+
 # body_class FILE HTTP -> one label. WHAT WAS TRANSMITTED, not what the parsed document holds:
 #   NO-BODY          zero bytes transmitted, or HTTP 204
 #   WHITESPACE-ONLY  bytes were transmitted but all of them whitespace
@@ -197,7 +236,7 @@ BODY_LABELS="NO-BODY WHITESPACE-ONLY EMPTY-OBJECT EMPTY-ARRAY NOT-AN-OBJECT DOCU
 # content-length come from "$2.meta" (written by ironic_get: "<http>\t<content-length|absent>"); a fixture
 # without one records "n/a".
 p1_diff() {
-  local kind="$1" body="$2" url="$3" spec oas out rc nu nm bytes cls http cl first tag
+  local kind="$1" body="$2" url="$3" spec oas out rc nu nm bytes cls http cl first tag att
   spec=$(declare_kind "$kind"); oas="$REPO/oas/${spec%%|*}"
   http="n/a"; cl="n/a"
   if [ -s "$body.meta" ]; then http=$(cut -f1 "$body.meta"); cl=$(cut -f2 "$body.meta"); fi
@@ -205,7 +244,8 @@ p1_diff() {
   first=$(LC_ALL=C tr -d ' \t\r\n' < "$body" | head -c1); [ -n "$first" ] || first="(none)"
   cls=$(body_class "$body" "$http")
   tag="[body=$cls http=$http content-length=$cl bytes=$bytes first-byte=$first]"
-  [ -n "${P1_COLS:-}" ] && printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$kind" "$http" "$cl" "$bytes" "$first" "$cls" "$url" >> "$P1_COLS"
+  att=$(attrib_for "$cls" "$http")
+  [ -n "${P1_COLS:-}" ] && printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$kind" "$http" "$cl" "$bytes" "$first" "$cls" "$att" "$url" >> "$P1_COLS"
   case "$cls" in
     NO-BODY)         verdict "probe1/$kind" VOID "$tag nothing was transmitted: a successful read of nothing, no key set to diff; url=$url"; return ;;
     WHITESPACE-ONLY) verdict "probe1/$kind" VOID "$tag bytes were transmitted but all whitespace: a body, though no document; no key set to diff; url=$url"; return ;;
@@ -418,6 +458,12 @@ if [ "$DRY" = 1 ]; then
   printf '200\t0\n' > "$RES/b-nobody.json.meta"; p1_diff node "$RES/b-nobody.json" FIXTURE > "$RES/c2-cl0.out"
   chk "content-length 0 and content-length absent are recorded differently" bash -c '! /usr/bin/grep -q "content-length=absent" "$0" && /usr/bin/grep -q "content-length=0 " "$0"' "$RES/c2-cl0.out"
   chk "a non-object body's text does not contain any other label" test "$($GREP -o 'body=[A-Z-]*' "$RES/p1c.out")" = "body=NOT-AN-OBJECT"
+  # attribution
+  chk "attrib: bodyless 200 -> nil(path-B); bodyless 206 -> hard error (not nil)" test "$(attrib_for NO-BODY 200)|$(attrib_for NO-BODY 206)" = "nil(path-B)|hard-error(requires-a-body)"
+  chk "attrib: whitespace, {} and [] map to three different attributions" test "$(attrib_for WHITESPACE-ONLY 200)|$(attrib_for EMPTY-OBJECT 200)|$(attrib_for EMPTY-ARRAY 200)" = "hard-error(handling-response)|empty-map(passes-guard)|map-assertion-fails"
+  attribution_text > "$RES/attrib.txt"
+  chk "attribution text carries all six rows" bash -c 'for r in "tolerateCodes" "0 bytes, status in" "0 bytes, any other status" "whitespace only" "empty map" "empty slice"; do /usr/bin/grep -qF -- "$r" "$0" || exit 1; done' "$RES/attrib.txt"
+  chk "attribution text carries the boundary: 2xx only, 304 unreachable, tolerateCodes invisible, 206 not nil, second zero-length check, NotFoundBody, pagination mirror" bash -c 'for r in "2xx single-resource GETs only" "304" "invisible to a" "bodyless 206" "len(data)==0" "NotFoundBody" "CallForPagination"; do /usr/bin/grep -qF -- "$r" "$0" || exit 1; done' "$RES/attrib.txt"
   unset P1_COLS
   # control D: Node vs the power document differ, so the same body must not give the same answer
   o2=$(pyrun keydiff "$REPO/oas/ironic-power.yaml" "$RES/node.fixture.json")
@@ -533,7 +579,7 @@ note "API ready after ~$(( (i-1)*5 ))s"
 # ---------------------------------------------------------------------------------------------
 note ""; note "== probe 1: vendor key set vs declared key set =="
 P1=$RES/probe1; mkdir -p "$P1"
-P1_COLS=$RES/probe1.body-columns.tsv; printf 'kind\thttp\tcontent-length\tbytes\tfirst-byte\tclass\turl\n' > "$P1_COLS"
+P1_COLS=$RES/probe1.body-columns.tsv; printf 'kind\thttp\tcontent-length\tbytes\tfirst-byte\tclass\tattrib(aruba)\turl\n' > "$P1_COLS"
 IRONIC_IP=$(kc -n "$IRONIC_NS" get service ironic -o jsonpath='{.spec.clusterIP}') || IRONIC_IP=""
 TOKEN=""
 if kc -n "$IRONIC_NS" get secret ironic-keystone-token >/dev/null; then
@@ -551,7 +597,7 @@ ironic_get() {   # $1 path $2 outfile -> echoes HTTP code (000 = transport failu
   if [ "$rc" -ne 0 ]; then printf '%s\n' "transport-error rc=$rc" > "$2"; echo 000; return; fi
   tail=${raw##*$'\n'}; code=${tail%%$'\t'*}; cl=${tail#*$'\t'}
   [ "$tail" = "$code" ] && cl="UNKNOWN"
-  case "$cl" in "") cl=absent ;; *[!0-9]*) cl="UNKNOWN(curl without %header{})" ;; esac
+  case "$cl" in "") cl=absent ;; UNKNOWN) ;; *[!0-9]*) cl="UNKNOWN(curl without %header{})" ;; esac
   printf '%s' "${raw%$'\n'*}" > "$2"; printf '%s\t%s\n' "$code" "$cl" > "$2.meta"; echo "$code"
 }
 
@@ -586,6 +632,7 @@ if [ "$p1_ok" = 1 ]; then
       verdict "probe1/$k" VOID "collection body has no '$lkey' key (shape differs from the document; instrument, not an empty fleet)"; continue
     fi
     n=$(jq -r --arg l "$lkey" '.[$l]|length' "$P1/$k.collection.json")
+    if jq -e 'has("next")' "$P1/$k.collection.json" >/dev/null; then P1_NEXT="${P1_NEXT:-}$k "; fi
     uuid=$(jq -r --arg l "$lkey" '.[$l][0].uuid // empty' "$P1/$k.collection.json")
     if [ "${n:-0}" = 0 ] || [ -z "$uuid" ]; then verdict "probe1/$k" VOID "zero objects examined: GET $cpath returned $n item(s) (control: 200 and key '$lkey' present)"; continue; fi
     url="$prefix$uuid"
@@ -593,9 +640,10 @@ if [ "$p1_ok" = 1 ]; then
     case "$ocode" in 2??) ;; *) verdict "probe1/$k" VOID "GET $url -> http $ocode"; continue ;; esac
     p1_diff "$k" "$P1/$k.object.json" "GET $url (collection $cpath had $n item(s); microversion $MICROVERSION)"
   done
-  note ""; note "probe 1 body column (what the vendor TRANSMITTED on the single-resource GET; content-length 'absent' is not 0):"
-  note "  mapping to rdc branches (NO-BODY -> #1080 path B guard; EMPTY-OBJECT -> empty compare; EMPTY-ARRAY -> map assertion) is aruba's reading of rdc source: an ATTRIBUTION, not measured here."
-  awk -F'\t' 'NR>1 {printf "  %-16s http=%-4s cl=%-8s bytes=%-6s first=%-7s %-16s %s\n", $1, $2, $3, $4, $5, $6, $7}' "$P1_COLS"
+  note ""; note "probe 1 body column (what the vendor TRANSMITTED on the 2xx single-resource GET; content-length 'absent' is not 0):"
+  awk -F'\t' 'NR>1 {printf "  %-16s http=%-4s cl=%-8s bytes=%-6s first=%-7s %-16s attrib=%s  %s\n", $1, $2, $3, $4, $5, $6, $7, $8}' "$P1_COLS"
+  note "  collections with a 'next' link on page 1 (only page 1 is read): ${P1_NEXT:-none}"
+  attribution_text
   verdict "probe1/provision" VOID "ironic-provision.yaml declares no single-resource GET response schema, so there is nothing to diff against; checking would mean diffing /v1/nodes/{uuid} against a schema the document does not declare for it"
 fi
 
