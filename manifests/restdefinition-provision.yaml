@@ -84,6 +84,19 @@ spec:
         #   carries ... findby can never match any item regardless of policy: it
         #   will report not-found and the reconciler acts on not-found by CREATING
         #
+        # ANNOTATION 2026-12-05: THE QUOTE ABOVE IS ARCHIVED TEXT, NOT A LIVE
+        # DIAGNOSTIC. It was accurate when recorded and it NO LONGER FIRES. oasgen
+        # 7fe27e4 (2026-11-13, first tagged 0.70.0, "one matchability verdict drives
+        # both directions", #633) added an isActionOnly guard: at our pinned 1.8.3
+        # the generator emits NOTHING for this kind, and its replacement warning
+        # tells the author, when findby CAN match on such a kind, to declare
+        # identifiers the findBy response does not carry -- which is exactly what
+        # this kind does. This shape is the RECOMMENDED one. Both reverts (11-07,
+        # 11-11) predate the fix. The quote is kept because it explains them; a
+        # recorded warning carries no version, so do not read it as current. Do not
+        # add a responseTransform on the strength of it. See
+        # scripts/check-findby-identifier-in-item.py.
+        #
         # "The reconciler acts on not-found by CREATING" is the DESIRED behaviour
         # here. 52ebe5d quoted that warning, manufactured `node_id` from `.name`
         # so findby would match, and thereby made every provision transition a
