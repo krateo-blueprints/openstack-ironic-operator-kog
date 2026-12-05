@@ -124,6 +124,9 @@ The MVP `managementCluster.apiUrl` already pins the address; this
 milestone formalises the requirement that whatever you choose, the LB
 IP equals `controlPlaneEndpoint` — kubeadm enforces this.
 
+> *Note, 2026-12-05:* `managementCluster.apiUrl` was removed in chart 0.13.25.
+> The paragraph above describes the original MVP design, not the current chart.
+
 **Reuses:** none directly — pure network design. Justification: there
 is no Ironic-side abstraction for cluster ingress; this is
 upstream-cluster plumbing.
