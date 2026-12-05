@@ -392,28 +392,59 @@ def _seq(statuses):
     return [_obj([_cond(s, "R%d" % i, i)], rv=i) for i, s in enumerate(statuses)]
 
 
-def _fake(tmp, name, objs, stay, log):
+def _fake(tmp, name, objs, stay, log, delay=0.0):
+    """delay: sleep BEFORE the receipt is written. Only the VOID positive arm sets it, to force
+    deterministically what a loaded host does by accident: a stub that has not run yet."""
     p = os.path.join(tmp, name)
     with open(p, "w") as f:
         f.write("#!%s\nimport sys, time, json\n"
+                "time.sleep(%r)\n"
                 "open(%r, 'w').write(json.dumps(sys.argv[1:]))\n"
                 "for o in json.loads(%r):\n"
                 "    print(json.dumps({'type': 'MODIFIED', 'object': o}, indent=2)); sys.stdout.flush()\n"
                 "    time.sleep(0.05)\n"
-                "%s\n" % (sys.executable, log, json.dumps(objs),
+                "%s\n" % (sys.executable, delay, log, json.dumps(objs),
                           "time.sleep(60)" if stay else "sys.exit(7)"))
     os.chmod(p, 0o755)
     return p
 
 
-def self_test():
-    passed = total = 0
+VOID_STUB = ("VOID (not a pass, not a failure): the fake kubectl never started inside the window "
+             "(subprocess startup unobserved, no argv receipt) so this arm says nothing about the subject")
 
-    def check(label, ok):
-        nonlocal passed, total
+
+def classify(ran, ok):
+    """The self-test's own three outcomes. `ran` is the receipt that the stub executed, and it is
+    judged FIRST: when it is False the verdict never came from the subject, so `ok` is not read.
+    Reading `ok` first would let an arm that observed nothing print a valid-looking PASS or FAIL."""
+    if not ran:
+        return "VOID"
+    return "ok" if ok else "FAIL"
+
+
+def _self_test_rc(passed, failed, voided):
+    """0 only if nothing failed AND nothing voided; a genuine FAIL outranks a VOID."""
+    if failed:
+        return 1
+    return EXIT_VOID if voided else 0
+
+
+def self_test():
+    passed = failed = voided = total = 0
+
+    def check(label, ok, ran=True):
+        nonlocal passed, failed, voided, total
         total += 1
-        passed += 1 if ok else 0
-        print("  %s %s" % ("ok  " if ok else "FAIL", label))
+        out = classify(ran, ok)           # receipt first, verdict second
+        if out == "VOID":
+            voided += 1
+            print("  VOID %s\n       %s" % (label, VOID_STUB))
+        elif out == "ok":
+            passed += 1
+            print("  ok   %s" % label)
+        else:
+            failed += 1
+            print("  FAIL %s" % label)
 
     print("SELF-TEST")
 
@@ -518,21 +549,49 @@ def self_test():
         targets = [Target(n, "r.g", "nm", "ns", kubectl=p) for n, p in fakes.items()]
         targets.append(Target("missing", "r.g", "nm", "ns", kubectl=os.path.join(tmp, "no-such-kubectl")))
         res = {v.label: v for v in observe_all(targets, 1.5)}
-        check("live: a monotone stream over the full window is NO FLAP", res["mono"].verdict == "NO FLAP")
-        check("live: a True->False->True stream is FLAP", res["flap"].verdict == "FLAP" and res["flap"].changes == 2)
+        ran = {n: os.path.exists(lg) for n, lg in logs.items()}   # the receipt, read before any verdict
+        check("live: a monotone stream over the full window is NO FLAP", res["mono"].verdict == "NO FLAP",
+              ran["mono"])
+        check("live: a True->False->True stream is FLAP", res["flap"].verdict == "FLAP" and res["flap"].changes == 2,
+              ran["flap"])
         check("live: a watch that exits before the window is VOID",
-              res["early"].verdict == "VOID" and any("ended" in r for r in res["early"].reasons))
+              res["early"].verdict == "VOID" and any("ended" in r for r in res["early"].reasons), ran["early"])
         check("live: a watch that never emits is VOID (never appeared)",
-              res["silent"].verdict == "VOID" and any("never appeared" in r for r in res["silent"].reasons))
+              res["silent"].verdict == "VOID" and any("never appeared" in r for r in res["silent"].reasons),
+              ran["silent"])
         check("live: a kubectl that cannot start VOIDs only its own half",
-              res["missing"].verdict == "VOID" and res["mono"].verdict == "NO FLAP")
-        argv = json.load(open(logs["mono"]))
+              res["missing"].verdict == "VOID" and res["mono"].verdict == "NO FLAP", ran["mono"])
+        argv = []
+        if ran["mono"]:
+            try:
+                argv = json.load(open(logs["mono"]))
+            except ValueError:            # receipt present but mid-write: the stub did start, the read raced it
+                argv = []
         check("live: the fake kubectl was actually invoked with the pinned kubeconfig and context",
-              argv[:4] == ["--kubeconfig", DEFAULT_KUBECONFIG, "--context", DEFAULT_CONTEXT] and argv[4] == "get")
+              argv[:4] == ["--kubeconfig", DEFAULT_KUBECONFIG, "--context", DEFAULT_CONTEXT] and argv[4:5] == ["get"],
+              ran["mono"])
         check("overall: FLAP outranks VOID outranks NO FLAP in the exit code",
               overall([res["flap"], res["missing"]]) == EXIT_FLAP
               and overall([res["mono"], res["missing"]]) == EXIT_VOID
-              and overall([res["mono"]]) == EXIT_NOFLAP)
+              and overall([res["mono"]]) == EXIT_NOFLAP, ran["mono"] and ran["flap"])
+
+        # -- the VOID path itself. POSITIVE: a stub that sleeps past the window before its receipt
+        # -- is exactly "never started in time"; it must classify VOID. NEGATIVE/GENUINE: a stub
+        # -- that ran and was judged wrongly must still be FAIL, or VOID has swallowed the screen.
+        slow_log = os.path.join(tmp, "slow.argv")
+        slow = Target("slow", "r.g", "nm", "ns", kubectl=_fake(
+            tmp, "slow", _seq(["False", "True"]), True, slow_log, delay=3.0))
+        sv = observe_all([slow], 0.5)[0]
+        slow_ran = os.path.exists(slow_log)
+        check("VOID path: a stub that outlives the window has no receipt (so the arm cannot judge)",
+              not slow_ran)
+        check("VOID path: that stub's arm classifies VOID, whatever the verdict says (even a matching one)",
+              classify(slow_ran, sv.verdict == "VOID") == "VOID" and classify(slow_ran, False) == "VOID")
+        check("VOID path: receipt present + right verdict is ok; receipt present + wrong verdict is FAIL, not VOID",
+              classify(True, True) == "ok" and classify(True, False) == "FAIL")
+        check("VOID path: self_test() maps outcomes to 0 pass / 1 fail / 2 VOID, FAIL outranking VOID",
+              _self_test_rc(3, 0, 0) == 0 and _self_test_rc(3, 1, 0) == 1
+              and _self_test_rc(3, 0, 1) == EXIT_VOID and _self_test_rc(3, 1, 1) == 1)
 
     # -- exit codes: usage errors must NOT be 2 (VOID). Real subprocesses, so the status
     # -- checked is the one a shell sees, not what main() happens to return.
@@ -565,8 +624,13 @@ def self_test():
     check("CLI: a run that could not observe still exits 2 (VOID), pinned against 64 (got %d)" % rc,
           rc == EXIT_VOID and "VERDICT VOID" in out)
 
-    print("SELF-TEST: %d/%d assertions passed" % (passed, total))
-    return 0 if passed == total else 1
+    print("SELF-TEST: %d/%d assertions passed, %d FAIL, %d VOID" % (passed, total, failed, voided))
+    rc = _self_test_rc(passed, failed, voided)
+    if rc == EXIT_VOID:
+        print("SELF-TEST VOID: %d arm(s) could not observe (host too loaded to start the fake kubectl "
+              "inside the window). This is NOT a pass -- nothing was found wrong, and nothing was "
+              "shown right. Re-run on a quieter host." % voided)
+    return rc
 
 
 # ---------------------------------------------------------------- CLI
@@ -575,7 +639,9 @@ def build_parser():
         allow_abbrev=False,
         description="Report whether a Krateo CR's Ready condition flaps. Read-only: only `kubectl get --watch`.",
         epilog="Exit: 0 NO FLAP, 1 FLAP, 2 VOID (any half), 64 usage error. "
-               "No PyYAML is used, so there is no exit 3.")
+               "No PyYAML is used, so there is no exit 3. "
+               "--self-test: 0 all arms passed, 1 an arm genuinely failed, "
+               "2 an arm could not observe (VOID, not a pass).")
     ap.add_argument("--self-test", "--selftest", action="store_true", dest="self_test",
                     help="run the offline self-test and exit")
     ap.add_argument("--child", metavar="RESOURCE/NAME",
