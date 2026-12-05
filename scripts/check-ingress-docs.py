@@ -58,8 +58,16 @@ def check_guide(text):
         rows = [l for l in mgmt.splitlines() if l.startswith("| `%s`" % opt)]
         if not rows:
             fails.append("option %s has no row in the management-cluster table" % opt)
-        elif STATUS.search(rows[0]):
-            fails.append("option %s row in the management-cluster table carries an HA-endpoint status: the two tables are conflated again" % opt)
+        elif (m := STATUS.search(rows[0])):
+            # The condition here is "this row carries an endpoint status". That licenses naming the
+            # status and saying where it belongs. It does NOT license a claim about intent or history
+            # -- the retired wording asserted the tables had been merged "again", which this check
+            # cannot observe at all. A warning that names a CONSEQUENCE gets believed; one that
+            # reports its CONDITION gets checked.
+            fails.append("option %s row in the management-cluster table carries an HA-endpoint status %r: "
+                         "an endpoint status belongs only in the endpoint table, because this row governs "
+                         "reaching the MANAGEMENT cluster, which has no HA endpoint of its own"
+                         % (opt, m.group(0)))
     for key in EP_ROWS:
         rows = [l for l in ep.splitlines() if l.startswith("| " + key)]
         if not rows:
@@ -100,12 +108,18 @@ def selftest():
         expect("mutant: %s row deleted from management table" % opt, fails, "option %s has no row in the management-cluster table" % opt)
         expect("  control: other options still pass under it", [f for f in fails if opt not in f], None)
         fails = check_guide(good.replace(row, row + " **Supported.**"))
-        expect("mutant: %s row given an endpoint status" % opt, fails, "option %s row in the management-cluster table carries" % opt)
+        # assert the WHOLE message, evidence included: the old arm stopped at "carries", so the
+        # clause that actually gets read was the one clause no arm pinned.
+        expect("mutant: %s row given an endpoint status" % opt, fails,
+               "option %s row in the management-cluster table carries an HA-endpoint status '**Supported': "
+               "an endpoint status belongs only in the endpoint table" % opt)
         expect("  control: other options still pass under it", [f for f in fails if opt not in f], None)
     for key in EP_ROWS:
         row = [l for l in ep.splitlines() if l.startswith("| " + key)][0]
         fails = check_guide(good.replace(row, STATUS.sub("", row)))
-        expect("mutant: endpoint value %r status deleted" % key, fails, "endpoint value %r has a row but no" % key)
+        expect("mutant: endpoint value %r status deleted" % key, fails,
+               "endpoint value %r has a row but no HA-endpoint status "
+               "(Supported / NOT supported / Only if)" % key)
         expect("  control: other rows still pass under it", [f for f in fails if key not in f], None)
     expect("mutant: constraint sentence removed", check_guide(" ".join(good.split()).replace(CONSTRAINT, "an address")), "does not state the constraint")
     for h in (MGMT_HEADING, EP_HEADING):
