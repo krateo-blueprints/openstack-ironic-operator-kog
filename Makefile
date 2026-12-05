@@ -337,7 +337,42 @@ smoke-test:   # drive a fake node enroll->active against the local Ironic (CLEAN
 # and warn off the charts.krateo.io index"), open as of 2026-11-07. Until that
 # lands, assume any core-provider or oasgen version you find in that index is
 # the wrong lineage rather than merely old.
-KRATEO_CORE_VERSION ?= 2.13.65
+# 2.13.160 adopted 2026-12-05, Diego's call, BECAUSE adopting oasgen/rdc 1.8.3 earlier the
+# same day made this pin load-bearing in a way it had not been. Measured by the core-provider
+# session, reading rdc 1.8.3's condition/condition.go against childhealth.go per tag: with rdc
+# 1.8.3 under a 2.13.65 cdc, SIX Ready=False reasons that rdc means as "this will not progress
+# on its own" are read as CONVERGING, leaving a composition silently stuck in Creating with
+# nothing alerting.
+#   rdc 1.8.3 reason                                  2.13.65 reads   first mapped in
+#   CreateUnreachable                                 converging      2.13.96
+#   NoCreateVerbDeclared                              converging      2.13.96
+#   NoIdentifierRecorded                              converging      2.13.99
+#   CreateRefusedPersistently                         converging      2.13.125
+#   SpecChangeNoUpdateVerb / SpecChangeOutsideCompareScope  converging 2.13.156
+#   CreateFailed / UpdateFailed / AuthorizationDenied / DriftNotConverging -> failed already
+# So the floor that reads ALL of 1.8.3's terminal reasons as failed is 2.13.156. 2.13.160 is
+# the latest release and the one with fleet evidence (core-provider reports it verified and
+# running on 057), which is why the pin is 2.13.160 and not the bare floor.
+# AssumedUpToDate is Ready=TRUE in 1.8.3, so a 2.13.65 cdc already reads it as healthy; only
+# its dedicated arm arrived later (2.13.104). That one was never a gap.
+# SCOPE OF THAT MEASUREMENT, stated because it bounds what this pin fixes: it covers the
+# reasons in rdc's condition.go ONLY. Reasons written by unstructured-runtime itself, such as
+# the observe-failure family, are not in that file and are not covered. And it was read from
+# the tags, not from a live run.
+# Verified before changing the pin, index digests via `buildx imagetools inspect --raw |
+# shasum -a 256`:
+#   core-provider                   sha256:559a355c075f77e69e3f9e206dbfdc71ab7a1c5c43f5ad572a7411a0664c40f7
+#   composition-dynamic-controller  sha256:f422b43cfc2c225b64094fc597c0c7e8bf4bd7217d9cddfae18fc9b680dd809c
+# Chart pulls: 2.13.160 -> 40397 bytes, 2.13.156 -> 39578, 2.13.65 -> 26193 (positive
+# control), 99.99.99 -> refused (negative control). The chart carries
+# composition-dynamic-controller on the empty-tag/appVersion idiom, so moving the chart version
+# moves the spawned cdc image too -- which is the half that matters, since core-provider spawns
+# those controllers from the image reference helm gave it (see the note above).
+# MUST come from the OCI registry, never the charts.krateo.io index: that index carries only
+# the 1.0.x lineage and NO 2.x at all, so a version-only bump against it would cross lineages.
+# NOT YET INSTALLED: the lab is still on 2.13.65 and this pin is now AHEAD of it rather than
+# behind, the safe direction. The pin moving is not the lab moving.
+KRATEO_CORE_VERSION ?= 2.13.160
 # The https://charts.krateo.io index stops at oasgen 0.11.1; the real releases
 # live in the OCI registry, which is where the 0.47.0 install actually came
 # from. Pinning the stale index version here meant `make krateo-up` would have
@@ -380,6 +415,9 @@ KRATEO_CORE_VERSION ?= 2.13.65
 # failed first appears in 2.13.156 (#770, 3c8ac48b); the earlier SpecChangeNotApplied arm is
 # #757. TerminalByDesign first appears in 2.13.99 (25422dc7), AssumedUpToDate in 2.13.104
 # (b615b611), and the lab is on 2.13.65, below all of them.
+# UPDATE same day: the PIN is now 2.13.160 (see KRATEO_CORE_VERSION), which maps all six of
+# 1.8.3's terminal reasons to failed. The LAB is still 2.13.65 until an install runs, so
+# everything above stays true of the lab right now.
 # So on this lab the hazard is QUIETER AND ARGUABLY WORSE than a red composition: a dropped
 # edit would leave the composition sitting in Creating forever, never failing, with nothing
 # alerting. Below 2.13.156 the child's own Ready reason is the only place it is visible at all.
