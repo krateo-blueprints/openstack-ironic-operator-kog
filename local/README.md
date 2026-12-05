@@ -8,9 +8,22 @@ on a laptop — no physical hardware, no PXE, no VMs, no public cloud.
 - A **kind** cluster (`ironic-kog`) where Krateo (KOG + composition) and the operator run.
 - **Standalone Ironic** in namespace `openstack`, reachable in-cluster at
   `http://ironic.openstack.svc.cluster.local:6385`.
-  - Image: `quay.io/airshipit/ironic:2026.1-ubuntu_noble` — the **official openstack-helm
+  - Image: `quay.io/airshipit/ironic:2026.2-ubuntu_resolute` — the **official openstack-helm
     image** (built by OpenStack-Helm/Airship via LOCI), running the combined `ironic`
-    binary (API + conductor in one process).
+    binary (API + conductor in one process). This file said `2026.1-ubuntu_noble` until
+    2026-12-05; `local/ironic-standalone.yaml:58-60` records that the tag moved on
+    2026-11-04 because **this cluster has never run 2026.1** and the pin was drift against
+    the only working deployment. Both tags are **amd64-only**, so `make ironic-image` does
+    an explicit pull-and-load.
+
+> **This is the FAKE-DRIVER lab, and it is not the blade lab.** Everything below runs
+> `fake-hardware`: no real BMC, no PXE, no disk writes. The **blade** lab is a separate,
+> external Ironic reached via `manifests/wg-lab-route.yaml` — real Keystone-protected
+> Ironic, real `redfish`, real PXE and IPA with real disk writes, on KVM/libvirt VMs
+> behind a **sushy-emulator** rather than physical BMCs. A result from here says the
+> state machine is wired correctly; it says nothing about BMC behaviour. Stated this
+> plainly because the two were conflated in a status report on 2026-12-05, and once
+> before that in a draft that went outside the team.
   - Config (`ironic.conf`): `auth_strategy=noauth`, SQLite, `rpc_transport=json-rpc`,
     `fake-hardware` drivers (all interfaces `fake`/`no-*`/`noop`), `automated_clean=false`.
     No MariaDB / RabbitMQ / Keystone.
