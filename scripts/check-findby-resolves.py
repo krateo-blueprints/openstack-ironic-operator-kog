@@ -22,6 +22,17 @@ is neither pass nor finding. `get` presence is a separate, independent column.
 CONTROLS RUN FIRST, both directions: a fabricated path must resolve to 0 documents, and
 a confirmed-real path (/v1/allocations GET) to exactly 1. Either failing is VOID.
 
+ALL-VERB RESOLUTION (added; the findby logic above is unchanged). EVERY declared verb of
+every kind -- get, findby, create, update, delete, whatever action -- has its (method, path)
+resolved by SHAPE against the OAS document its oasPath names. The configmap -> file mapping
+is read from scripts/create-ironic-oas-configmap.sh (`apply_oas_cm <name> <key> "$REPO_ROOT/
+<rel>"`), the same approach as check-spec-field-has-an-update-path.py. Motive: a verb that is
+declared but whose method+path is absent from the OAS is as silent as a missing verb (issue
+#171's shape). Outcomes: resolves / NOT-RESOLVING (FAIL, exit 1) / VOID (verb missing method
+or path, unmapped oasPath, missing/unparseable document, zero kinds or zero verbs; exit 2).
+Controls (both directions, run first): POST /v1/ports resolves in exactly ironic-port.yaml;
+GET /v1/zzzNotARealPathAnywhere resolves in no document.
+
 EXIT CODES: 0 pass, 1 finding (unresolvable / misnamed findby), 2 VOID (cannot
 determine: unparseable OAS, findby missing method/path, control failed, empty inputs),
 64 usage. VOID is evaluated and printed BEFORE any pass and never shares FAIL's code.
@@ -77,6 +88,23 @@ def resolve(docs, method, path):
     return lit, shp
 
 
+APPLY_RE = re.compile(r'^\s*apply_oas_cm\s+(\S+)\s+(\S+)\s+"\$REPO_ROOT/([^"]+)"', re.M)
+OASPATH_RE = re.compile(r"^configmap://[^/]+/([^/]+)/([^/]+)$")
+CMSCRIPT_REL = "scripts/create-ironic-oas-configmap.sh"
+VCTRL_REAL = ("POST", "/v1/ports", "ironic-port.yaml")
+VCTRL_FAKE = ("GET", "/v1/zzzNotARealPathAnywhere")
+
+
+def load_cmmap(root):
+    """-> ({(configmap, key): basename of oas file}, void reasons)"""
+    try:
+        text = open(os.path.join(root, CMSCRIPT_REL), encoding="utf-8").read()
+    except OSError as e:
+        return {}, ["cannot read %s: %s" % (CMSCRIPT_REL, e)]
+    m = {(a, b): os.path.basename(c) for a, b, c in APPLY_RE.findall(text)}
+    return m, ([] if m else ["%s maps no configmap to a file" % CMSCRIPT_REL])
+
+
 def load_kinds(man_dir):
     """-> (list of kind dicts, void reasons). Unit: one RestDefinition document."""
     kinds, void = [], []
@@ -102,12 +130,51 @@ def load_kinds(man_dir):
             verbs = res.get("verbsDescription") or []
             m = re.match(r"configmap://[^/]+/(ironic-[a-z-]+)-oas/", spec.get("oasPath") or "")
             kinds.append({
-                "kind": kind, "file": f,
+                "kind": kind, "file": f, "oaspath": spec.get("oasPath"), "verbs": verbs,
                 "named": (m.group(1) + ".yaml") if m else None,
                 "findby": [v for v in verbs if v.get("action") == "findby"],
                 "get": [v for v in verbs if v.get("action") == "get"],
             })
     return kinds, void
+
+
+def resolve_all_verbs(kinds, docs, cmmap, out):
+    """-> (verbs, resolved, failing[list of str], void[list of str]). Prints one row per verb."""
+    total = ok = 0
+    fail, void = [], []
+    out("")
+    out("%-14s %-8s %-7s %-40s %s" % ("KIND", "ACTION", "METHOD", "PATH", "STATUS"))
+    for k in kinds:
+        m = OASPATH_RE.match(k.get("oaspath") or "")
+        doc = cmmap.get((m.group(1), m.group(2))) if m else None
+        if doc is None:
+            void.append("%s: oasPath %r maps to no OAS file via %s" % (k["kind"], k.get("oaspath"), CMSCRIPT_REL))
+            continue
+        if doc not in docs:
+            void.append("%s: mapped OAS document %s was not loaded" % (k["kind"], doc))
+            continue
+        if not k["verbs"]:
+            void.append("%s: no verbsDescription entries" % k["kind"])
+            continue
+        for v in k["verbs"]:
+            act, meth, path = v.get("action"), v.get("method"), v.get("path")
+            if not meth or not path:
+                void.append("%s: verb %r missing method or path (method=%r path=%r)"
+                            % (k["kind"], act, meth, path))
+                continue
+            total += 1
+            _, shp = resolve({doc: docs[doc]}, meth, path)
+            status = "resolves" if shp else "NOT-RESOLVING"
+            if shp:
+                ok += 1
+            else:
+                fail.append("%s: %s %s %s not in %s" % (k["kind"], act, meth, path, doc))
+            out("%-14s %-8s %-7s %-40s %s" % (k["kind"], act, meth, path, status))
+    if not kinds:
+        void.append("zero kinds: no verb was examined")
+    elif total == 0 and not void:
+        void.append("zero verbs resolved")
+    return total, ok, fail, void
 
 
 def run(man_dir, oas_dir, out):
@@ -126,6 +193,18 @@ def run(man_dir, oas_dir, out):
         void.append("negative control resolved: resolver matches a fabricated path")
     if (len(rl), len(rs)) != (1, 1):
         void.append("positive control did not resolve to exactly one document")
+
+    cmmap, vcm = load_cmmap(os.path.dirname(os.path.abspath(oas_dir)))
+    void += vcm
+    vfl, vfs = resolve(docs, VCTRL_FAKE[0], VCTRL_FAKE[1])
+    vrl, vrs = resolve(docs, VCTRL_REAL[0], VCTRL_REAL[1])
+    out("CONTROL verb negative: %s %s -> shape=%d docs (want 0)" % (VCTRL_FAKE + (len(vfs),)))
+    out("CONTROL verb positive: %s %s -> shape=%d docs %s (want exactly [%s])"
+        % (VCTRL_REAL[0], VCTRL_REAL[1], len(vrs), vrs, VCTRL_REAL[2]))
+    if vfs:
+        void.append("verb negative control resolved: resolver matches a fabricated path")
+    if vrs != [VCTRL_REAL[2]]:
+        void.append("verb positive control did not resolve to exactly %s" % VCTRL_REAL[2])
 
     rows, unresolv, misnamed, nofb, litdiff = [], [], [], [], []
     for k in kinds:
@@ -162,6 +241,10 @@ def run(man_dir, oas_dir, out):
         % ("KIND", "VERB", "FINDBY PATH", "LIT/SHP", "RESOLVES IN (shape)", "GET", "STATUS"))
     for r in rows:
         out("%-14s %-6s %-22s %-8s %-40s %-4s %s" % r)
+    vtotal, vok, vfail, vvoid = resolve_all_verbs(kinds, docs, cmmap, out)
+    void += vvoid
+    out("VERBS: verbs=%d resolves=%d not-resolving=%d void=%d"
+        % (vtotal, vok, len(vfail), len(vvoid)))
     out("")
     n_res = sum(1 for r in rows if r[6] in ("RESOLVABLE", "MISNAMED"))
     out("COUNTS: resolvable=%d unresolvable=%d no-findby-declared=%d (kinds=%d)"
@@ -183,10 +266,12 @@ def run(man_dir, oas_dir, out):
         out("FAIL unresolvable findby: " + u)
     for m in misnamed:
         out("FAIL misnamed oasPath: " + m)
-    if unresolv or misnamed:
+    for f in vfail:
+        out("FAIL unresolvable verb: " + f)
+    if unresolv or misnamed or vfail:
         return 1
-    out("PASS -- %d of %d kinds' findby resolve in >=1 OAS document; %d declare none."
-        % (n_res, len(kinds), len(nofb)))
+    out("PASS -- %d of %d kinds' findby resolve in >=1 OAS document; %d declare none; "
+        "all %d declared verbs resolve in their mapped document." % (n_res, len(kinds), len(nofb), vtotal))
     return 0
 
 
@@ -211,6 +296,8 @@ def self_test():
             m, o = os.path.join(tmp, tag, "m"), os.path.join(tmp, tag, "o")
             shutil.copytree(man_real, m)
             shutil.copytree(oas_real, o)
+            os.makedirs(os.path.join(tmp, tag, "scripts"))
+            shutil.copy(os.path.join(REPO, CMSCRIPT_REL), os.path.join(tmp, tag, CMSCRIPT_REL))
             return m, o
 
         # 1 real inputs
@@ -231,6 +318,36 @@ def self_test():
         case("unresolvable findby -> exit 1", rc == 1, "rc=%s" % rc)
         case("message names the planted path and kind",
              ("FAIL unresolvable findby: Port: GET " + planted) in txt, txt[-300:])
+
+        # 2b planted NON-findby verb: Port's update path made impossible
+        m, o = fresh("plantupd")
+        p = os.path.join(m, "restdefinition-port.yaml")
+        s = open(p, encoding="utf-8").read()
+        s2, n = re.subn(r"(action: update\n\s+method: PATCH\n\s+path: )/v1/ports/\{uuid\}\n",
+                        r"\g<1>/v1/zzzNoSuchPath/{uuid}\n", s)
+        case("non-findby plant applied exactly once", n == 1, "n=%d" % n)
+        open(p, "w", encoding="utf-8").write(s2)
+        rc, txt = go(m, o)
+        case("unresolvable UPDATE verb -> exit 1", rc == 1, "rc=%s" % rc)
+        case("message names kind, action and planted path",
+             "FAIL unresolvable verb: Port: update PATCH /v1/zzzNoSuchPath/{uuid}" in txt, txt[-400:])
+        case("findby arm unaffected by the update plant", "FAIL unresolvable findby" not in txt)
+
+        # 2c clean input: every verb resolves, exact counts
+        rc, txt = go(man_real, oas_real)
+        case("clean input PASSes with all verbs resolving",
+             rc == 0 and "not-resolving=0 void=0" in txt and "PASS --" in txt, "rc=%s" % rc)
+
+        # 2d verb missing path -> VOID, distinct from FAIL
+        m, o = fresh("nopath")
+        p = os.path.join(m, "restdefinition-port.yaml")
+        s = open(p, encoding="utf-8").read()
+        s2, n = re.subn(r"(action: update\n\s+method: PATCH\n)\s+path: /v1/ports/\{uuid\}\n", r"\1", s)
+        open(p, "w", encoding="utf-8").write(s2)
+        rc, txt = go(m, o)
+        case("update verb missing path -> VOID exit 2, not FAIL",
+             n == 1 and rc == 2 and "verb 'update' missing method or path" in txt and "PASS --" not in txt,
+             "n=%d rc=%s" % (n, rc))
 
         # 3 kind with no findby -> third outcome, not a finding
         m, o = fresh("nofb")
@@ -285,7 +402,7 @@ def self_test():
         m, o = fresh("misnamed")
         p = os.path.join(m, "restdefinition-port.yaml")
         s = open(p, encoding="utf-8").read()
-        s2, n = re.subn(r"ironic-port-oas", "ironic-portgroup-oas", s)
+        s2, n = re.subn(r"ironic-port-oas/ironic_port\.yaml", "ironic-portgroup-oas/ironic_portgroup.yaml", s)
         open(p, "w", encoding="utf-8").write(s2)
         rc, txt = go(m, o)
         case("definition naming the wrong document -> FAIL misnamed",
