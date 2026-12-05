@@ -37,17 +37,32 @@ allow:
 
   - manifest: restdefinition-allocation.yaml
     kind: Allocation
-    status: deliberate
+    status: known_defect
+    issue: "#171"
     reason: >-
-      Sourced from the manifest alone: restdefinition-allocation.yaml line 5 says
-      "Allocations are immutable - no update verb." That is a claim made in the manifest, not
-      something measured here. Nothing renders an Allocation from a chart (only
-      manifests/allocation-example.yaml does), so no live edit is affected today.
+      SETTLED 2026-12-05, and the manifest's claim was wrong for exactly one field. This
+      entry previously read "Allocations are immutable - no update verb", sourced from the
+      manifest alone and carrying an `unverified` marker naming the measurement that would
+      settle it. Measured from the upstream source, ironic/api/controllers/v1/allocation.py:
+      `PATCH_ALLOWED_FIELDS = ['name', 'extra']`. So `extra` IS patchable and its absence of
+      an update path is a real gap, tracked in #171 -- while `candidate_nodes`,
+      `resource_class` and `traits` are NOT in that list, so for those three "no update path"
+      is correct behaviour and not a defect. 1 of 4 settable properties is the defect, not 4.
+      This entry is a pointer to #171 and deleting it is not the fix; the fix is an `update`
+      verb with a requestTransform emitting a JSON-Patch, as restdefinition-node.yaml does at
+      its `action: update`. SEVERITY IS LOWER THAN THE OTHER THREE #171 KINDS: no chart
+      renders an Allocation (verified -- `kind: Allocation` has zero hits under charts/, with
+      `kind: BaremetalNode` as the positive control; the three word-matches there are
+      comments ABOUT allocation eligibility). So there is no values-driven edit path and the
+      exposure is a direct CR edit only, unlike Port/PortGroup/DeployTemplate which charts
+      render.
     unverified: >-
-      whether Ironic's PATCH /v1/allocations/{id} accepts `extra` (and `name`). Settled by
-      reading the allocation PATCH whitelist in the Ironic API source or the API reference, or
-      by one PATCH against the lab. If it does, `extra` is a real gap and this entry should
-      become a known_defect.
+      whether PATCH_ALLOWED_FIELDS is an EXCLUSIVE whitelist -- enforcement lives in
+      api_utils.patch_validate_allowed_fields, which was not on the page read, and upstream
+      carries a FIXME noting the code checks for `owner` while `owner` is not in the list.
+      Also unsettled: the numeric microversion, gated as MINOR_57_ALLOCATION_UPDATE, whose
+      value the source page gives only as a constant name. Neither affects the finding above,
+      because `extra` and `name` are present either way.
     shape:
       update: false
       properties: [candidate_nodes, extra, resource_class, traits]
