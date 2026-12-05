@@ -871,6 +871,30 @@ check-policy-override:   # an Ironic policy override that fails SILENTLY must fa
 	python3 -I scripts/check-ironic-policy-override.py --self-test && \
 		python3 -I scripts/check-ironic-policy-override.py local/ironic-policy-override.example.yaml
 
+check-findby-resolves:   # a `findby` whose method+path does not exist in any OAS document
+# rest-dynamic-controller's #1080 path A is guarded on "API call not found for FindBy". If a
+# declared `findby` resolves to nothing, that branch fires. MEASURED HERE: it does not -- all 7
+# kinds resolve, 0 unresolvable, 0 without a findby. So this repo provides NO positive control
+# for path A, which the aruba-provider-kog session had also measured as unreachable across all
+# 36 of their kinds. A measured zero in two independent providers, not an unrun check.
+# IT RESOLVES AGAINST EVERY DOCUMENT IN oas/, not against the one a definition names. That way
+# which document a path lives in is a RESULT rather than an input, and a definition pointing at
+# the wrong document is a FAIL instead of an assumption. Method from the aruba session.
+# `findby` AND `get` ARE SEPARATE COLUMNS ON PURPOSE. findby is normally a COLLECTION GET;
+# `get` is the item GET. NodeProvision has no `get` and its `findby` still resolves, so letting
+# one stand in for the other would have reported a defect that is not there.
+# WHAT IT DOES NOT TEST: that the findby call is ever REACHED. Declaring one and the call being
+# findable are different claims -- the aruba session withdrew a conclusion over exactly that
+# conflation -- and the manifests record that only Port and NodeProvision reach findby at all.
+# `/v1/nodes` resolves in FOUR documents, one of which (arm-identifier-match) is a TEST FIXTURE
+# no definition names. The count is of documents containing the path, not of candidate sources.
+# ALSO NOT SCREENED: literal-vs-normalised path shape. Every findby path here is a collection
+# path with no `{param}`, so the two agree by construction; the distinction can only bite on
+# `get` paths, where power's `{node_id}` and node's `{uuid}` are the same shape with different
+# names. The verdict uses shape. That gap is real and is not covered.
+	python3 -I scripts/check-findby-resolves.py --self-test && \
+		python3 -I scripts/check-findby-resolves.py
+
 check-core-provider-upgrade-path:   # pinning core-provider >= 2.13.159 without a recorded rollout of the v1.27.0 intermediate
 # The vendor forbids 2.13.159+ unless the cluster ALREADY runs 2.13.157 or later, fully rolled
 # out. Crossing it renames the finalizer on every managed object, and a pre-v1.27.0 build
@@ -1030,7 +1054,7 @@ check-blueprints:   # the two Marketplace blueprints would publish AND render a 
 	python3 -I scripts/check-blueprint-metadata.py --self-test && \
 		python3 -I scripts/check-blueprint-metadata.py $(if $(BLUEPRINT_ONLINE),--online,)
 
-check: check-release-set-selftest check-screen-flags check-go-fmt check-findby-reachability check-upstream-arm-drift check-properties-fixture check-examples check-mapping-sources check-oas-defaults check-path-forms check-schema-warnings-selftest check-blueprints check-restdefinition-shape check-chart-version-moved check-chart-version-form check-chart-renders check-charts-render-something check-release-table check-worker-node-ip check-publisher-keys check-lab-cd-versions check-bmc-passthrough check-policy-override check-spec-update-path check-publisher-scope-selftest check-transition-gates check-arm7-selftest check-committed-credentials check-condition-flap-watcher-selftest check-capture-watch-stream-selftest check-resync-cadence-selftest check-core-provider-upgrade-path   # every standing screen
+check: check-release-set-selftest check-screen-flags check-go-fmt check-findby-reachability check-upstream-arm-drift check-properties-fixture check-examples check-mapping-sources check-oas-defaults check-path-forms check-schema-warnings-selftest check-blueprints check-restdefinition-shape check-chart-version-moved check-chart-version-form check-chart-renders check-charts-render-something check-release-table check-worker-node-ip check-publisher-keys check-lab-cd-versions check-bmc-passthrough check-policy-override check-spec-update-path check-publisher-scope-selftest check-transition-gates check-arm7-selftest check-committed-credentials check-condition-flap-watcher-selftest check-capture-watch-stream-selftest check-resync-cadence-selftest check-core-provider-upgrade-path check-findby-resolves   # every standing screen
 	@echo "all standing screens passed"
 
 # check-channel-entry-selftest stood here and went on 2026-11-28 with the release-chart
