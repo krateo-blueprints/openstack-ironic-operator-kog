@@ -337,7 +337,109 @@ smoke-test:   # drive a fake node enroll->active against the local Ironic (CLEAN
 # and warn off the charts.krateo.io index"), open as of 2026-11-07. Until that
 # lands, assume any core-provider or oasgen version you find in that index is
 # the wrong lineage rather than merely old.
-KRATEO_CORE_VERSION ?= 2.13.65
+# 2.13.160 adopted 2026-12-05, Diego's call, BECAUSE adopting oasgen/rdc 1.8.3 earlier the
+# same day made this pin load-bearing in a way it had not been. Measured by the core-provider
+# session, reading rdc 1.8.3's condition/condition.go against childhealth.go per tag: with rdc
+# 1.8.3 under a 2.13.65 cdc, SIX Ready=False reasons that rdc means as "this will not progress
+# on its own" are read as CONVERGING, leaving a composition silently stuck in Creating with
+# nothing alerting.
+#   rdc 1.8.3 reason                                  2.13.65 reads   first mapped in
+#   CreateUnreachable                                 converging      2.13.96
+#   NoCreateVerbDeclared                              converging      2.13.96
+#   NoIdentifierRecorded                              converging      2.13.99
+#   CreateRefusedPersistently                         converging      2.13.125
+#   SpecChangeNoUpdateVerb / SpecChangeOutsideCompareScope  converging 2.13.156
+#   CreateFailed / UpdateFailed / AuthorizationDenied / DriftNotConverging -> failed already
+# So the floor that reads ALL of 1.8.3's terminal reasons as failed is 2.13.156. 2.13.160 is
+# the latest release and the one with fleet evidence (core-provider reports it verified and
+# running on 057), which is why the pin is 2.13.160 and not the bare floor.
+# AssumedUpToDate is Ready=TRUE in 1.8.3, so a 2.13.65 cdc already reads it as healthy; only
+# its dedicated arm arrived later (2.13.104). That one was never a gap.
+# SCOPE OF THAT MEASUREMENT, stated because it bounds what this pin fixes: it covers the
+# reasons in rdc's condition.go ONLY. Reasons written by unstructured-runtime itself, such as
+# the observe-failure family, are not in that file and are not covered. And it was read from
+# the tags, not from a live run.
+# Verified before changing the pin, index digests via `buildx imagetools inspect --raw |
+# shasum -a 256`:
+#   core-provider                   sha256:559a355c075f77e69e3f9e206dbfdc71ab7a1c5c43f5ad572a7411a0664c40f7
+#   composition-dynamic-controller  sha256:f422b43cfc2c225b64094fc597c0c7e8bf4bd7217d9cddfae18fc9b680dd809c
+# Chart pulls: 2.13.160 -> 40397 bytes, 2.13.156 -> 39578, 2.13.65 -> 26193 (positive
+# control), 99.99.99 -> refused (negative control). The chart carries
+# composition-dynamic-controller on the empty-tag/appVersion idiom, so moving the chart version
+# moves the spawned cdc image too -- which is the half that matters, since core-provider spawns
+# those controllers from the image reference helm gave it (see the note above).
+# MUST come from the OCI registry, never the charts.krateo.io index: that index carries only
+# the 1.0.x lineage and NO 2.x at all, so a version-only bump against it would cross lineages.
+# NOT YET INSTALLED: the lab is still on 2.13.65 and this pin is now AHEAD of it rather than
+# behind, the safe direction. The pin moving is not the lab moving.
+# Still true after the correction, and it is why this cost a PR edit rather than a stuck
+# cluster: nothing has rolled, so the forbidden jump was never taken.
+# CORRECTION, before anything rolled: 2.13.65 -> 2.13.160 IN ONE STEP IS FORBIDDEN by the
+# vendor's own documentation, and this pin read 2.13.160 for about fifteen minutes. Caught by
+# the core-provider session, who volunteered it as their own omission rather than waiting to be
+# asked. Verified at the primary source, core-provider docs/usage.md section "Upgrading to
+# 2.13.159 or later (provider-runtime v1.28.0)", and then independently against each tag's
+# go/core-provider/go.mod rather than taking the table on trust:
+#   tag        provider-runtime   finalizer the runtime ADDS            removes
+#   2.13.65    v1.7.2             finalizer.managedresource.krateo.io   old name only
+#   2.13.156   v1.25.0            finalizer.managedresource.krateo.io   old name only
+#   2.13.158   v1.27.0            finalizer.managedresource.krateo.io   BOTH names
+#   2.13.160   v1.28.0            managedresource.krateo.io/finalizer   BOTH names
+# All four rows measured from go.mod at that tag; the doc's own table agrees.
+# FORWARD RULE: a cluster must already run 2.13.157 or later, FULLY ROLLED OUT (one ReplicaSet,
+# every pod on the new image), before 2.13.159+ is pinned. From 2.13.156 or older, go to
+# 2.13.157 or 2.13.158 first -- either is a valid v1.27.0 intermediate -- wait for the rollout,
+# then take 2.13.159+.
+# BACKWARD RULE: once 2.13.159 has run, NEVER roll back below 2.13.157.
+# WHY, because the failure is silent: after v1.28.0 runs, objects carry only the new finalizer
+# name, and a pre-v1.27.0 build cannot remove a name it does not know -- so deleting such an
+# object hangs in Terminating WITH NO EVENT AND NO ERROR. v1.27.0 removes both names, which is
+# why 2.13.157 is the floor. And during a roll, a pre-v1.27.0 pod and a v1.28.0 pod write
+# against each other one write per pass until one is gone, which is why the forward rule wants
+# a full rollout and not merely a started one.
+# SO THIS PIN IS 2.13.158, THE INTERMEDIATE, not the destination. Step two is 2.13.160, and it
+# is gated on a VERIFIED rollout of this one: one ReplicaSet, every pod on the new image. Do
+# not take step two from a pin bump alone.
+# AND STEP TWO CLOSES NOTHING, which is worth knowing before anyone treats it as owed work.
+# The six reasons sit on only FOUR distinct version boundaries -- 2.13.96 (two of them),
+# 2.13.99, 2.13.125 and 2.13.156 -- and every one of those is at or below 2.13.158. So:
+#   reasons closed at 2.13.158                    6 of 6
+#   reasons closed ONLY by going on to 2.13.160   0
+# 2.13.160 was chosen as the destination for being latest and having fleet evidence, not
+# because it fixes anything 2.13.158 does not. Meanwhile step two is the step that CROSSES
+# provider-runtime v1.28.0, after which rolling back below 2.13.157 is forbidden. So the
+# ordering is not merely "intermediate then destination": the intermediate is where the benefit
+# already is, and the destination is where the irreversibility starts. Step two needs its own
+# reason, and "we were heading there" is not one.
+# NOTE ON THE COUNT: six reasons, four boundaries. A first pass at this arithmetic printed
+# "5 of 5" because the table keys the two SpecChange reasons together and 2.13.96 appears
+# twice -- reasons and boundaries are different populations, and the collapsed key made the
+# count of one read as the count of the other.
+# DECIDED 2026-12-05, Diego's call, once the arithmetic above was in front of him: STOP AT
+# 2.13.158. There is NO step two planned. The pin is not an intermediate parked on the way to
+# 2.13.160 -- it is the destination, chosen because it carries the whole benefit and keeps the
+# ability to roll back. Diego's earlier answer had been 2.13.160, taken before anyone had
+# established that 2.13.160 closes nothing 2.13.158 does not; he changed it on the arithmetic,
+# so this supersedes that choice rather than contradicting it.
+# WHAT THIS MEANS FOR A FUTURE READER: do not take 2.13.159+ as owed work, and do not read the
+# gap to latest as drift to be closed. Crossing provider-runtime v1.28.0 renames the finalizer
+# on every managed object and forbids rolling back below 2.13.157 afterwards, so it needs a
+# reason of its own -- some behaviour only available above 2.13.158 that we actually want. The
+# forward and backward rules above stay recorded precisely so that whoever has that reason
+# follows them, and scripts/check-core-provider-upgrade-path.py refuses the jump without a
+# dated, digest-based record that the v1.27.0 build rolled out fully.
+# 2.13.158 verified before pinning, index digests via `buildx imagetools inspect --raw |
+# shasum -a 256`:
+#   core-provider                   sha256:54b67545355b480b83b9beb00cdee8fb3e427bbe999e8d13d57ae6a99f5dabcd
+#   composition-dynamic-controller  sha256:b89e1215689d7d9951dd918f9fb3256e1b06a05bd77ff9d91d18aef24dfaa68c
+# Chart pull: 2.13.158 -> 40385 bytes (2.13.160 -> 40397, 2.13.65 -> 26193 positive control,
+# 99.99.99 refused negative control).
+# ON THE 057 EVIDENCE for 2.13.160, re-weighted after asking: core-provider calls it a partial
+# proxy. It proves THE RELEASE WORKS -- a real multi-node GKE fleet, 90 CompositionDefinitions
+# Ready=True, clean cdc replacement -- but NOT that this upgrade PATH works, because 057 came
+# from 2.13.157, not from 2.13.65, and our shape is a single kind node with 7 generated
+# controllers and 32 CRs under rdc 1.8.3. "The release works" is not "your jump works".
+KRATEO_CORE_VERSION ?= 2.13.158
 # The https://charts.krateo.io index stops at oasgen 0.11.1; the real releases
 # live in the OCI registry, which is where the 0.47.0 install actually came
 # from. Pinning the stale index version here meant `make krateo-up` would have
@@ -380,6 +482,9 @@ KRATEO_CORE_VERSION ?= 2.13.65
 # failed first appears in 2.13.156 (#770, 3c8ac48b); the earlier SpecChangeNotApplied arm is
 # #757. TerminalByDesign first appears in 2.13.99 (25422dc7), AssumedUpToDate in 2.13.104
 # (b615b611), and the lab is on 2.13.65, below all of them.
+# UPDATE same day: the PIN is now 2.13.160 (see KRATEO_CORE_VERSION), which maps all six of
+# 1.8.3's terminal reasons to failed. The LAB is still 2.13.65 until an install runs, so
+# everything above stays true of the lab right now.
 # So on this lab the hazard is QUIETER AND ARGUABLY WORSE than a red composition: a dropped
 # edit would leave the composition sitting in Creating forever, never failing, with nothing
 # alerting. Below 2.13.156 the child's own Ready reason is the only place it is visible at all.
