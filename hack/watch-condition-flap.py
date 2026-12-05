@@ -392,9 +392,12 @@ def _seq(statuses):
     return [_obj([_cond(s, "R%d" % i, i)], rv=i) for i, s in enumerate(statuses)]
 
 
-def _fake(tmp, name, objs, stay, log, delay=0.0):
+def _fake(tmp, name, objs, stay, log, delay=0.0, gap=0.05):
     """delay: sleep BEFORE the receipt is written. Only the VOID positive arm sets it, to force
-    deterministically what a loaded host does by accident: a stub that has not run yet."""
+    deterministically what a loaded host does by accident: a stub that has not run yet.
+    gap: sleep between emitted objects; the truncation arm sets it so the window closes mid-stream.
+    Two receipts: `log` (start, first act) and `log + ".done"` (written after the emit loop, before
+    the stay/exit tail, and outside the loop so an empty stream still writes it)."""
     p = os.path.join(tmp, name)
     with open(p, "w") as f:
         f.write("#!%s\nimport sys, time, json\n"
@@ -402,15 +405,23 @@ def _fake(tmp, name, objs, stay, log, delay=0.0):
                 "open(%r, 'w').write(json.dumps(sys.argv[1:]))\n"
                 "for o in json.loads(%r):\n"
                 "    print(json.dumps({'type': 'MODIFIED', 'object': o}, indent=2)); sys.stdout.flush()\n"
-                "    time.sleep(0.05)\n"
-                "%s\n" % (sys.executable, delay, log, json.dumps(objs),
+                "    time.sleep(%r)\n"
+                "open(%r, 'w').write('done')\n"
+                "%s\n" % (sys.executable, delay, log, json.dumps(objs), gap, log + ".done",
                           "time.sleep(60)" if stay else "sys.exit(7)"))
     os.chmod(p, 0o755)
     return p
 
 
-VOID_STUB = ("VOID (not a pass, not a failure): the fake kubectl never started inside the window "
-             "(subprocess startup unobserved, no argv receipt) so this arm says nothing about the subject")
+VOID_STUB = ("VOID (not a pass, not a failure): the fake kubectl did not start AND finish emitting inside "
+             "the window (no start/done receipt: startup unobserved or stream cut off) so this arm says "
+             "nothing about the subject")
+
+
+def receipts(log):
+    """-> True only if the stub both started AND finished emitting. A start with no done is a
+    stream cut off by the window: it cannot support a verdict either way, so it is VOID too."""
+    return os.path.exists(log) and os.path.exists(log + ".done")
 
 
 def classify(ran, ok):
@@ -549,7 +560,7 @@ def self_test():
         targets = [Target(n, "r.g", "nm", "ns", kubectl=p) for n, p in fakes.items()]
         targets.append(Target("missing", "r.g", "nm", "ns", kubectl=os.path.join(tmp, "no-such-kubectl")))
         res = {v.label: v for v in observe_all(targets, 1.5)}
-        ran = {n: os.path.exists(lg) for n, lg in logs.items()}   # the receipt, read before any verdict
+        ran = {n: receipts(lg) for n, lg in logs.items()}   # start+done receipts, read before any verdict
         check("live: a monotone stream over the full window is NO FLAP", res["mono"].verdict == "NO FLAP",
               ran["mono"])
         check("live: a True->False->True stream is FLAP", res["flap"].verdict == "FLAP" and res["flap"].changes == 2,
@@ -582,9 +593,20 @@ def self_test():
         slow = Target("slow", "r.g", "nm", "ns", kubectl=_fake(
             tmp, "slow", _seq(["False", "True"]), True, slow_log, delay=3.0))
         sv = observe_all([slow], 0.5)[0]
-        slow_ran = os.path.exists(slow_log)
+        slow_ran = receipts(slow_log)
         check("VOID path: a stub that outlives the window has no receipt (so the arm cannot judge)",
               not slow_ran)
+        # -- TRUNCATION: started, emitted object 1, window closes during the gap before object 2
+        cut_log = os.path.join(tmp, "cut.argv")
+        cut = Target("cut", "r.g", "nm", "ns", kubectl=_fake(
+            tmp, "cut", _seq(["False", "True"]), True, cut_log, gap=4.0))
+        cv = observe_all([cut], 1.0)[0]
+        cut_started, cut_done = os.path.exists(cut_log), os.path.exists(cut_log + ".done")
+        check("VOID path: a truncated stub (started, never finished) has a start receipt but no done receipt",
+              cut_started and not cut_done, cut_started)
+        check("VOID path: that truncated stub's arm classifies VOID even when its verdict is wrong",
+              classify(receipts(cut_log), cv.verdict == "FLAP") == "VOID"
+              and classify(receipts(cut_log), cv.verdict != "FLAP") == "VOID", cut_started)
         check("VOID path: that stub's arm classifies VOID, whatever the verdict says (even a matching one)",
               classify(slow_ran, sv.verdict == "VOID") == "VOID" and classify(slow_ran, False) == "VOID")
         check("VOID path: receipt present + right verdict is ok; receipt present + wrong verdict is FAIL, not VOID",
