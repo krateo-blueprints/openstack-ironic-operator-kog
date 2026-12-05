@@ -100,7 +100,7 @@ jobs:
     permissions:
       contents: read
       packages: write
-    uses: krateo-platformops/.github/.github/workflows/release-oci.yaml@ce0789323d6a51a9928d574b420a0e57385c1498 # 2.3.2
+    uses: krateo-platformops/.github/.github/workflows/release-oci.yaml@5da099340d33853b376b04f97f31dc27730fac41 # 3.5.1
     with:
       index_channel: blueprints
       oci_repo: oci://ghcr.io/krateo-blueprints/charts
@@ -126,7 +126,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           name: release-oci-charts
           path: built
