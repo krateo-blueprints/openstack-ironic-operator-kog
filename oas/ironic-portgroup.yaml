@@ -1,11 +1,11 @@
-# Minimal OpenAPI 3.0 spec for the Ironic Portgroup resource (CRUD, no update).
+# Minimal OpenAPI 3.0 spec for the Ironic Portgroup resource (CRUD plus update).
 # A Portgroup bonds several Ports of a Node (LACP/active-backup). Addressed by
 # uuid or name; observe maps {uuid}<-spec.name (Ironic resolves name as ident).
 # Ref: https://docs.openstack.org/api-ref/baremetal/#portgroups-portgroups
 openapi: 3.0.3
 info:
   title: Ironic Bare Metal Portgroup API
-  description: Minimal spec for Portgroup CRUD (no in-place update - Ironic PATCH is JSON-Patch only).
+  description: Minimal spec for Portgroup CRUD (update via RFC-6902 PATCH, body built by the RestDefinition requestTransform).
   version: 1.0.0
 servers:
   - url: http://ironic.openstack.svc.cluster.local:6385
@@ -75,6 +75,29 @@ paths:
                 $ref: '#/components/schemas/Portgroup'
         '404':
           description: Portgroup not found
+    patch:
+      summary: Update portgroup
+      operationId: updatePortgroup
+      parameters:
+        - $ref: '#/components/parameters/X-OpenStack-Ironic-API-Version'
+      requestBody:
+        content:
+          # application/json, NOT application/json-patch+json, and that is measured: Ironic
+          # accepts both (HTTP 200 each) but rejects a merge object with 400, so the body
+          # SHAPE is validated either way. The strict type would silently drop this schema,
+          # because oasgen/rdc look the request body up by media type and return cleanly on
+          # a miss. The wire body is the RFC-6902 array that the requestTransform in the
+          # RestDefinition builds; this schema only says which fields are updatable.
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PortgroupPatch'
+      responses:
+        '200':
+          description: Updated portgroup
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Portgroup'
     delete:
       summary: Delete portgroup
       operationId: deletePortgroup
@@ -157,6 +180,31 @@ components:
         extra:
           type: object
           additionalProperties: true
+    PortgroupPatch:
+      # Fields the update verb may send. Not the wire format: the RestDefinition's
+      # requestTransform turns the changed fields into an RFC-6902 array. Basis: every
+      # property here is in upstream Ironic's PATCH_ALLOWED_FIELDS for this resource
+      # (ironic/api/controllers/v1, read 2026-12-05).
+      # Ironic would accept `name` on PATCH; it is NOT here because it is the identifier and the path address (`uuid <- spec.name` on get/delete/update), so an edit would orphan the lookups.
+      # Do not add it because Ironic allows it. Re-read at stable/2026.1 and 2026.2:
+      # PATCH_ALLOWED_FIELDS is identical to master for this resource.
+      type: object
+      properties:
+        node_uuid:
+          type: string
+        address:
+          type: string
+        mode:
+          type: string
+        standalone_ports_supported:
+          type: boolean
+        properties:
+          type: object
+          additionalProperties: true
+        extra:
+          type: object
+          additionalProperties: true
+
     PortgroupCreate:
       type: object
       required:

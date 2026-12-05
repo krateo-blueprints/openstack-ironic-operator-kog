@@ -3,8 +3,8 @@
 #   1. kubectl create configmap ironic-port-oas -n openstack --from-file=ironic_port.yaml=../oas/ironic-port.yaml
 #   2. kubectl apply -f restdefinition-port.yaml
 # Ports have no name (uuid only), so the FIRST observe uses findby on the `address`
-# (MAC) identifier; get/delete address the created uuid from status. No `update` verb
-# (Ironic PATCH is JSON-Patch-only).
+# (MAC) identifier; get/delete address the created uuid from status. `update` is a PATCH whose
+# requestTransform emits RFC-6902 ops (see the update verb).
 #
 # "FIRST" is load-bearing, and measured 2026-11-21. This get's {uuid} maps from
 # `status.uuid`, which does not exist until a create has published it, so findby serves
@@ -203,6 +203,23 @@ spec:
           # any port associated with it", three layers from the cause.
           - name: X-OpenStack-Ironic-API-Version
             value: "1.109"
+      # RFC-6902 body, as restdefinition-node.yaml's update verb (read that comment for why).
+      # to_entries/map: one "replace" op per field RDC wants to change; the leading "/" is
+      # required by RFC-6902; an empty body maps to [], which Ironic accepts as a no-op.
+      # Media type stays application/json in the OAS (measured: the strict json-patch+json
+      # type would silently drop the body schema). Whole-object fields (extra, properties,
+      # local_link_connection) are replaced wholesale, like node's driver_info.
+      - action: update
+        method: PATCH
+        path: /v1/ports/{uuid}
+        headers:
+          - name: X-OpenStack-Ironic-API-Version
+            value: "1.109"
+        requestTransform:
+          inline: 'to_entries | map({op: "replace", path: ("/" + .key), value: .value})'
+        fieldMapping:
+          - inPath: uuid
+            inCustomResource: status.uuid
       - action: delete
         method: DELETE
         path: /v1/ports/{uuid}

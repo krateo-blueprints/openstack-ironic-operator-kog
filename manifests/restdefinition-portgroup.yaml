@@ -2,7 +2,7 @@
 # Apply: create configmap ironic-portgroup-oas from ../oas/ironic-portgroup.yaml
 #        (key ironic_portgroup.yaml), then apply this file.
 # Addressed by uuid or name; Ironic resolves name as the {ident}, so get/delete map the
-# path id from spec.name (known pre-create). No update verb (Ironic PATCH is JSON-Patch only).
+# path id from spec.name (known pre-create). Update is a PATCH whose requestTransform emits RFC-6902 (see the update verb).
 ---
 apiVersion: ogen.krateo.io/v1alpha1
 kind: RestDefinition
@@ -84,6 +84,23 @@ spec:
         headers:
         - name: X-OpenStack-Ironic-API-Version
           value: '1.109'
+      # RFC-6902 body, as restdefinition-node.yaml's update verb (read that comment for why).
+      # to_entries/map: one "replace" op per field RDC wants to change; the leading "/" is
+      # required by RFC-6902; an empty body maps to [], which Ironic accepts as a no-op.
+      # Media type stays application/json in the OAS (measured: the strict json-patch+json
+      # type would silently drop the body schema). Whole-object fields (extra, properties,
+      # local_link_connection) are replaced wholesale, like node's driver_info.
+      - action: update
+        method: PATCH
+        path: /v1/portgroups/{uuid}
+        headers:
+          - name: X-OpenStack-Ironic-API-Version
+            value: "1.109"
+        requestTransform:
+          inline: 'to_entries | map({op: "replace", path: ("/" + .key), value: .value})'
+        fieldMapping:
+          - inPath: uuid
+            inCustomResource: spec.name
       - action: delete
         method: DELETE
         path: /v1/portgroups/{uuid}
