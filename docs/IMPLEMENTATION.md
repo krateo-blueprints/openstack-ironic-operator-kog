@@ -324,8 +324,9 @@ Stating these saves the next person from assuming they were overlooked.
   two charts' values, in four manifests and on the live cluster CR, and is
   read by **nothing** — verified by checking every top-level values key
   against the whole template tree; it and `ironicApiUrl` were the only two
-  with zero mentions, while the control (`ironicAuth`) resolves to
-  `_helpers.tpl:714`. The microversion is declared in the OAS documents
+  with zero mentions, while the control (`ironicAuth`) resolves in
+  `_helpers.tpl` (20 mentions; a line number stood here and had rotted -- see the
+  coordinate note in §9.25). The microversion is declared in the OAS documents
   instead, `required` with a default the apiserver stamps onto every generated
   CR.
 
@@ -3630,9 +3631,26 @@ git ls-files | /usr/bin/grep -E 'publish|resolve-node'
   only in comments (`_helpers.tpl`, the `publish-drain-kubeconfig.sh` header; a `Makefile`
   comment at line 1183). Counting comments as scripts gives six.
 - The template embeds the Keystone username and password at **five** sites, one per script
-  (`ironicAuth.password` at `_helpers.tpl:824, 1040, 1264, 1361, 1843`; the last three inside
-  an inline `AUTH_BODY`). This is a count of template sites. It is not a re-derivation of
-  §9.8's "three plaintext copies", which counts copies in a deployed config drive.
+  (`ironicAuth.password` in `_helpers.tpl`; the last three inside an inline `AUTH_BODY`). This
+  is a count of template sites. It is not a re-derivation of §9.8's "three plaintext copies",
+  which counts copies in a deployed config drive.
+
+  **Line numbers are deliberately absent, and this is now a repository-wide rule for prose.**
+  This bullet used to cite five of them. Measured at the commit reviewed, every one was wrong,
+  and a sweep found **all three** `_helpers.tpl:NNN` citations in `docs/` were wrong:
+
+  | cited | actually | what is at the cited line |
+  |---|---|---|
+  | `ironicAuth.password` at 824, 1040, 1264, 1361, 1843 | 874, 1094, 1318, 1415, 1898 (of 2583) | -- |
+  | `kubeadmCertKey` at 473 | the `kubeadmCertKey` define | a URL inside a comment |
+  | `ironicAuth` control at 714 | first mention at 850 | a `bootstrapToken` include |
+
+  **The reviewer who caught this supplied 874, 1094, 1323, 1420, 1903 of 2597 -- also wrong on
+  three of five and on the file length, from the same file at the same commit.** Two careful
+  readings produced two different wrong coordinate sets, so the instrument is the problem, not
+  either reader: a line number in prose has no way to be checked and nothing that moves it
+  updates the citation. **Cite a symbol a `grep` can find.** The counts were right in both
+  readings; only the coordinates rotted.
 
 Every one of them authenticates with `scope: {system: {all: true}}`, i.e. system scope.
 
@@ -3741,11 +3759,38 @@ Per key, from `_helpers.tpl` (read):
   refreshed by `kubeadm-token-refresh.timer` every 12h, so it is rewritten and a reader must
   not cache it past that. Secret. Read by the management side (chart gate), not by a blade.
 - `cert_key`. Written only if `/etc/kubernetes/cert-key` exists, i.e. the HA bootstrap CP.
-  Secret. Read by the management side to render replica control planes. The chart derives
-  this value from the cluster name (`kubeadmCertKey`, a `sha256sum` of a fixed prefix plus
-  `clusterName`, `_helpers.tpl:473`), so it is stable per cluster and guessable by anyone who
-  knows the name. Whether that makes it less than secret is not examined here; the table
-  keeps it `yes`, which is the safe direction for an authorisation rule.
+  Secret. Read by the management side to render replica control planes. **The value has three
+  provenances**, from the `kubeadmCertKey` helper (cite the symbol, not a line -- see the
+  coordinate note below):
+
+  | branch | condition | value |
+  |---|---|---|
+  | reuse | the PKI Secret holds a `cert-key` field | the stored value |
+  | migration | the Secret exists, that field does not | `sha256sum` of `kubeadm-cert-key-<clusterName>` |
+  | fresh | no Secret at all, i.e. a new install | `randAlphaNum 64` then `sha256sum` |
+
+  **So "guessable from the cluster name" holds on the MIGRATION branch only** -- a cluster
+  built by a chart older than `kubernetes-cluster` 0.17.1, whose live kubeadm state already
+  holds the derived value. A new install gets a CSPRNG value that is not guessable. An earlier
+  version of this section asserted the derivation unconditionally. That was the pre-0.17.1
+  behaviour: **PR #178 changed the code, and this prose, written afterwards, described the
+  world #178 had already replaced.**
+
+  **The consequence cuts both ways, which makes it worth more than the correction.** The
+  guessable branch applies to exactly the PRE-EXISTING clusters -- the same population as the
+  open item "keys already in `node.extra` on live nodes". For those, moving the mailbox
+  protects `kubeadm_join` and `drain_kubeconfig` and **does not protect `cert_key` at all**:
+  anyone who knows the cluster name recomputes it wherever it is kept. For new installs the
+  key is genuinely secret and the move does protect it. So the prize is **overstated for old
+  clusters and understated for new ones**, and `cert_key` needs its own remediation -- re-key
+  the migration-branch clusters into the Secret -- which is independent of the receiver and
+  could ship before it.
+
+  **UNMEASURED: whether that population is non-empty.** If every live cluster already holds a
+  stored `cert-key` field, the above is a documentation fix and nothing more. It needs one
+  `kubectl get secret` against a running cluster, and the lab is stopped. **Do not act on the
+  remediation before measuring it.** The table keeps `Secret: yes` either way, which is right:
+  an authorisation rule must not branch on provenance.
 - `etcd_ip`. Written only if `/etc/kubernetes/etcd-ip` exists. Not secret. Read on a blade
   by `resolve-node-extra.sh` in `join.sh` of replica control planes.
 - `cp_endpoint`. Written only if `/etc/kubernetes/cp-endpoint` exists (HA, none declared).
@@ -3813,8 +3858,18 @@ Propositions, each with its expected outcome:
    non-vacuous). The same token reading any other key of the bootstrap CP, or those keys of a
    node that is not the bootstrap CP, is refused.
 6. **P6, no claimed identity.** Node identity comes from the token alone. A's token with B's
-   id in the path, the body, a header or a query parameter. Expected: refused, or acted on
-   as A, and never acted on as B; the verifier checks B's keys are unchanged.
+   id in the path, the body, a header or a query parameter. Expected: **refused**; the
+   verifier checks B's keys are unchanged.
+
+   **"Or acted on as A" stood here and is withdrawn**, because it contradicts a requirement
+   this section makes elsewhere. `publish-deployed-hash.sh` addresses the node by **hostname**
+   and runs under every role, while `baremetal-host` reads
+   `spec.extra.deployed_configdrive_hash` from the CR -- the key for which this section already
+   requires that a receiver must not silently change which copy is current. Given a stale or
+   colliding hostname, a blade sends B's identifier under A's token, and "acted on as A" then
+   writes **A's hash from B's boot**, silently, with nothing for the CR's consumer to notice.
+   A receiver that quietly rewrites the subject of a write is an attribution-bug generator,
+   and this is the key where attribution has already been declared to matter.
 7. **P7, bad tokens are refused, and differently from P1.** An absent, malformed, other-
    cluster and revoked token. Expected: an authentication refusal on every key, distinct from
    P1's authorisation refusal, so that "who are you" and "not yours" are not conflated.
@@ -3843,3 +3898,79 @@ a 4xx.
 - **Whether a key the table marks "once per boot" is enforced as write-once** by the
   receiver. Nothing today enforces it, and P8 only requires that rewrites work where the
   table says they do.
+
+#### §9.25 addendum 2 (2026-12-05) — the adversarial review, and what it changed
+
+An external read of this section was requested and delivered by the aruba-provider-kog
+session, against this repository at `2b0c4326`. Three claims above were corrected in place
+rather than contradicted here (the `cert_key` provenance, the rotted coordinates, and P6).
+What follows is additive: findings that change the design rather than the prose.
+
+**The propositions model a stolen token, not a compromised receiver — and that is the case the
+deployment choice governs.** This section said that for the per-lab versus per-cluster
+receiver, "P1 to P8 read the same either way; only what a stolen token reaches differs." That
+is true of the propositions, and it is the defect: none of P1-P8 asks what a receiver-side read
+yields. A **per-lab** receiver concentrates every node's `drain_kubeconfig` -- never-expiring,
+drain-scoped service-account tokens -- into one process, in a codebase we maintain, behind one
+credential. Today those secrets sit in Ironic: more exposed per node, but in a system with
+upstream scrutiny and with no single artifact holding all of them. **That is a broad shallow
+exposure traded for a narrow deep one**, defensible only if the receiver's own compromise is in
+scope. So:
+
+- **P9, a receiver-side read.** An adversary with the receiver's own storage and credential.
+  Expected: enumerate exactly what that yields per node and in total. This proposition is the
+  one that distinguishes the deployment shapes.
+- **Per-cluster is now the default**, on that basis, rather than the choice being called
+  proposition-neutral.
+
+**The verifier must not be pointed at production, and the contract must say so.** G2 requires
+A's token to write each key its role owns, secret keys included, and P8 rewrites them. Against
+a live receiver that overwrites real `kubeadm_join`, `cert_key` and `drain_kubeconfig`.
+**Running the screen is itself a mutation of production secrets**, so the contract requires a
+non-production receiver or synthetic node identities. Someone will otherwise run it against the
+real thing exactly once.
+
+**Measure Fact 4 before building the receiver, because it can delete the receiver.** This
+section says "the design does not depend on the answer". That is true of correctness and false
+of shape. Consequence 1 derives the lab-side location *from* the blade being unable to reach
+the management cluster. If the 2026-11-04 refusal generalises -- and a refusal is an answer
+from a host, where a timeout is not -- then a **management-side** receiver needs no lab-side
+deployment, no per-lab secret concentration, and no new component to keep alive, and the P9
+question above stops mattering. That measurement is cheap next to building something that may
+be unnecessary. **Measure first.**
+
+**The read path is the harder half, not merely the forgotten one.** This section calls
+`resolve-node-extra.sh` "the half most likely to be forgotten". It is also the harder one. The
+**writers** are the bootstrap control plane: one special node. The **readers** are every
+replica control plane and every worker, and they read **before they have joined the cluster**,
+so they hold no cluster identity to authenticate with. Per-node token delivery therefore has to
+work for the larger population, earlier in its lifecycle -- exactly where the undecided
+token-delivery question is hardest.
+
+##### Relocate or remove: the taxonomy, worst to best
+
+The open question this section could not answer was which candidate shapes merely move the
+secret. The review's answer, recorded because it is the part that is reusable:
+
+| shape | verdict |
+|---|---|
+| shared per-lab receiver credential | **relocates and concentrates.** Strictly worse than today on the compromise axis |
+| per-node token in the config drive | **relocates.** Identical exposure path (§9.8: readable from `node.instance_info`), smaller blast radius. Name it explicitly as not solving the stated problem |
+| one-time config-drive token, exchanged on first boot for an in-memory credential | **converts a standing secret into a race.** A real improvement, but anyone reading `node.instance_info` before first boot wins, and the window **re-arms on every re-provision** -- and boots recur, since `deployed_configdrive_hash` is written once per boot. Describe it as a race window, never as removal. We already accept this shape for `kubeadm_join` (24h token, 12h refresh), so it is not a new trust assumption |
+| network position as identity (OOB address, switch port) | does not relocate a secret, but substitutes an **unenforced** assumption for an enforced one. Only real with 802.1X, MACsec or per-port VLAN plus ACL -- and the 2026-11-04 refusal is evidence the partition is softer than the docstring claims, which is the very assumption this shape rests on |
+| TPM-backed attestation | the only shape that **genuinely does not relocate**: the blade proves possession of a key that never existed in the config drive, and identity binds to the EK. Two unresolved caveats: whether these blades have usable TPMs is **unknown**, and **EK enrollment becomes the new trust root** -- if that mapping is trust-on-first-use, the race has moved rather than gone |
+| do not publish the key at all | **removes.** The strongest shape, and it needs no receiver |
+
+**The last row is the one to exhaust first, and it is not a slogan.** For `cert_key`, fixing the
+migration branch (above) stops it being a value anyone can derive. For `drain_kubeconfig`, the
+adversarial question is not how to authorise carrying a never-expiring credential but **why the
+blade publishes a standing credential at all**, rather than the drain consumer minting one when
+a drain is needed. That key is in flight because the consumer is assumed unable to mint on
+demand. **If that assumption is as soft as Fact 4, the key disappears instead of moving** --
+so test it before designing authorisation for carrying it.
+
+**Bounds of the review, as its author stated them.** No access to this lab and no blade, so
+every network claim remains ours and unmeasured by them. TPM availability: unknown. They read
+`_helpers.tpl` for the two corrections only, and did not read the five rendered publishers,
+`check-publisher-keys-covered.py`, `verify-publisher-scope.sh` or
+`ironic-node-extra-bridge.py`, so P9 may be partly covered somewhere they did not look.
