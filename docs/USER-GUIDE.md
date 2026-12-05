@@ -1008,7 +1008,7 @@ baremetalhost-blade10-inspect-fail.yaml fixtures.
 
 ### Pre-deploy
 
-1. **The management apiserver has NO listener today — this step does not work.**
+1. **The management apiserver has NO listener today, and the chart no longer needs one.**
 
    > **Measured 2026-11-04.** `wg-ironic-proxy` was deleted in the "zero
    > proxies" work and `wg-lab-route` replaced it. The *address* still works:
@@ -1031,18 +1031,12 @@ baremetalhost-blade10-inspect-fail.yaml fixtures.
    scoped ServiceAccount (RBAC: patch `nodes.baremetal.ogen.krateo.io`,
    create+get Secrets in `openstack`).
 
-   The lab manifest's `spec.managementCluster.apiUrl` is
-   `http://198.51.100.5:8443` — plain HTTP, because the kubectl-proxy
-   sidecar terminates auth at the cluster edge with its SA token. The
-   blade's publish-join.sh sends an Authorization header from the
-   chart-rendered SA token; the proxy replaces it with its own. CA
-   bundle isn't needed for the http path (chart gate honors http
-   without CA).
-
-   If you want to point at a different address (real LB / NodePort /
-   etc.), change `spec.managementCluster.apiUrl` and pick the matching
-   `spec.network.managementApiReachability` option from the matrix
-   above.
+   Since `kubernetes-cluster` 0.13.25 none of this is needed: the CP no
+   longer talks to the management apiserver, and `spec.managementCluster.apiUrl`
+   was removed from the schema. There is no address to point at a different
+   LB / NodePort. `spec.network.managementApiReachability` is a
+   documentation-only hint (see "Cluster ingress" above). The paragraph
+   above is kept as the record of why the old step stopped working.
 
 2. **Delete the existing BHs that fight on `nodeName`.** The chart's
    BHs are named `ettore-cp-blade06` and `ettore-worker-blade10`, but
@@ -1098,8 +1092,8 @@ chart bug; the integration-lab manifest uses `redfish` end-to-end.
 
 ### What still needs validation on real hardware
 
-- CP cloud-init reaching `managementCluster.apiUrl` for the publish
-  steps (Milestone 2 network plumbing).
+- CP cloud-init publishing through Ironic's `node.extra` (the path since
+  0.13.25; it replaced the `managementCluster.apiUrl` POST) on real hardware.
 - `kubeadm init` actually forming a cluster (depends on image,
   containerd availability, kernel modules).
 - Workers' `lookup` of `spec.extra.kubeadm_join` firing the join-flow.
