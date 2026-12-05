@@ -366,7 +366,34 @@ KRATEO_CORE_VERSION ?= 2.13.65
 # `docker manifest inspect -v`, which returns a list of PER-PLATFORM manifests --
 # reading element [0] publishes the amd64 manifest as though it were the image.
 # 0.61.0's per-platform manifest is 44bfa207, which is what a pod's imageID reports.
-KRATEO_OASGEN_VERSION ?= 0.61.0
+# 1.8.3 adopted 2026-12-05, Diego's call, to make #171's symptom land at the edit instead of
+# at a PXE-looping blade. Prerequisite shipped FIRST on purpose: NodePatch now carries
+# `driver` and `parent_node`, so the new SpecChangeOutsideCompareScope reporting arrives after
+# the only chart-reachable field it would have flagged is gone. Without that order a values
+# default rendering `driver: ipmi` over a redfish node would have turned a healthy node
+# `Ready=False`, which the cdc reads as failed.
+# THIS PIN WAS A DOWNGRADE WAITING TO HAPPEN, for the third time in this file: it read 0.61.0
+# while the lab runs 0.99.0 (see the comment on check-spec-update-path), so `make krateo-up`
+# would have rolled the lab BACKWARDS by many versions. Same shape as the two downgrades
+# fixed on 2026-11-12, in the same two lines.
+# Verified before changing the pin, index digests computed with
+# `buildx imagetools inspect --raw | shasum -a 256` (NOT `docker manifest inspect -v`, which
+# returns per-platform manifests -- reading element [0] publishes the amd64 manifest as the
+# image):
+#   oasgen-provider          sha256:aedbad5b0f221785f38002751c85aad51d1ce65d734e03641008b7a0f03c3097
+#   rest-dynamic-controller  sha256:66581ecb2ef2f8472074142c1e1dfa5b46c83825b38aacfe59895c9e506e55ea
+# A TAG IS NOT A PULLABLE VERSION, so the chart was pulled too, with both controls:
+# oasgen-provider 1.8.3 pulled at 25221 bytes, 0.61.0 at 12742 as the positive control, and
+# 99.99.99 failed as the negative. 1.8.3 also satisfies the apiKey-in-header rule above
+# (>= 0.54.1).
+# The chart nearly doubled, so the empty-tag convention was re-checked rather than assumed:
+# 1.8.3 still ships `image.tag: ""` and `rdc.image.tag: ""` with unchanged repositories and
+# appVersion == version, exactly as 0.61.0 does. Keeping both pins explicit stays correct.
+# NOT YET INSTALLED ON THE LAB: that needs one `heavy.sh` call (a kind cluster is a heavy job
+# for its whole life) and host load1 was 32 against a gate of 8 with all three slots busy.
+# Until that install runs, the lab is still on 0.99.0 and this pin is ahead of it rather than
+# behind -- which is the safe direction.
+KRATEO_OASGEN_VERSION ?= 1.8.3
 # Kept explicit and equal rather than letting the chart default it. The 0.54.1
 # chart ships `rdc.image.tag: ""`, the helm idiom for "use appVersion", so the
 # default would resolve to the same thing -- but silently, and a future chart
@@ -378,7 +405,7 @@ KRATEO_OASGEN_VERSION ?= 0.61.0
 # provider pin that had the same defect and was fixed hours earlier. I corrected one
 # pin and did not audit its neighbour: checks on the value you changed pass by
 # construction, and the damage is in what you inherited.
-KRATEO_RDC_VERSION    ?= 0.61.0
+KRATEO_RDC_VERSION    ?= 1.8.3
 # Both pins VERIFIED ON THE LAB 2026-11-12: provider and all seven generated
 # controllers rolled to 0.61.0, 32 CRs survived uid-for-uid at 32/32 Ready, and the
 # running pod's imageID matched the index digest verified before install.
@@ -729,7 +756,9 @@ check-policy-override:   # an Ironic policy override that fails SILENTLY must fa
 check-spec-update-path:   # a settable spec field on a kind with no `update` verb is silently unappliable
 # A kind that exposes settable spec fields and declares no `update` action has nothing to
 # call when a user edits one: the edit changes nothing and the CR keeps reading healthy.
-# oasgen 1.8.2 made SpecChangeNoUpdateVerb able to fire (lab is on 0.99.0, so it is latent).
+# oasgen 1.8.2 made SpecChangeNoUpdateVerb able to fire. The install pin is now 1.8.3
+# (adopted 2026-12-05), but the LAB still runs 0.99.0 until that install actually runs, so it
+# stays latent there until then -- the pin moving is not the lab moving.
 # The allowlist (scripts/spec-field-update-allowlist.yaml) records a reason AND a shape per
 # kind, and goes STALE -- a failure -- when the shape moves. The self-test runs FIRST; the
 # real run is over the repo's own manifests, so the screen cannot be vacuous in CI.
