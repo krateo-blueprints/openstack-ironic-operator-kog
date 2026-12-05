@@ -894,7 +894,7 @@ check-lab-probe-dryrun:   # the lab probe's ~30 dry-run arms, which CI never ran
 # passes proves nothing on its own; the planted start is what proves it can disagree.
 # NOT COVERED: real docker, kind and kubectl behaviour, and any live run. This target exercises
 # the arms, not the lab.
-	@./scripts/lab-probe-receiver-questions.sh --dry-run >/dev/null
+	@./scripts/lab-probe-receiver-questions.sh --dry-run
 
 check-screens-are-wired:   # every scripts/check-*.py must be REACHABLE from `check:`
 # THE RECIPE RUNS THE SELF-TEST FIRST, because 31 of the 34 standing targets do and the three

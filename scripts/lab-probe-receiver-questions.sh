@@ -385,8 +385,18 @@ parse_args() {
 parse_args "$@"
 
 for t in jq python3 curl awk sed cut tr date; do command -v "$t" >/dev/null || die "missing tool: $t"; done
-if [ "$DRY" = 0 ]; then for t in docker kind kubectl; do command -v "$t" >/dev/null || die "missing tool: $t"; done; else
-  for t in docker kind kubectl; do command -v "$t" >/dev/null || die "missing tool: $t (needed in real mode; found-ness only, not invoked)"; done; fi
+# REAL MODE REQUIRES THE LAB TOOLING. The dry-run does NOT, and must not: it never invokes
+# docker, kind or kubectl -- the trace arms PROVE that, by asserting on a captured trace -- so
+# demanding their presence asserts something the dry-run does not test, namely whether this host
+# could run the lab. That made the dry-run undiagnosably fatal in CI, which has no `kind`, and
+# a screen that cannot run where it is wired reports nothing at all.
+if [ "$DRY" = 0 ]; then
+  for t in docker kind kubectl; do command -v "$t" >/dev/null || die "missing tool: $t"; done
+else
+  _absent=
+  for t in docker kind kubectl; do command -v "$t" >/dev/null || _absent="$_absent $t"; done
+  [ -z "$_absent" ] || printf 'NOTE: lab tooling absent here (%s); the dry-run does not invoke it, so the arms still run. REAL MODE WOULD REFUSE ON THIS HOST.\n' "${_absent# }"
+fi
 python3 -I -c 'import yaml' || die "python3 lacks PyYAML"
 
 # =================================================================================================
