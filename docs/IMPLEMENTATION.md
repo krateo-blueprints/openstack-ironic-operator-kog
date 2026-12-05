@@ -3646,11 +3646,35 @@ git ls-files | /usr/bin/grep -E 'publish|resolve-node'
   | `ironicAuth` control at 714 | first mention at 850 | a `bootstrapToken` include |
 
   **The reviewer who caught this supplied 874, 1094, 1323, 1420, 1903 of 2597 -- also wrong on
-  three of five and on the file length, from the same file at the same commit.** Two careful
-  readings produced two different wrong coordinate sets, so the instrument is the problem, not
-  either reader: a line number in prose has no way to be checked and nothing that moves it
-  updates the citation. **Cite a symbol a `grep` can find.** The counts were right in both
-  readings; only the coordinates rotted.
+  three of five and on the file length, from the same file at the same commit.** The cause was
+  found and is worth more than either error. **zsh's builtin `echo` expands backslash escapes**,
+  so reading the template through `echo "$VAR" | grep -n` inserts a real newline at every
+  literal `\n` in it. Reproduced here:
+
+  ```
+  real file,  grep -n on the file     2583 lines   874 1094 1318 1415 1898
+  echo "$VAR" | grep -n               2597 lines   874 1094 1323 1420 1903
+  ```
+
+  The corrupt numbers are reproducible to the digit, and the first two sites agree because
+  nothing before ~1094 carries an escape. Their `kubeadmCertKey` citation was right because
+  that one was taken by redirecting to a file first -- **one session, two pipelines, one of them
+  lying.**
+
+  **Three citations, three DIFFERENT causes, which is why the fix is not "better numbers".**
+
+  | citation | cause |
+  |---|---|
+  | the five `ironicAuth.password` sites | the prose outlived the code: written after the edit that moved them |
+  | the reviewer's replacements | a pipeline that mutated the bytes before counting them |
+  | the `ironicAuth` control at 714 | wrong when measured; whether it was ever right is undetermined -- the chart was at a different path in the commit that introduced it |
+
+  So a line number is **not** inherently unreliable: read from a file at a pinned SHA it is
+  exact and reproducible. **Cite a symbol anyway**, because a symbol survives all three of
+  those failures and a line number survives none of them in practice. Note the third row would
+  defeat a screen that merely checked "symbol X is at line N": that citation does not describe
+  a line that moved, it describes a line that never held what the sentence claimed. The counts
+  were right in every reading; only the coordinates were not.
 
 Every one of them authenticates with `scope: {system: {all: true}}`, i.e. system scope.
 
@@ -3938,6 +3962,12 @@ from a host, where a timeout is not -- then a **management-side** receiver needs
 deployment, no per-lab secret concentration, and no new component to keep alive, and the P9
 question above stops mattering. That measurement is cheap next to building something that may
 be unnecessary. **Measure first.**
+
+**And measure the two open assumptions INDEPENDENTLY.** Fact 4 (can a blade reach a
+management-side address?) and the `drain_kubeconfig` question (can the drain consumer mint a
+credential on demand?) could both be satisfied by the same route being open. A single probe
+that happens to succeed would then look like confirmation of two things when it has established
+one. Give each its own probe, each with its own control, and state which route each used.
 
 **The read path is the harder half, not merely the forgotten one.** This section calls
 `resolve-node-extra.sh` "the half most likely to be forgotten". It is also the harder one. The
