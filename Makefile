@@ -1448,6 +1448,12 @@ check-condition-flap-watcher-selftest:   # the Ready-flap instrument can still r
 # "no flap" -- the exact false negative it exists to rule out -- so the self-test carries a
 # mutation arm (a verdict ignoring the second transition must turn FLAP into NO FLAP).
 # Fully offline: synthetic streams plus fake `kubectl` scripts, no cluster is touched.
+# Three outcomes, not two (#189): a live arm whose fake kubectl never started inside its window
+# (no start receipt, written as the stub's first act) or was cut off mid-stream (no done
+# receipt, written after its emit loop) is VOID, not FAIL -- on a loaded host
+# the subject was never observed, and FAIL would accuse it. The receipt is judged BEFORE the
+# verdict. This target therefore exits 0 (all passed), 1 (an arm genuinely failed) or 2 (VOID:
+# not a pass, re-run on a quieter host). A genuine wrong verdict from a stub that ran stays FAIL.
 	python3 -I hack/watch-condition-flap.py --self-test
 
 check-capture-watch-stream-selftest:   # the watch-stream recorder still labels its time bases and always writes a summary
