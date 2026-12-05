@@ -912,12 +912,38 @@ check-findby-resolves:   # a `findby` whose method+path does not exist in any OA
 # is that false negative, and it is not an edge case but the only input path A exists for.
 # So the invariant does not rest on "nobody has declared one". It rests on the exemption's own
 # reasoning REQUIRING the call to resolve.
-# NOT GOING TO BE AN ADMISSION REFUSAL, correcting the direction I relayed from the aruba
-# session: returning an error from Observe gives Synced=False/ReconcileError but ENDS THE PASS
-# before Create, Update and Delete, with backoff -- and for an unanswerable existence that is
-# exactly wrong, because the resource needs the pass to continue. It becomes a condition of its
-# own type instead, and explicitly NOT a status.schemaWarnings entry, which they measured
-# non-empty on 23 of 25 healthy definitions: a warning nobody reads.
+# THE ENFORCEMENT POINT IS OPEN -- oasgen is re-deciding it, and the predicate is not in
+# question. DO NOT write down a decision here. I had recorded "not an admission refusal" with
+# two reasons attributed to them; they then verified both in their own code and both are wrong.
+# The first quoted a comment about returning an error from OBSERVE to reject refusing at
+# ADMISSION -- two different enforcement points, and admission never runs inside a reconcile
+# pass so it cannot truncate one. The second claimed a bad findby would stop the definition's
+# other resources reconciling; a RestDefinition carries exactly ONE resource
+# (apis/restdefinitions/v1alpha1/types.go:1651, with zero list-form declarations), so "the
+# other resources" is an empty set. What survives: the predicate, and the severity below.
+# THE SEVERITY IS WORSE THAN A STALE ASSERTION, verified by them at restResources.go:949/965:
+# path A returns ExternalObservation{ResourceExists: true, ResourceUpToDate: true} from inside
+# the FINDBY branch. Create is therefore never dispatched and THE RESOURCE IS NEVER PROVISIONED
+# AT ALL, while the CR reports Ready=True/Available with Synced=ReconcileSuccess -- inside a
+# composition whose rollup cannot distinguish an asserted True from an observed one. A
+# condition-only fix leaves exists:true in place: the failure becomes visible and the resource
+# still never works. So this screen guards an outage, not drift.
+# BUT "IT FIRES ON THE FIRST OBSERVE" IS NOT TRUE OF EVERY KIND HERE, measured today against
+# this repo rather than relayed. Observe picks get-vs-findby per CR via IsResourceKnown, a dry
+# run of the get call; BuildCallConfig step 3 auto-populates path params FROM SPEC BY NAME
+# before any mapping runs, so a fresh CR whose get param comes from a required spec field
+# builds its get on reconcile 1 and never takes findby at all:
+#   NodePower        node_id required, every CR carries a value   -> GET on reconcile 1
+#   BaremetalNode    uuid settable but optional                   -> per-CR; findby if unpinned
+#   Port PortGroup Allocation DeployTemplate  uuid NOT a create property  -> findby first
+#   NodeProvision    no get verb at all                           -> findby always
+# So the first-Observe exposure is 5 kinds outright, 1 conditional and 1 never -- not "all 7"
+# and not the "2" I previously stated, which was the steady-state set and a different quantity.
+# The node_id required-ness is measured from the served CRD and six live CRs (2026-11-07); the
+# present-AND-non-empty rule for path params is my 2026-11-12 reading of the real client, which
+# is why tests/oasgen-generator/ironic_provision_get_routing_test.go carries its own
+# paramCheckingClient -- oasgen's own mockUnstructuredClient ignores params entirely and cannot
+# answer this question.
 # MEASURED BY THEM: nothing in either repo checks this today. Their only grep hit,
 # identifiers_match_policy.go:93, is about a findby's RESPONSE SCHEMA (#445), not its call.
 # Both of this screen's limits went into #1103 as implementation requirements rather than
