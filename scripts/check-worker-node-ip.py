@@ -40,6 +40,18 @@ functions out of each RENDERED script, executes them against a case table, and a
 each site still CALLS them and no longer carries the awk-prefix idiom. The /24 cases are
 the control: they must answer exactly as the old code did (`.250` down to `.200`).
 
+V0.17.4 -- THE TYPED ENDPOINT (issue #128, part 1). An operator-typed controlPlane.endpoint used
+to get neither the in-subnet check nor the duplicate-address check (the derivation path
+performs both, but only when NO endpoint is declared). cp-init.sh now defines and calls
+`validate_typed_endpoint`. This screen renders cp-init.sh WITH a typed endpoint, cuts that
+function out of the render, and executes it with a stubbed `ip` and a stubbed `arping`
+(recording its argv) against a case table: free (pass), occupied (FAIL), outside every subnet
+(FAIL, arping never reached), arping unable to run (FAIL, not read as "free"), and a HOSTNAME
+(must FAIL with the hostname reason, arping never reached). It also asserts the call precedes the kube-vip
+manifest write, and that the no-endpoint render still has the derivation and no validator.
+Mutants that must fail, by name, are in selftest(): in-subnet inverted, occupied falling back
+to probing, and the hostname discriminator removed.
+
 EXIT CODES: 0 pass, 1 finding, 2 VOID (cannot measure: helm or bash missing, the block
 not found in the render), 3 PyYAML missing. VOID is never a pass.
 """
@@ -445,6 +457,123 @@ def render_sites():
     ]
 
 
+# ---- v0.17.4: the typed controlPlane.endpoint validator -------------------------------------
+
+VAL_FN = "validate_typed_endpoint"
+
+
+def extract_validator(script):
+    m = re.search(r"^%s\(\) \{$.*?^\}$" % VAL_FN, script, re.M | re.S)
+    if not m:
+        raise Void("%s() is not in the rendered cp-init.sh" % VAL_FN)
+    return m.group(0)
+
+
+def run_validate(helpers, fn, endpoint, cidrs, arping_rc):
+    """-> (stdout, exit status, arping argv lines). `ip` and `arping` are stubs; the function
+    is called BARE under `set -euo pipefail`, as cp-init.sh calls it."""
+    lines = [LO] + [ipline(i + 2, *(c if isinstance(c, tuple) else ("eth%d" % i, c)))
+                    for i, c in enumerate(cidrs)]
+    with tempfile.TemporaryDirectory() as td:
+        fixture = os.path.join(td, "ip.out")
+        calls = os.path.join(td, "arping.calls")
+        script = os.path.join(td, "run.sh")
+        open(fixture, "w").write("\n".join(lines) + "\n")
+        open(calls, "w").close()
+        with open(script, "w") as f:
+            f.write('set -euo pipefail\n'
+                    'ip() { [ "$*" = "-o -4 addr show" ] || { echo "unexpected ip args: $*" >&2; exit 99; }\n'
+                    '  cat "%s"; }\n'
+                    'arping() { echo "$*" >> "%s"; return %d; }\n%s\n%s\n%s %s\n'
+                    % (fixture, calls, arping_rc, helpers, fn, VAL_FN, shell_quote(endpoint)))
+        r = subprocess.run(["bash", script], capture_output=True, text=True)
+        argv = [l for l in open(calls).read().split("\n") if l]
+    if r.returncode == 99:
+        raise AssertionError("unexpected ip invocation: %s" % r.stderr.strip()[:200])
+    return r.stdout, r.returncode, argv
+
+
+# (name, endpoint, [cidrs], arping rc, expected exit, [substrings stdout must contain],
+#  [substrings stdout must NOT contain], expected arping argv lines)
+VAL_CASES = [
+    ("typed IP, in-subnet, free -> passes, arping -D on the matching iface",
+     "10.20.30.100", ["192.168.1.5/24", "10.20.30.7/24"], 0, 0,
+     ["10.20.30.100 passed the in-subnet check: eth1", "passed the duplicate-address check on eth1"],
+     ["FAILED", "SKIPPED"], ["-D -q -c 2 -w 3 -I eth1 10.20.30.100"]),
+    ("typed IP in a /22 sibling (third octet differs), free -> passes (mask-aware)",
+     "10.20.30.100", ["10.20.29.7/22"], 0, 0,
+     ["passed the in-subnet check: eth0"], ["FAILED"], ["-D -q -c 2 -w 3 -I eth0 10.20.30.100"]),
+    ("typed IP, in-subnet, OCCUPIED -> FAILS, names the address and the interfaces",
+     "10.20.30.100", ["192.168.1.5/24", "10.20.30.7/24"], 1, 1,
+     ["10.20.30.100 FAILED the duplicate-address check", "already answers for it", "eth0=192.168.1.5/24", "eth1=10.20.30.7/24"],
+     ["SKIPPED", "passed the duplicate-address check"], ["-D -q -c 2 -w 3 -I eth1 10.20.30.100"]),
+    ("typed IP on no interface's subnet -> FAILS the in-subnet check, arping NEVER reached",
+     "10.20.99.100", ["192.168.1.5/24", "10.20.30.7/24"], 0, 1,
+     ["10.20.99.100 FAILED the in-subnet check", "inside no subnet", "eth0=192.168.1.5/24", "eth1=10.20.30.7/24"],
+     ["SKIPPED", "passed"], []),
+    ("typed IP just past a /22 (the NEXT /22) -> FAILS the in-subnet check",
+     "10.20.32.100", ["10.20.29.7/22"], 0, 1,
+     ["FAILED the in-subnet check"], ["passed"], []),
+    ("arping cannot run (exit 2) -> FAILS as 'could not run', NOT read as free",
+     "10.20.30.100", ["10.20.30.7/24"], 2, 1,
+     ["COULD NOT RUN", "arping exit 2"], ["passed the duplicate-address check", "already answers"],
+     ["-D -q -c 2 -w 3 -I eth0 10.20.30.100"]),
+    ("arping missing (exit 127) -> FAILS as 'could not run'",
+     "10.20.30.100", ["10.20.30.7/24"], 127, 1,
+     ["COULD NOT RUN", "arping exit 127"], ["passed the duplicate-address check"],
+     ["-D -q -c 2 -w 3 -I eth0 10.20.30.100"]),
+    ("typed HOSTNAME -> FAILS with the real reason (not supported); arping NEVER reached",
+     "cp.example.com", ["10.20.30.7/24"], 0, 1,
+     ["'cp.example.com' is not an IPv4 address", "DNS/hostname endpoints are not supported", "eth0=10.20.30.7/24"],
+     ["in-subnet check", "passed", "SKIPPED"], []),
+    ("typed HOSTNAME with no interfaces still fails for the hostname reason",
+     "kube-api.lab.internal", [], 1, 1, ["is not an IPv4 address"], ["in-subnet check"], []),
+    ("octet > 255 is not an IP -> fails as a non-IPv4 endpoint",
+     "10.20.30.300", ["10.20.30.7/24"], 1, 1, ["is not an IPv4 address"], ["in-subnet check"], []),
+    ("typed IP:port is port-stripped like subnet_ifaddr does",
+     "10.20.30.100:6443", ["10.20.30.7/24"], 0, 0,
+     ["10.20.30.100 passed the in-subnet check"], ["SKIPPED", "FAILED"], ["-D -q -c 2 -w 3 -I eth0 10.20.30.100"]),
+]
+
+
+def evaluate_validator(helpers, fn):
+    out = []
+    for name, ep, cidrs, arc, want_rc, must, mustnot, want_argv in VAL_CASES:
+        try:
+            so, rc, argv = run_validate(helpers, fn, ep, cidrs, arc)
+        except AssertionError as e:
+            out.append((name, False, str(e)))
+            continue
+        bad = []
+        if rc != want_rc:
+            bad.append("exit %d want %d" % (rc, want_rc))
+        bad += ["missing %r" % m for m in must if m not in so]
+        bad += ["unexpected %r" % m for m in mustnot if m in so]
+        if argv != want_argv:
+            bad.append("arping calls %s want %s" % (argv, want_argv))
+        out.append((name, not bad, "; ".join(bad) if bad else "exit %d, arping calls %d" % (rc, len(argv))))
+    return out
+
+
+def validator_wiring(typed, derived):
+    """typed: cp-init.sh rendered with an endpoint; derived: no endpoint, two nodes."""
+    out = []
+    call = re.search(r'^%s "\$VIP"$' % VAL_FN, typed, re.M)
+    out.append(("typed render calls `%s \"$VIP\"` bare (no `|| true`)" % VAL_FN, bool(call), ""))
+    kv = typed.find('write-kube-vip-manifest.sh "$VIP"')
+    out.append(("the validator call precedes the kube-vip manifest write",
+                bool(call) and kv != -1 and call.start() < kv, ""))
+    sub = typed.find('read -r VIP_IFACE ADVERTISE_IP _ < <(subnet_ifaddr "$VIP")')
+    out.append(("the validator call precedes the ADVERTISE_IP derivation",
+                bool(call) and sub != -1 and call.start() < sub, ""))
+    out.append(("no-endpoint render: the derivation probe is still there (arping -D loop over vip_candidates)",
+                "DERIVED_VIP" in derived and 'vip_candidates "$ADVERTISE_IP"' in derived
+                and 'arping -D -q -c 2 -w 3 -I "$VIP_IFACE_DERIVE" "$cand"' in derived, ""))
+    out.append(("no-endpoint render: carries NO validator (a derived VIP is never re-probed)",
+                VAL_FN not in derived, ""))
+    return out
+
+
 def run():
     block = extract_block(render())
     results = evaluate(block) + oracle_sweep(block)
@@ -454,6 +583,12 @@ def run():
     for label, script, _ in sites:
         for name, ok, detail in evaluate_helpers(extract_helpers(script)):
             helper_runs.append(("[%s] %s" % (label, name), ok, detail))
+    typed = sites[0][1]
+    derived = sites[1][1]
+    helpers0 = extract_helpers(typed)
+    vrun = [("[typed endpoint] " + n, ok, d) for n, ok, d in evaluate_validator(helpers0, extract_validator(typed))]
+    vrun += [("[typed endpoint] " + n, ok, d) for n, ok, d in validator_wiring(typed, derived)]
+    helper_runs += vrun
     bad = [r for r in results if not r[1]]
     bad_extra = [r for r in extra + helper_runs if not r[1]]
     print("check-worker-node-ip: %d case(s) against the RENDERED worker join.sh" % len(results))
@@ -555,6 +690,67 @@ def selftest():
             assertion("VOID when the script has %s" % label, False)
         except Void:
             assertion("VOID when the script has %s" % label, True)
+
+    # 6. v0.17.4 typed-endpoint validator: shipped passes; each mutant FAILS by name; controls survive
+    typed, derived = sites[0][1], sites[1][1]
+    fn = extract_validator(typed)
+    base = evaluate_validator(helpers, fn)
+    assertion("shipped validator passes all %d table cases" % len(base), all(r[1] for r in base))
+    assertion("validator wiring holds (call order, no-endpoint regression arm)",
+              all(r[1] for r in validator_wiring(typed, derived)))
+    # The no-endpoint wiring check can SEE a regression: splice a validator into the derived render.
+    assertion("wiring check catches a validator leaking into the no-endpoint render",
+              not all(r[1] for r in validator_wiring(typed, derived + "\n" + VAL_FN + ' x\n')))
+    assertion("wiring check catches the call moving after the kube-vip write",
+              not all(r[1] for r in validator_wiring(
+                  typed.replace(VAL_FN + ' "$VIP"\n', "", 1) + "\n" + VAL_FN + ' "$VIP"\n', derived)))
+
+    def mutant(label, old, new, must_fail, must_pass_prefix, helpers_=helpers):
+        m = fn.replace(old, new, 1)
+        changed = m != fn
+        assertion("mutant (%s): fixture changed the text" % label, changed)
+        res = evaluate_validator(helpers_, m)
+        failed = [r for r in res if not r[1]]
+        print("    mutant (%s) failures:" % label)
+        for n, _, d in failed:
+            print("      FAIL %s  [%s]" % (n, d))
+        names = {r[0] for r in failed}
+        assertion("mutant (%s): fails exactly the discriminating cases %s" % (label, sorted(x[:28] for x in must_fail)),
+                  changed and all(any(n.startswith(x) for n in names) for x in must_fail))
+        assertion("mutant (%s): control cases still PASS (%s) -- not a table that fails everything"
+                  % (label, ", ".join(must_pass_prefix)),
+                  all(any(r[1] and r[0].startswith(x) for r in res) for x in must_pass_prefix)
+                  and len(failed) < len(res))
+
+    mutant("a: in-subnet check inverted",
+           'if [ -z "$iface" ]; then', 'if [ -n "$iface" ]; then',
+           ["typed IP, in-subnet, free", "typed IP on no interface", "typed IP just past"],
+           ["typed HOSTNAME -> FAILS", "octet > 255"])
+    fn_b = re.sub(r'return 1 ;;(\s+)\*\)',
+                  lambda mo: 'echo "using $(vip_candidates "$addr" "$plen" | head -1) instead"; return 0 ;;' + mo.group(1) + '*)',
+                  fn, count=1)
+    mutant("b: occupied falls back to probing instead of failing",
+           fn, fn_b,
+           ["typed IP, in-subnet, OCCUPIED"],
+           ["typed IP, in-subnet, free", "typed IP on no interface", "typed HOSTNAME -> FAILS"])
+    mutant("c: hostname discriminator removed",
+           'if ! ip4_to_int "$host" >/dev/null; then', 'if false; then',
+           ["typed HOSTNAME -> FAILS", "typed HOSTNAME with", "octet > 255"],
+           ["typed IP, in-subnet, free", "typed IP, in-subnet, OCCUPIED", "typed IP on no interface"])
+    # c2: with the in-subnet gate ALSO gone, a hostname reaches arping itself -- assert that exact reach.
+    m_c2 = fn.replace('if ! ip4_to_int "$host" >/dev/null; then', 'if false; then', 1) \
+             .replace('if [ -z "$iface" ]; then', 'if false; then', 1)
+    so, rc, argv = run_validate(helpers, m_c2, "cp.example.com", ["10.20.30.7/24"], 0)
+    assertion("mutant (c2: discriminator AND in-subnet gate removed): a hostname REACHES arping (argv %s)" % argv,
+              m_c2 != fn and any("cp.example.com" in a for a in argv))
+    so, rc, argv = run_validate(helpers, fn, "cp.example.com", ["10.20.30.7/24"], 0)
+    assertion("shipped: the same hostname never reaches arping and fails for the hostname reason",
+              argv == [] and rc == 1 and "is not an IPv4 address" in so)
+    try:
+        extract_validator("echo hi\n")
+        assertion("VOID when the render has no validator", False)
+    except Void:
+        assertion("VOID when the render has no validator", True)
 
     print("selftest: %d cases, %d failure(s)" % (total, total - passed))
     print("SELF-TEST: %d/%d assertions passed" % (passed, total))

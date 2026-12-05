@@ -1587,6 +1587,47 @@ write_files:
       # interface — otherwise a worker connecting to VIP:6443 hits a CP
       # whose apiserver isn't listening on that NIC.
       VIP={{ $vip | quote }}
+{{- if (default (dict) .Values.controlPlane).endpoint }}
+      # v0.17.4: an endpoint the OPERATOR TYPED is checked on this blade before
+      # anything uses it. The derivation path below probes for a free address
+      # itself; a typed one used to get neither check, so a typo or an address
+      # already in use failed far from its cause (kube-vip's interface lookup
+      # silently finds no NIC). Gated on the TYPED value on purpose: once a
+      # derived VIP is published, $vip is set on later renders too, and that
+      # address is ours (kube-vip may already hold it) -- it must not be probed.
+      #
+      # Both checks FAIL LOUDLY and never fall back to another address: the
+      # operator typed it because something in their world reserved it.
+      # A hostname cannot be arpinged or mask-compared, and the HA path below
+      # derives ADVERTISE_IP by mask-matching this address against the blade's own
+      # interfaces (`test -n "$ADVERTISE_IP"`), so a non-IPv4 endpoint can never
+      # work here (single-CP included: this branch is gated on the endpoint, not on
+      # cpNodes). ip4_to_int is the discriminator; it FAILS with that reason instead
+      # of dying two lines later at a bare test. No resolution is attempted.
+      apt-get install -y iputils-arping >/dev/null 2>&1 || true
+      validate_typed_endpoint() {
+        local host="${1%%:*}" iface="" addr="" plen="" rc=0
+        if ! ip4_to_int "$host" >/dev/null; then
+          echo "typed controlPlane.endpoint host '$host' is not an IPv4 address: DNS/hostname endpoints are not supported on this path (ADVERTISE_IP is derived by matching the endpoint against this blade's subnets, which a name cannot do; no resolution is attempted). interfaces:$(ip -o -4 addr show | awk '{printf " %s=%s", $2, $4}')"
+          return 1
+        fi
+        read -r iface addr plen < <(subnet_ifaddr "$host") || true
+        if [ -z "$iface" ]; then
+          echo "typed controlPlane.endpoint $host FAILED the in-subnet check: it is inside no subnet of this blade. interfaces:$(ip -o -4 addr show | awk '{printf " %s=%s", $2, $4}')"
+          return 1
+        fi
+        echo "typed controlPlane.endpoint $host passed the in-subnet check: $iface ($addr/$plen)"
+        arping -D -q -c 2 -w 3 -I "$iface" "$host" >/dev/null 2>&1 || rc=$?
+        case "$rc" in
+          0) echo "typed controlPlane.endpoint $host passed the duplicate-address check on $iface (arping -D: nothing answered)" ;;
+          1) echo "typed controlPlane.endpoint $host FAILED the duplicate-address check: something on $iface already answers for it. interfaces:$(ip -o -4 addr show | awk '{printf " %s=%s", $2, $4}')"
+             return 1 ;;
+          *) echo "typed controlPlane.endpoint $host: duplicate-address check COULD NOT RUN (arping exit $rc on $iface; is iputils-arping installed?) -- refusing to treat that as free"
+             return 1 ;;
+        esac
+      }
+      validate_typed_endpoint "$VIP"
+{{- end }}
       VIP_IFACE="" ADVERTISE_IP=""
       read -r VIP_IFACE ADVERTISE_IP _ < <(subnet_ifaddr "$VIP") || true
       echo "HA: VIP=$VIP ADVERTISE_IP=$ADVERTISE_IP VIP_IFACE=$VIP_IFACE"
