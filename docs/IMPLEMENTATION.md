@@ -662,7 +662,11 @@ PUT returns 202 with no body — the generator already warns `status field
 'node_id' not found in response`; and `NodeProvisionConfiguration` has no
 `path` property at all, because the RestDefinition declares no
 `configurationFields`. The mapping then finds nothing and **silently skips**
-(`builder.go:215-217`: `if err != nil || !found { continue }`).
+(the `if err != nil || !found { continue }` skip in
+`rest-dynamic-controller/internal/tools/client/builder/builder.go`; measured at 278 and 418
+at oasgen 1.8.2, at 243 and 364 at 0.80.0 -- see the citation audit, addendum 3). **That file
+is escape-inflated at both refs**, so re-check it by grepping the file, never a shell
+variable.
 
 **The history, stated carefully, because the obvious reading is backwards.**
 
@@ -760,7 +764,8 @@ away from reporting that `oasHash` detection is inert — with a passing control
 (the live ConfigMap did contain the new field), so the reading looked solid.
 
 The cause is a **3-minute default poll interval**
-(`OASGEN_PROVIDER_POLL_INTERVAL`, `main.go:46`), which matched the observed
+(the `pollInterval` flag in `oasgen-provider/main.go`, `env.Duration(..., time.Minute*3)`),
+which matched the observed
 gaps: `22:22, 22:25, 22:26, 22:27, 22:28, 22:31, 22:34`. The 96-second window
 fell inside one gap. **Before trusting that a trigger did not fire, find out how
 often the thing could have fired at all** — a correct control proves your edit
@@ -1806,7 +1811,9 @@ with no mention of either generation error.
 
 **Correction: they ARE reported, and the true version is worse.** oasgen emits
 them as a Kubernetes Warning Event (`reason=SchemaWarnings`,
-`restdefinition.go:1031`) and nowhere else. No condition carries them, so the
+the `e.rec.Eventf(cr, corev1.EventTypeWarning, "SchemaWarnings", ...)` call in
+`oasgen-provider/internal/controllers/restdefinition/restdefinition.go`, measured at 1521 at
+1.8.2 and 1415 at 0.80.0) and nowhere else. No condition carries them, so the
 status reading above is right -- but "nothing in the cluster can be asked about
 them" was wrong. I checked conditions and never checked events.
 
@@ -2533,7 +2540,9 @@ blade's next deploy. [[rendered-vs-stored]].
 >
 > **Point 2 below is false** ("nothing declares it... no synthetic fields"), and
 > **point 3 is the evidence I had and dismissed**: I found
-> `observe_restaction.go:177` guarding `conditions` and `observedGeneration`, called
+> the `isControllerOwnedStatusKey` guard in `rest-dynamic-controller`'s
+> `observe_restaction.go` -- whose `controllerOwnedStatusKeys` list holds `conditions` and
+> `observedGeneration` in `controllers/helpers.go` -- called
 > it *"a guard on a field nothing manages, which the schema would prune anyway"*, and
 > used that dismissal to support point 2. The guard exists because the field is
 > managed and declared. Two sites disagreed about one rule — one guarded it, the
@@ -2950,7 +2959,9 @@ came back with a result, on an axis I had not considered: not a file class, but 
 **scheme type** inside files already in scope.
 
 oasgen authors exactly one schema default of its own —
-`configuration_builder.go:258`, the `header` property of the **apiKey**
+`applyAPIKeyHeaderDefault` in `oasgen-provider/internal/tools/oas2jsonschema/configuration_builder.go`
+(`Schema.Default = defaultHeader`, measured at 277 at 1.8.2 and 268 at 0.80.0), the `header`
+property of the **apiKey**
 authentication shape, defaulted from the scheme's `ParamName`. In oasgen's repo
 that branch is unrendered: 12 documents declare `bearer`, **zero** declare
 `apiKey`. Here it is the only branch there is. Keystone's `X-Auth-Token` *is* an
@@ -4004,3 +4015,46 @@ every network claim remains ours and unmeasured by them. TPM availability: unkno
 `_helpers.tpl` for the two corrections only, and did not read the five rendered publishers,
 `check-publisher-keys-covered.py`, `verify-publisher-scope.sh` or
 `ironic-node-extra-bridge.py`, so P9 may be partly covered somewhere they did not look.
+
+#### §9.25 addendum 3 (2026-12-05) — the remote citation audit
+
+Eleven `file:line` citations in `docs/` named files in OTHER repositories. **None carried a
+ref.** All eleven are now measured; the result is uniform and it is not the one the sweep was
+started to find.
+
+**Every substantive claim held. Only the coordinates were unpinned.** The prose was right in all
+eleven cases: the silent skip exists, the single authored apiKey default exists, the 3-minute
+poll default exists, the `conditions`/`observedGeneration` guard exists, the `SchemaWarnings`
+warning event exists, the siblings' `PUBLISH_TOKEN` fallback is exactly as described.
+
+**`main.go:46` is the case that names the defect.** At oasgen **0.80.0**, line 46 is exactly the
+`pollInterval := flag.Duration("poll", env.Duration(fmt.Sprintf("%s_POLL_INTERVAL",
+envVarPrefix), time.Minute*3), ...)` this section describes. At **1.8.2** that same line is 51,
+because `func main() {` took 46. **The citation was never wrong -- it was unpinned.** Judging an
+unpinned citation at the newest ref manufactures a defect that is not there, and "the citation
+is wrong" and "the citation was exact at the ref it was taken from" need opposite fixes: re-read
+the code, versus record the ref.
+
+| claim | real location at 1.8.2 | at 0.80.0 |
+|---|---|---|
+| the `!found` skip (`builder.go`, **INFLATED at both refs**) | 278, 418 | 243, 364 |
+| `applyAPIKeyHeaderDefault`'s `Schema.Default` | 277 (`ParamName` 172) | 268 (`ParamName` 163) |
+| the `pollInterval` flag | 51 | **46 -- the cited line, exact** |
+| `isControllerOwnedStatusKey` guard / its key list | 193 / `helpers.go` 251-255 | 183 / `helpers.go` 223-227 |
+| the `SchemaWarnings` `Eventf` | 1521 | 1415 |
+
+**`OASGEN_PROVIDER_POLL_INTERVAL` never appears literally in the source.** It is built as
+`fmt.Sprintf("%s_POLL_INTERVAL", envVarPrefix)`, so a grep for the env var name returns zero at
+every ref -- an absence that is about the instrument, not the world. The name above is the
+resolved value, not a string you can find.
+
+**The "exactly one schema default oasgen authors" count is now measured, with its blind spots
+named** -- which is the only honest way to state a count. Selector:
+`grep -rnE '\.Default\s*=' oasgen-provider --include='*.go' | grep -v _test.go`, giving 5 hits at
+0.80.0 and 6 at 1.8.2, of which the extra is a comparison rather than an assignment and the rest
+decode a default from input instead of inventing one. **What that selector cannot see:** map-key
+defaults (`helpers.go` writes `m["default"] = schema.Default`, a serializer whose input was not
+traced); CRD generation, where a comment claims crdgen once stamped `default: {}` on optional
+object parents and the stamping code was not located; and any default set outside
+`oasgen-provider/`. So the claim is "exactly one authored default **under that selector**", and a
+reader who needs the stronger version has three specific places to look.
