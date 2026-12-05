@@ -371,7 +371,20 @@ KRATEO_CORE_VERSION ?= 2.13.65
 # `driver` and `parent_node`, so the new SpecChangeOutsideCompareScope reporting arrives after
 # the only chart-reachable field it would have flagged is gone. Without that order a values
 # default rendering `driver: ipmi` over a redfish node would have turned a healthy node
-# `Ready=False`, which the cdc reads as failed.
+# `Ready=False`.
+# CORRECTION 2026-12-05, same day, and the consequence is the OPPOSITE of what the line above
+# originally said. I wrote "which the cdc reads as failed". Measured false for this lab by the
+# core-provider session, read per-tag from childhealth.go rather than from a cluster: at
+# 2.13.65 those reasons hit the `default:` arm of `krateoReady` and return childConverging, so
+# the PARENT composition reads converging (Ready=False/Creating), NOT failed. The mapping to
+# failed first appears in 2.13.156 (#770, 3c8ac48b); the earlier SpecChangeNotApplied arm is
+# #757. TerminalByDesign first appears in 2.13.99 (25422dc7), AssumedUpToDate in 2.13.104
+# (b615b611), and the lab is on 2.13.65, below all of them.
+# So on this lab the hazard is QUIETER AND ARGUABLY WORSE than a red composition: a dropped
+# edit would leave the composition sitting in Creating forever, never failing, with nothing
+# alerting. Below 2.13.156 the child's own Ready reason is the only place it is visible at all.
+# The prerequisite ordering was still right -- more right, not less -- but it was right for a
+# reason I had not measured when I wrote it down.
 # THIS PIN WAS A DOWNGRADE WAITING TO HAPPEN, for the third time in this file: it read 0.61.0
 # while the lab runs 0.99.0 (see the comment on check-spec-update-path), so `make krateo-up`
 # would have rolled the lab BACKWARDS by many versions. Same shape as the two downgrades
