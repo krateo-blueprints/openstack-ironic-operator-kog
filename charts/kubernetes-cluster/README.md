@@ -63,8 +63,8 @@ helm pull oci://ghcr.io/krateo-blueprints/charts/kubernetes-cluster --version 0.
 kubectl apply -f compositiondefinition.yaml     # from inside this chart
 ```
 
-The chart version *is* the served apiVersion: `0.17.2` is served as
-`composition.krateo.io/v0-17-2`, and registering a version stops the previous one
+The chart version *is* the served apiVersion: `0.17.3` is served as
+`composition.krateo.io/v0-17-3`, and registering a version stops the previous one
 being served. `lifecycleApiVersion` must name the registered `baremetal-host`
 version; left empty it uses the one this chart was released against
 (`v0-8-1`).

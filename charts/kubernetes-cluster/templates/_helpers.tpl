@@ -1133,6 +1133,62 @@ __CONFIGDRIVE_HASH_SENTINEL__
      The chart's rbac.yaml template creates a scoped SA (`patch nodes`
      on this one node) and a long-lived token Secret, then the helper
      `kubernetes-cluster.cpToken` pulls the token via lookup. */}}
+{{- /* v0.17.3: the mask-aware subnet helpers shared by cp-init.sh and the replica
+join.sh. Rendered INTO each script (a blade cannot source a repo file), 6-space
+indented like the surrounding block scalar. scripts/check-worker-node-ip.py extracts
+them from the rendered scripts and executes them. The worker join.sh carries its own
+ip4_to_int/derive_node_ip from v0.17.0; this is the same arithmetic. */ -}}
+{{- define "kubernetes-cluster.ipv4SubnetHelpers" -}}
+# v0.17.3: "the VIP's subnet" is decided by the mask each interface actually has,
+# as in the worker join since v0.17.0. Pure bash arithmetic (Debian's awk is mawk
+# and has no bit operations). `ip -o -4 addr show` prints addr/prefixlen in field 4.
+ip4_to_int() {
+  local IFS=. o
+  local -a q
+  [[ "$1" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || return 1
+  read -r -a q <<< "$1"
+  for o in "${q[@]}"; do (( 10#$o <= 255 )) || return 1; done
+  echo $(( (10#${q[0]} << 24) + (10#${q[1]} << 16) + (10#${q[2]} << 8) + 10#${q[3]} ))
+}
+ip4_from_int() {
+  echo "$(( ($1 >> 24) & 255 )).$(( ($1 >> 16) & 255 )).$(( ($1 >> 8) & 255 )).$(( $1 & 255 ))"
+}
+# subnet_ifaddr REF[:port] -> "IFACE ADDR PLEN" of the first interface whose own
+# network (masked with THAT interface's prefix) contains REF; returns 1 if none.
+subnet_ifaddr() {
+  local ref="${1%%:*}" iface cidr addr plen rint aint mask
+  rint=$(ip4_to_int "$ref") || return 1
+  while read -r _ iface _ cidr _; do
+    addr="${cidr%/*}"
+    plen="${cidr#*/}"
+    [[ "$plen" =~ ^[0-9]+$ ]] && (( plen >= 1 && plen <= 32 )) || continue
+    aint=$(ip4_to_int "$addr") || continue
+    mask=$(( (0xFFFFFFFF << (32 - plen)) & 0xFFFFFFFF ))
+    if (( (aint & mask) == (rint & mask) )); then
+      echo "$iface $addr $plen"
+      return 0
+    fi
+  done < <(ip -o -4 addr show)
+  return 1
+}
+# vip_candidates ADDR PLEN -> up to 51 addresses of ADDR's subnet, top down. On a
+# /24 this is .250 down to .200 (the range this probe has always scanned); on a
+# wider subnet it is the same window under THAT subnet's broadcast address.
+vip_candidates() {
+  local aint mask net bcast hi lo c
+  aint=$(ip4_to_int "$1") || return 1
+  [[ "$2" =~ ^[0-9]+$ ]] && (( $2 >= 1 && $2 <= 30 )) || return 1
+  mask=$(( (0xFFFFFFFF << (32 - $2)) & 0xFFFFFFFF ))
+  net=$(( aint & mask ))
+  bcast=$(( net | (~mask & 0xFFFFFFFF) ))
+  hi=$(( bcast - 5 ))
+  lo=$(( hi - 50 ))
+  (( lo > net )) || lo=$(( net + 1 ))
+  (( hi >= lo )) || hi=$(( bcast - 1 ))
+  for (( c = hi; c >= lo; c-- )); do ip4_from_int "$c"; done
+}
+{{- end }}
+
 {{- define "kubernetes-cluster.cpUserData" -}}
 #cloud-config
 {{- include "kubernetes-cluster.nodeAccess" . | nindent 0 }}
@@ -1521,20 +1577,18 @@ write_files:
       # one IP and apiserver on another. publish-join.sh embeds the SAME
       # IP in the join command (kubeadm read it back from apiserver's
       # config), so workers and CP agree on the endpoint.
+{{- include "kubernetes-cluster.ipv4SubnetHelpers" . | nindent 6 }}
 {{- $vip := include "kubernetes-cluster.controlPlaneVip" . }}
 {{- if $vip }}
-      # HA path: derive ADVERTISE_IP from the VIP's /24 instead of the
+      # HA path: derive ADVERTISE_IP from the VIP's subnet instead of the
       # default-route source IP, because the VIP lives on the OOB network
       # while the default route is via the data network. We need the
       # apiserver bind AND the kube-vip claim to land on the SAME
       # interface — otherwise a worker connecting to VIP:6443 hits a CP
       # whose apiserver isn't listening on that NIC.
       VIP={{ $vip | quote }}
-      VIP_PREFIX=$(echo "$VIP" | awk -F. '{print $1"."$2"."$3"."}')
-      ADVERTISE_IP=$(ip -o -4 addr show \
-        | awk -v p="$VIP_PREFIX" '$4 ~ "^"p {sub("/.*","",$4); print $4; exit}')
-      VIP_IFACE=$(ip -o -4 addr show \
-        | awk -v p="$VIP_PREFIX" '$4 ~ "^"p {print $2; exit}')
+      VIP_IFACE="" ADVERTISE_IP=""
+      read -r VIP_IFACE ADVERTISE_IP _ < <(subnet_ifaddr "$VIP") || true
       echo "HA: VIP=$VIP ADVERTISE_IP=$ADVERTISE_IP VIP_IFACE=$VIP_IFACE"
       test -n "$ADVERTISE_IP"
       test -n "$VIP_IFACE"
@@ -1568,7 +1622,7 @@ write_files:
       #
       # Picked here rather than in values because this node can verify what the
       # chart cannot: that the address is inside the blades' own subnet (the
-      # kube-vip interface lookup matches on /24, and silently finds no NIC for
+      # kube-vip interface lookup matches on the interface mask, and silently finds no NIC for
       # an address outside it) and that nothing currently answers for it.
       #
       # Scans DOWN from the top of the subnet: DHCP pools conventionally
@@ -1582,12 +1636,10 @@ write_files:
       # but the honest fix is an excluded range, declared as a RANGE rather
       # than as one hand-picked address.
       apt-get install -y iputils-arping >/dev/null 2>&1 || true
-      VIP_SUBNET=$(echo "$ADVERTISE_IP" | awk -F. '{print $1"."$2"."$3}')
-      VIP_IFACE_DERIVE=$(ip -o -4 addr show \
-        | awk -v p="${VIP_SUBNET}." '$4 ~ "^"p {print $2; exit}')
+      VIP_IFACE_DERIVE="" VIP_PLEN=""
+      read -r VIP_IFACE_DERIVE _ VIP_PLEN < <(subnet_ifaddr "$ADVERTISE_IP") || true
       DERIVED_VIP=""
-      for last in $(seq 250 -1 200); do
-        cand="${VIP_SUBNET}.${last}"
+      for cand in $(vip_candidates "$ADVERTISE_IP" "$VIP_PLEN"); do
         [ "$cand" = "$ADVERTISE_IP" ] && continue
         if arping -D -q -c 2 -w 3 -I "$VIP_IFACE_DERIVE" "$cand" >/dev/null 2>&1; then
           DERIVED_VIP="$cand"
@@ -1596,7 +1648,7 @@ write_files:
         fi
       done
       test -n "$DERIVED_VIP" \
-        || { echo "no free address in ${VIP_SUBNET}.200-250 — abort rather than guess"; exit 1; }
+        || { echo "no free address among the top candidates of ${ADVERTISE_IP}/${VIP_PLEN} — abort rather than guess"; exit 1; }
       echo "$DERIVED_VIP:6443" > /etc/kubernetes/cp-endpoint
       bash /etc/kubernetes/publish-stage.sh vip-derived-$DERIVED_VIP
       chmod 0644 /etc/kubernetes/cp-endpoint
@@ -2337,17 +2389,17 @@ write_files:
       #     --certificate-key=<key-from-Node.spec.extra.cert_key>
       exec >> /var/log/join.log 2>&1
       set -x
+{{- include "kubernetes-cluster.ipv4SubnetHelpers" . | nindent 6 }}
 {{- with include "kubernetes-cluster.controlPlaneVip" . }}
       # HA path: write the kube-vip static-pod manifest BEFORE kubeadm
       # join. kubelet starts kube-vip during the join; the bootstrap CP
       # already owns the VIP via ARP, so this replica's kube-vip stays
       # in backup mode until the bootstrap CP dies, then takes over.
-      # The VIP_IFACE must be the OOB-network interface (same /24 as
+      # The VIP_IFACE must be the OOB-network interface (same subnet as
       # the VIP), matching cp-init.sh's derivation on the bootstrap CP.
       VIP={{ . | quote }}
-      VIP_PREFIX=$(echo "$VIP" | awk -F. '{print $1"."$2"."$3"."}')
-      VIP_IFACE=$(ip -o -4 addr show \
-        | awk -v p="$VIP_PREFIX" '$4 ~ "^"p {print $2; exit}')
+      VIP_IFACE=""
+      read -r VIP_IFACE _ < <(subnet_ifaddr "$VIP") || true
       test -n "$VIP_IFACE"
       /etc/kubernetes/write-kube-vip-manifest.sh "$VIP" "$VIP_IFACE"
 {{- end }}
@@ -2379,14 +2431,13 @@ write_files:
       test -n "$VIP" || { echo "no control-plane endpoint: the bootstrap published no extra.cp_endpoint to Ironic AND the chart rendered none - cannot join"; exit 1; }
       TOKEN={{ include "kubernetes-cluster.bootstrapToken" . | quote }}
       CERT_KEY={{ include "kubernetes-cluster.kubeadmCertKey" . | quote }}
-      # v0.12.8: derive ADVERTISE_IP from the VIP's /24 — same trick the
+      # v0.12.8: derive ADVERTISE_IP from the VIP's subnet (mask-aware, v0.17.3) — same trick the
       # bootstrap CP uses in cp-init.sh. Default-route IP on dual-NIC
       # blades lives on the mgmt network (192.168.0.x), but the bootstrap
       # advertised etcd on the data network (192.0.2.x). Matching here
       # is what lets the etcd learner peer with the leader.
-      VIP_PREFIX_FOR_ADV=$(echo "$VIP" | awk -F: '{print $1}' | awk -F. '{print $1"."$2"."$3"."}')
-      ADVERTISE_IP=$(ip -o -4 addr show \
-        | awk -v p="$VIP_PREFIX_FOR_ADV" '$4 ~ "^"p {sub("/.*","",$4); print $4; exit}')
+      ADVERTISE_IP=""
+      read -r _ ADVERTISE_IP _ < <(subnet_ifaddr "$VIP") || true
       echo "[$(date -Iseconds)] derived ADVERTISE_IP=$ADVERTISE_IP from VIP=$VIP"
       test -n "$ADVERTISE_IP"
       # Wait for the bootstrap CP's apiserver to be reachable via the
