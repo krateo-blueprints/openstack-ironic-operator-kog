@@ -99,13 +99,14 @@ def selftest():
 
 
 def main():
-    allowed = {"--self-test", "--selftest"}
-    unknown = [a for a in sys.argv[1:] if a not in allowed]
+    _ALLOWED = {"--self-test", "--selftest"}
+    _WANT_SELFTEST = bool(_ALLOWED & set(sys.argv[1:]))
+    unknown = [a for a in sys.argv[1:] if a not in _ALLOWED]
     if unknown:
         sys.stderr.write("usage: %s [--self-test|--selftest]\n" % sys.argv[0])
         return 64
     try:
-        if allowed & set(sys.argv[1:]):
+        if _WANT_SELFTEST:
             return 0 if selftest() else 1
         fails = check_guide(read(GUIDE)) + check_code(read(HELPERS))
     except Void as e:
