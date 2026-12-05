@@ -405,9 +405,18 @@ JOB's conclusion, not a RUN's. What moved since:
 
 - **The siblings no longer use `CHARTS_PUBLISH_TOKEN`.** All three now read
   `PUBLISH_TOKEN: ${{ secrets.PACKAGES_TOKEN || secrets.RELEASE_FEED_TOKEN }}`:
-  `krateo-aws-blueprint` `release-tag.yaml:117`, `krateo-azure-blueprint`
-  `release-tag.yaml:153` and `:166`, `krateo-gcp-blueprint` `release-tag.yaml:149` and
-  `:162`. The fenced block above is therefore not current configuration.
+  `krateo-blueprints/krateo-aws-blueprint` `release-tag.yaml:117` (ref `f1bc0808`),
+  `krateo-blueprints/krateo-azure-blueprint` `:153` and `:166` (ref `2b4b45fe`),
+  `krateo-blueprints/krateo-gcp-blueprint` `:149` and `:162` (ref `e7a32145`). The fenced
+  block above is therefore not current configuration.
+
+  **All five re-verified 2026-12-05 at the refs named, by fetching each file to disk and
+  grepping the file.** Refs and the org were added because they were missing: these name
+  OTHER repositories, where nothing we do updates the line and no later reader could check
+  the claim. A cross-repo line citation without a ref is unverifiable the moment it is
+  written. Note the org is `krateo-blueprints`, not `krateo-platformops` -- guessing the
+  latter returns a plain `Not Found`, which is indistinguishable from the file being absent
+  unless a positive control is fetched alongside.
 - **This repo has no fallback and does not name the old secret.**
   `.github/workflows/release-chart.yaml` passes
   `charts_publish_token: ${{ secrets.PACKAGES_TOKEN }}` in the `publish-chart` call's
@@ -455,9 +464,24 @@ JOB's conclusion, not a RUN's. What moved since:
   a reading and not a failed fetch. The warning was raised by acmp before it was
   measured.
 - **A defect found in a file that is not ours.**
-  `krateo-platformops/.github/.github/workflows/release-oci.yaml:354` is the other
-  exact hit and is a comment, not a reader: a migration note telling a repo that
-  adopts the shared release to pass `charts_publish_token: secrets.CHARTS_PUBLISH_TOKEN`.
+  `krateo-platformops/.github/.github/workflows/release-oci.yaml:354`, **at ref
+  `5da09934` (3.5.1), which is this repo's current pin**, is the other exact hit and is a
+  comment, not a reader: a migration note telling a repo that adopts the shared release to
+  pass `charts_publish_token: secrets.CHARTS_PUBLISH_TOKEN`.
+
+  **The ref is load-bearing here, and this citation is the one that proves it.** Verified
+  2026-12-05 at both refs: at 3.5.1 line 354 is that comment and the token appears at 354,
+  425, 520, 565, 566, 569; at the previous pin `ce078932` (2.3.2) line 354 is `fi` and the
+  token appears at 136, 186, 203, 226, 227, 230. The file more than doubled between the two.
+  So the claim is true only against the ref now pinned -- it would have rotted silently had
+  it been measured before PR #180 moved the pin.
+
+  **And this file is escape-inflated: 1602 lines on disk, 1612 through a shell `echo`.**
+  Anyone re-checking must grep the fetched FILE. Reading it through a variable shifts every
+  line after the first escape -- which is how a peer session produced five wrong coordinates
+  for a chart template today. This citation survived only because it was taken with `sed -n`
+  on a file, which was method rather than luck, but the method had never been extended to
+  fetched content.
   It does not block the deletion, but afterwards it points the next migrating repo at
   a retired secret. Found by this repo on 2026-12-02 and reported via acmp to nova,
   who owns that file. Relayed by acmp, NOT verified here: nova has it, with the fix
