@@ -1109,6 +1109,13 @@ check-findby-resolves:   # a `findby` whose method+path does not exist in any OA
 	python3 -I scripts/check-findby-resolves.py --self-test && \
 		python3 -I scripts/check-findby-resolves.py
 
+check-findby-identifier-in-item:   # every declared identifier must resolve in the findby RESPONSE ITEM (or be a shape-exempt action-only kind)
+# See the docstring: the generator's schemaWarning is accurate and the inference "so lift the field"
+# is the error for NodeProvision (reverted twice, 40bf2ed and 52ebe5d; check F in
+# check-restdefinition-shape.py). The exemption is keyed on SHAPE (findby+create, no get, no update).
+	python3 -I scripts/check-findby-identifier-in-item.py --self-test && \
+		python3 -I scripts/check-findby-identifier-in-item.py
+
 check-core-provider-upgrade-path:   # pinning core-provider >= 2.13.159 without a recorded rollout of the v1.27.0 intermediate
 # The vendor forbids 2.13.159+ unless the cluster ALREADY runs 2.13.157 or later, fully rolled
 # out. Crossing it renames the finalizer on every managed object, and a pre-v1.27.0 build
@@ -1268,7 +1275,7 @@ check-blueprints:   # the two Marketplace blueprints would publish AND render a 
 	python3 -I scripts/check-blueprint-metadata.py --self-test && \
 		python3 -I scripts/check-blueprint-metadata.py $(if $(BLUEPRINT_ONLINE),--online,)
 
-check: check-release-set-selftest check-screen-flags check-go-fmt check-findby-reachability check-upstream-arm-drift check-properties-fixture check-examples check-mapping-sources check-oas-defaults check-path-forms check-schema-warnings-selftest check-blueprints check-restdefinition-shape check-chart-version-moved check-chart-version-form check-chart-renders check-charts-render-something check-release-table check-worker-node-ip check-publisher-keys check-lab-cd-versions check-bmc-passthrough check-policy-override check-spec-update-path check-publisher-scope-selftest check-transition-gates check-arm7-selftest check-committed-credentials check-condition-flap-watcher-selftest check-capture-watch-stream-selftest check-resync-cadence-selftest check-core-provider-upgrade-path check-findby-resolves check-screens-are-wired check-lab-probe-dryrun   # every standing screen
+check: check-release-set-selftest check-screen-flags check-go-fmt check-findby-reachability check-upstream-arm-drift check-properties-fixture check-examples check-mapping-sources check-oas-defaults check-path-forms check-schema-warnings-selftest check-blueprints check-restdefinition-shape check-chart-version-moved check-chart-version-form check-chart-renders check-charts-render-something check-release-table check-worker-node-ip check-publisher-keys check-lab-cd-versions check-bmc-passthrough check-policy-override check-spec-update-path check-publisher-scope-selftest check-transition-gates check-arm7-selftest check-committed-credentials check-condition-flap-watcher-selftest check-capture-watch-stream-selftest check-resync-cadence-selftest check-core-provider-upgrade-path check-findby-resolves check-findby-identifier-in-item check-screens-are-wired check-lab-probe-dryrun   # every standing screen
 	@echo "all standing screens passed"
 
 # check-channel-entry-selftest stood here and went on 2026-11-28 with the release-chart

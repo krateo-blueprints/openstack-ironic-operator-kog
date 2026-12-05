@@ -1952,6 +1952,13 @@ for power *and* provision:
 > response, so findby can never match any item regardless of policy: it will report
 > not-found and the reconciler acts on not-found by creating**
 
+> **ARCHIVED 2026-12-05: this warning no longer fires.** oasgen 7fe27e4 (2026-11-13, first
+> tagged 0.70.0) added an `isActionOnly` guard. At our pinned 1.8.3 the generator emits nothing
+> for an action-only kind (findby + create, no get, no update -- NodeProvision), and its
+> replacement warning recommends declaring identifiers the findby response does not carry,
+> which is what that kind does. The quote is kept as history; do not act on it for
+> NodeProvision (the lift was reverted twice). See `scripts/check-findby-identifier-in-item.py`.
+
 That is §9.14's wedge, named by the tool. A working `get` is the fix — it is exactly
 why `restdefinition-port.yaml` gained one (oasgen #378). Here the fix pointed at a
 missing path, so **the repair path was instrumented and could not fire**. See the

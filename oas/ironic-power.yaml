@@ -61,6 +61,13 @@ paths:
   #   response, so findby can never match any item regardless of policy: it will report
   #   not-found and the reconciler acts on not-found by CREATING
   #
+  # ARCHIVED 2026-12-05 -- THE QUOTE ABOVE NO LONGER FIRES for an action-only kind (findby +
+  # create, no get, no update: NodeProvision). oasgen 7fe27e4 (2026-11-13, first tagged 0.70.0)
+  # added an isActionOnly guard; at our pinned 1.8.3 the generator emits nothing for that kind
+  # and its replacement warning recommends declaring identifiers the findby response does not
+  # carry. Do not read the quote as current, and do not lift `.name` to `.node_id` on
+  # provision because of it. See scripts/check-findby-identifier-in-item.py.
+  #
   # That is the §9.14 blade06 NodePower wedge, stated by the tool. A working `get` is the
   # fix -- it is exactly why restdefinition-port.yaml gained one (oasgen #378: a
   # findby-addressed kind whose create was interrupted errors forever, because findby can
