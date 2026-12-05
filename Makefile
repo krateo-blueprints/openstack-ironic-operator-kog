@@ -400,6 +400,21 @@ smoke-test:   # drive a fake node enroll->active against the local Ironic (CLEAN
 # SO THIS PIN IS 2.13.158, THE INTERMEDIATE, not the destination. Step two is 2.13.160, and it
 # is gated on a VERIFIED rollout of this one: one ReplicaSet, every pod on the new image. Do
 # not take step two from a pin bump alone.
+# AND STEP TWO CLOSES NOTHING, which is worth knowing before anyone treats it as owed work.
+# The six reasons sit on only FOUR distinct version boundaries -- 2.13.96 (two of them),
+# 2.13.99, 2.13.125 and 2.13.156 -- and every one of those is at or below 2.13.158. So:
+#   reasons closed at 2.13.158                    6 of 6
+#   reasons closed ONLY by going on to 2.13.160   0
+# 2.13.160 was chosen as the destination for being latest and having fleet evidence, not
+# because it fixes anything 2.13.158 does not. Meanwhile step two is the step that CROSSES
+# provider-runtime v1.28.0, after which rolling back below 2.13.157 is forbidden. So the
+# ordering is not merely "intermediate then destination": the intermediate is where the benefit
+# already is, and the destination is where the irreversibility starts. Step two needs its own
+# reason, and "we were heading there" is not one.
+# NOTE ON THE COUNT: six reasons, four boundaries. A first pass at this arithmetic printed
+# "5 of 5" because the table keys the two SpecChange reasons together and 2.13.96 appears
+# twice -- reasons and boundaries are different populations, and the collapsed key made the
+# count of one read as the count of the other.
 # 2.13.158 verified before pinning, index digests via `buildx imagetools inspect --raw |
 # shasum -a 256`:
 #   core-provider                   sha256:54b67545355b480b83b9beb00cdee8fb3e427bbe999e8d13d57ae6a99f5dabcd
