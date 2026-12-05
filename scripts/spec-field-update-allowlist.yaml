@@ -9,10 +9,10 @@
 #
 # TWO STATUSES, and they are not the same thing.
 #   deliberate    a design decision. NodeProvision, Allocation.
-#   known_defect  a DEFECT, tracked in issue #171 and NOT fixed: Port, PortGroup, DeployTemplate.
-#                 Their manifests say "no update verb (Ironic PATCH is JSON-Patch only)", which
-#                 is a limitation, not a decision -- BaremetalNode hit the same wall and solved
-#                 it with a requestTransform on its update verb. They are listed so a
+#   known_defect  a DEFECT, tracked in issue #171 and NOT fixed: Allocation only. Port,
+#                 PortGroup and DeployTemplate were here until 2026-12-05, when each gained an
+#                 `update` verb (PATCH + requestTransform, as BaremetalNode) and their entries
+#                 were removed. Declared and rendered, NOT cluster-verified. Entries are listed so a
 #                 permanently red `make check` does not train everyone to stop reading it. The
 #                 screen prints a NOTE for each of them on EVERY run, so they are never silent.
 #                 The entry is a pointer to the issue; deleting it is not the fix. The fix is an
@@ -66,39 +66,3 @@ allow:
     shape:
       update: false
       properties: [candidate_nodes, extra, resource_class, traits]
-
-  - manifest: restdefinition-port.yaml
-    kind: Port
-    status: known_defect
-    issue: "#171"
-    reason: >-
-      charts/baremetal-host/templates/ports.yaml renders pxe_enabled and physical_network, so editing them in values silently does nothing. This entry is a pointer to issue #171 and deleting it is not the fix; the fix is an
-      `update` verb with a requestTransform that emits a JSON-Patch, as restdefinition-node.yaml
-      does at its `action: update`.
-    shape:
-      update: false
-      properties: [extra, local_link_connection, node_uuid, physical_network, portgroup_uuid, pxe_enabled]
-
-  - manifest: restdefinition-portgroup.yaml
-    kind: PortGroup
-    status: known_defect
-    issue: "#171"
-    reason: >-
-      No chart renders a PortGroup today, so the defect is latent. This entry is a pointer to issue #171 and deleting it is not the fix; the fix is an
-      `update` verb with a requestTransform that emits a JSON-Patch, as restdefinition-node.yaml
-      does at its `action: update`.
-    shape:
-      update: false
-      properties: [address, extra, mode, node_uuid, properties, standalone_ports_supported]
-
-  - manifest: restdefinition-deploy-template.yaml
-    kind: DeployTemplate
-    status: known_defect
-    issue: "#171"
-    reason: >-
-      No chart renders a DeployTemplate today, so the defect is latent. This entry is a pointer to issue #171 and deleting it is not the fix; the fix is an
-      `update` verb with a requestTransform that emits a JSON-Patch, as restdefinition-node.yaml
-      does at its `action: update`.
-    shape:
-      update: false
-      properties: [extra, steps]

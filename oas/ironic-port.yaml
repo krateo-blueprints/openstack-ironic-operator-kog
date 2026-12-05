@@ -1,4 +1,4 @@
-# Minimal OpenAPI 3.0 spec for the Ironic Port resource (CRUD, no update).
+# Minimal OpenAPI 3.0 spec for the Ironic Port resource (CRUD plus update).
 # A Port is a physical NIC on a bare-metal Node (by MAC), used for PXE/Neutron
 # attachment. Ports are addressed by uuid only, so observe uses findby on the
 # `address` (MAC) identifier and get/delete use the created uuid.
@@ -6,7 +6,7 @@
 openapi: 3.0.3
 info:
   title: Ironic Bare Metal Port API
-  description: Minimal spec for Port CRUD (no in-place update - Ironic PATCH is JSON-Patch only).
+  description: Minimal spec for Port CRUD (update via RFC-6902 PATCH, body built by the RestDefinition requestTransform).
   version: 1.0.0
 servers:
   - url: http://ironic.openstack.svc.cluster.local:6385
@@ -77,6 +77,29 @@ paths:
                 $ref: '#/components/schemas/Port'
         '404':
           description: Port not found
+    patch:
+      summary: Update port
+      operationId: updatePort
+      parameters:
+        - $ref: '#/components/parameters/X-OpenStack-Ironic-API-Version'
+      requestBody:
+        content:
+          # application/json, NOT application/json-patch+json, and that is measured: Ironic
+          # accepts both (HTTP 200 each) but rejects a merge object with 400, so the body
+          # SHAPE is validated either way. The strict type would silently drop this schema,
+          # because oasgen/rdc look the request body up by media type and return cleanly on
+          # a miss. The wire body is the RFC-6902 array that the requestTransform in the
+          # RestDefinition builds; this schema only says which fields are updatable.
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PortPatch'
+      responses:
+        '200':
+          description: Updated port
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Port'
     delete:
       summary: Delete port
       operationId: deletePort
@@ -206,6 +229,31 @@ components:
         extra:
           type: object
           additionalProperties: true
+    PortPatch:
+      # Fields the update verb may send. Not the wire format: the RestDefinition's
+      # requestTransform turns the changed fields into an RFC-6902 array. Basis: every
+      # property here is in upstream Ironic's PATCH_ALLOWED_FIELDS for this resource
+      # (ironic/api/controllers/v1, read 2026-12-05).
+      # Ironic would accept `address` on PATCH; it is NOT here because it is the identifier (`identifiers: [address]`, used by findby), so an edit would name a different Port rather than update this one.
+      # Do not add it because Ironic allows it. Re-read at stable/2026.1 and 2026.2:
+      # PATCH_ALLOWED_FIELDS is identical to master for this resource.
+      type: object
+      properties:
+        node_uuid:
+          type: string
+        portgroup_uuid:
+          type: string
+        pxe_enabled:
+          type: boolean
+        physical_network:
+          type: string
+        local_link_connection:
+          type: object
+          additionalProperties: true
+        extra:
+          type: object
+          additionalProperties: true
+
     PortCreate:
       type: object
       required:
