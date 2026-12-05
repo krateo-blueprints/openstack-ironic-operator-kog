@@ -6,9 +6,11 @@ controlPlane.endpoint, while the chart's cloud-init requires an IPv4 address ins
 of the blade's own subnets (subnet_ifaddr mask-match, then kube-vip claims it). This
 screen keeps the two aligned:
 
-  1. each of the four option names has a row in the "HA controlPlane.endpoint" table
-     carrying an explicit status (Supported / NOT supported / Only if);
-  2. the guide states the IPv4-inside-a-blade-subnet constraint;
+  1. the guide keeps TWO tables for two addresses (#216): "Reaching the management
+     cluster" lists the four options (external-lb, metallb, kube-vip, nodeport-dns) and
+     carries NO HA-endpoint status; "The workload control-plane endpoint" lists the
+     value kinds, each with an explicit status (Supported / NOT supported / Only if);
+  2. the guide states the IPv4-inside-a-blade-subnet constraint, and that empty is valid;
   3. the chart code the claim rests on is still there (so changing the code forces a
      re-read of the doc rather than silently contradicting it).
 
@@ -23,7 +25,11 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GUIDE = os.path.join(REPO, "docs", "USER-GUIDE.md")
 HELPERS = os.path.join(REPO, "charts", "kubernetes-cluster", "templates", "_helpers.tpl")
 OPTIONS = ["external-lb", "metallb", "kube-vip", "nodeport-dns"]
-HEADING = "### HA `controlPlane.endpoint`"
+MGMT_HEADING = "### Reaching the management cluster"
+EP_HEADING = "### The workload control-plane endpoint"
+# first cell of each row of the endpoint table -> what it must mention
+EP_ROWS = ["(empty)", "IPv4 inside a blade subnet", "MetalLB-advertised address",
+           "Load-balancer address outside", "Hostname / DNS name"]
 CONSTRAINT = "IPv4 address inside one of the blades' own subnets"
 CODE_ANCHORS = ['subnet_ifaddr "$VIP"', 'test -n "$ADVERTISE_IP"', "ip4_to_int"]
 STATUS = re.compile(r"\*\*(NOT supported|Supported|Only if)\b")
@@ -33,10 +39,10 @@ class Void(Exception):
     pass
 
 
-def section(text):
-    i = text.find(HEADING)
+def section(text, heading):
+    i = text.find(heading)
     if i < 0:
-        raise Void("section %r not found" % HEADING)
+        raise Void("section %r not found" % heading)
     j = text.find("\n### ", i + 1)
     return text[i:j if j > 0 else len(text)]
 
@@ -44,15 +50,22 @@ def section(text):
 def check_guide(text):
     """-> list of failure messages (empty = pass)."""
     fails = []
-    sec = section(text)
-    if CONSTRAINT not in " ".join(sec.split()):  # prose wraps; compare unwrapped
-        fails.append("guide does not state the constraint: %r missing from the HA endpoint section" % CONSTRAINT)
+    mgmt = section(text, MGMT_HEADING)
+    ep = section(text, EP_HEADING)
+    if CONSTRAINT not in " ".join(ep.split()):  # prose wraps; compare unwrapped
+        fails.append("guide does not state the constraint: %r missing from the endpoint section" % CONSTRAINT)
     for opt in OPTIONS:
-        rows = [l for l in sec.splitlines() if l.startswith("| `%s`" % opt)]
+        rows = [l for l in mgmt.splitlines() if l.startswith("| `%s`" % opt)]
         if not rows:
-            fails.append("option %s has no row in the HA endpoint support table" % opt)
+            fails.append("option %s has no row in the management-cluster table" % opt)
+        elif STATUS.search(rows[0]):
+            fails.append("option %s row in the management-cluster table carries an HA-endpoint status: the two tables are conflated again" % opt)
+    for key in EP_ROWS:
+        rows = [l for l in ep.splitlines() if l.startswith("| " + key)]
+        if not rows:
+            fails.append("endpoint value %r has no row in the endpoint table" % key)
         elif not STATUS.search(rows[0]):
-            fails.append("option %s has a row but no HA-endpoint status (Supported / NOT supported / Only if)" % opt)
+            fails.append("endpoint value %r has a row but no HA-endpoint status (Supported / NOT supported / Only if)" % key)
     return fails
 
 
@@ -79,20 +92,28 @@ def selftest():
         ok &= good_case
 
     expect("control: real guide passes", check_guide(good), None)
+    mgmt = section(good, MGMT_HEADING)
+    ep = section(good, EP_HEADING)
     for opt in OPTIONS:
-        sec = section(good)
-        rows = [l for l in sec.splitlines() if l.startswith("| `%s`" % opt) and STATUS.search(l)]
-        mut = good.replace(rows[0], STATUS.sub("", rows[0]))
-        fails = check_guide(mut)
-        expect("mutant: %s annotation deleted" % opt, fails, "option %s has a row but no HA-endpoint status" % opt)
-        others = [f for f in fails if opt not in f]
-        expect("  control: other options still pass under it", others, None)
+        row = [l for l in mgmt.splitlines() if l.startswith("| `%s`" % opt)][0]
+        fails = check_guide(good.replace(row + "\n", ""))
+        expect("mutant: %s row deleted from management table" % opt, fails, "option %s has no row in the management-cluster table" % opt)
+        expect("  control: other options still pass under it", [f for f in fails if opt not in f], None)
+        fails = check_guide(good.replace(row, row + " **Supported.**"))
+        expect("mutant: %s row given an endpoint status" % opt, fails, "option %s row in the management-cluster table carries" % opt)
+        expect("  control: other options still pass under it", [f for f in fails if opt not in f], None)
+    for key in EP_ROWS:
+        row = [l for l in ep.splitlines() if l.startswith("| " + key)][0]
+        fails = check_guide(good.replace(row, STATUS.sub("", row)))
+        expect("mutant: endpoint value %r status deleted" % key, fails, "endpoint value %r has a row but no" % key)
+        expect("  control: other rows still pass under it", [f for f in fails if key not in f], None)
     expect("mutant: constraint sentence removed", check_guide(" ".join(good.split()).replace(CONSTRAINT, "an address")), "does not state the constraint")
-    try:
-        section(good.replace(HEADING, "### renamed"))
-        print("FAIL mutant: renamed heading did not VOID"); ok = False
-    except Void as e:
-        print("ok   mutant: renamed heading is VOID (%s)" % e)
+    for h in (MGMT_HEADING, EP_HEADING):
+        try:
+            section(good.replace(h, "### renamed"), h)
+            print("FAIL mutant: renamed heading %r did not VOID" % h); ok = False
+        except Void as e:
+            print("ok   mutant: renamed heading is VOID (%s)" % e)
     expect("code control: real helpers pass", check_code(read(HELPERS)), None)
     expect("code mutant: anchor removed", check_code(read(HELPERS).replace("ip4_to_int", "x")), "ip4_to_int")
     return ok
@@ -115,7 +136,7 @@ def main():
     for f in fails:
         print("FAIL: " + f)
     if not fails:
-        print("ok: ingress docs state the HA endpoint constraint for %d options" % len(OPTIONS))
+        print("ok: ingress docs: %d options in the management table, %d endpoint values with a status" % (len(OPTIONS), len(EP_ROWS)))
     return 1 if fails else 0
 
 

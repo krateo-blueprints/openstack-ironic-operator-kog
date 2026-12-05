@@ -374,12 +374,11 @@ The two inert inputs that used to sit in this block, `ironicApiUrl` and `ironicA
 ```yaml
 spec:
   managementCluster:
-    apiUrl:                  http://198.51.100.5:8443
-    serviceAccountName:      ettore-cp-publisher
-    serviceAccountNamespace: openstack
+    serviceAccountNamespace: openstack   # optional
+    caBundle: ""                         # optional escape hatch
 ```
 
-`apiUrl` **has no listener today.** It was a kubectl-proxy sidecar inside `wg-ironic-proxy`; that pod is deleted and `wg-lab-route` did not replace the sidecar, so `198.51.100.5:8443` refuses connections even though the address still routes through the tunnel. See docs/USER-GUIDE.md "Pre-deploy". The SA and its token-Secret are created by the chart's `rbac.yaml` with `secrets: create,get` and `nodes: get,patch`.
+`managementCluster.apiUrl` and `serviceAccountName` were **removed in 0.13.25**: the CP no longer talks to the management apiserver, and what it publishes travels through Ironic's `node.extra`. See docs/USER-GUIDE.md "Cluster ingress" for how blades reach the management cluster and for the workload `controlPlane.endpoint` rule.
 
 ### Control plane
 
