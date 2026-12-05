@@ -60,6 +60,25 @@ BH name to check.)
 You can also spot stuck cdc reconciles by `kubectl events` for
 `CannotCreateExternalResource` warnings with the "invalid ownership metadata" text.
 
+**An empty result from that step is not evidence of a healthy reconcile.** The
+apiserver's note limit is 1024 **bytes**, and on a cdc image from core-provider
+**2.13.159 or earlier** a note over the limit is *rejected* rather than truncated:
+it never reaches the cluster, and the loss is recorded only in the cdc's own log
+(`Server rejected event (will not retry!)`). This is reachable here rather than
+theoretical, because helm's invalid-ownership text enumerates one validation error
+per conflicting annotation key, so it grows with the size of the conflict — the
+worse the conflict, the likelier the warning describing it is the one you never see.
+
+From **2.13.160** the note is stored, truncated at 1024 bytes on a rune boundary
+with its prefix kept, so `invalid ownership metadata` — which helm emits ahead of
+the per-key errors — survives the truncation and the step above works.
+
+The cdc image tag carries the core-provider release number
+(`composition-dynamic-controller:<core-provider release>`), because the cdc is built
+from the core-provider repo. So read that tag first: **below 2.13.160, diagnose from
+the cdc log and treat the event list as unable to answer**, rather than reading an
+empty list as an all-clear.
+
 ## Cleanup procedure
 
 Do these in order. Each step is idempotent.
