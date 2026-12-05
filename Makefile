@@ -872,6 +872,10 @@ check-policy-override:   # an Ironic policy override that fails SILENTLY must fa
 		python3 -I scripts/check-ironic-policy-override.py local/ironic-policy-override.example.yaml
 
 check-screens-are-wired:   # every scripts/check-*.py must be REACHABLE from `check:`
+# THE RECIPE RUNS THE SELF-TEST FIRST, because 31 of the 34 standing targets do and the three
+# that do not are the exception, not the pattern -- measured, after my first wiring made this a
+# fourth. A self-test that CI never runs is a self-test that rots: its arms would keep asserting
+# message text that the script had stopped producing, and nothing would say so.
 # A SCREEN NOBODY RUNS REPORTS SUCCESS BY NEVER REPORTING ANYTHING, and until this target
 # existed nothing guarded that. Found 2026-12-05 the only way it can be found -- by accident:
 # check-findby-resolves.py classified correctly when classify() was called directly, but
@@ -894,6 +898,7 @@ check-screens-are-wired:   # every scripts/check-*.py must be REACHABLE from `ch
 # unwires THIS screen, it stops running and cannot report its own absence. Nothing inside the
 # repo can close that, and a self-exemption would only hide it. CI counting files is the
 # external check -- see the 223-vs-224 instance where the missing file WAS the screen.
+	@python3 -I scripts/check-screens-are-wired.py --self-test
 	@python3 -I scripts/check-screens-are-wired.py
 
 check-findby-resolves:   # a `findby` whose method+path does not exist in any OAS document
