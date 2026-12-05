@@ -2,7 +2,11 @@
 # lab-probe-receiver-questions.sh -- one bounded window on the stopped ironic-kog lab.
 #
 #   ~/krateo/heavy.sh ./scripts/lab-probe-receiver-questions.sh
-#   ./scripts/lab-probe-receiver-questions.sh --dry-run     # touches no container
+#   ./scripts/lab-probe-receiver-questions.sh --dry-run     # touches no container (aliases: --self-test, --selftest)
+#   ./scripts/lab-probe-receiver-questions.sh --lab-already-running
+#       the lab was started by someone else, who owns that action and its lifetime. This mode NEVER calls
+#       docker start or docker stop; it asserts the container is running first and otherwise reports VOID.
+#       Any other argument is refused with exit 64.
 #
 # A local kind cluster is a heavy job for its WHOLE life (~/krateo/HEAVY-JOBS.md), so this script
 # is the entire window: install trap -> docker start -> probe -> docker stop. Run it under heavy.sh.
@@ -18,7 +22,7 @@
 #     window budget). No gtimeout: it is not installed here, the bounds are in the loops.
 #
 # Verdicts: PASS | FAIL | VOID ("could not observe"). VOID is evaluated before PASS. Exit codes:
-#   0 all PASS | 1 at least one FAIL | 3 no FAIL but at least one VOID | 2 usage/precheck/refused.
+#   0 all PASS | 1 at least one FAIL | 3 no FAIL but at least one VOID | 2 precheck/refused | 64 bad argument.
 # A VOID never shares an exit code with a finding, and is never a pass.
 #
 # Raw bodies are written to a 0700 results directory OUTSIDE the repo (a node body can carry
@@ -60,6 +64,8 @@ declare_kind() {
 
 DOCKER=docker          # replaced by a recorder ONLY inside the dry-run trap test
 DRY=0
+LAB_RUNNING=0
+RES_BASE="$RESULTS_ROOT"      # a plain variable (never read from the environment); the dry-run simulation points it at a scratch dir
 WE_STARTED=0
 FINAL_RC=""
 RES=""
@@ -356,18 +362,205 @@ EOF
 }
 
 # ---- argument handling --------------------------------------------------------------------------
-case "${1:-}" in
-  "")        ;;
-  --dry-run) DRY=1; [ "$#" -eq 1 ] || die "--dry-run takes no further arguments" ;;
-  -h|--help) sed -n '2,24p' "${BASH_SOURCE[0]}"; exit 0 ;;
-  *)         die "unknown argument '$1' (accepted: --dry-run, --help). No flag selects a cluster or verb." ;;
-esac
-[ "$#" -le 1 ] || die "too many arguments"
+# A function so the dry-run can drive the REAL guard with typos. House shape: both self-test spellings
+# accepted and a `--*)` arm that REFUSES the rest (exit 64) -- a mistyped flag must never fall through
+# to real mode, which starts a container.
+refuse_arg() {
+  printf 'usage: %s [--dry-run|--self-test|--selftest|--lab-already-running|--help]\n' "$(basename "${BASH_SOURCE[0]}")" >&2
+  printf 'refusing unrecognised argument(s): %s\n' "$*" >&2
+  printf 'a mistyped mode flag would otherwise run the OTHER mode.\n' >&2
+  exit 64
+}
+parse_args() {
+  case "${1:-}" in
+    "")                                  ;;
+    --dry-run|--self-test|--selftest)    DRY=1; [ "$#" -eq 1 ] || refuse_arg "$@" ;;
+    --lab-already-running)               LAB_RUNNING=1; [ "$#" -eq 1 ] || refuse_arg "$@" ;;
+    -h|--help)                           sed -n '2,32p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    --*)                                 refuse_arg "$@" ;;
+    *)                                   refuse_arg "$@" ;;
+  esac
+  [ "$#" -le 1 ] || refuse_arg "$@"
+}
+parse_args "$@"
 
 for t in jq python3 curl awk sed cut tr date; do command -v "$t" >/dev/null || die "missing tool: $t"; done
 if [ "$DRY" = 0 ]; then for t in docker kind kubectl; do command -v "$t" >/dev/null || die "missing tool: $t"; done; else
   for t in docker kind kubectl; do command -v "$t" >/dev/null || die "missing tool: $t (needed in real mode; found-ness only, not invoked)"; done; fi
 python3 -I -c 'import yaml' || die "python3 lacks PyYAML"
+
+# =================================================================================================
+# REAL MODE (a function, so the dry-run can drive it against recording stand-ins)
+# =================================================================================================
+real_mode() {
+TS=$(date -u +%Y%m%dT%H%M%SZ)
+RES="$RES_BASE/$TS"
+mkdir -p "$RES" || die "cannot create $RES"
+: > "$RES/verdicts.tsv"
+KC="$RES/kubeconfig"
+note "results: $RES"
+
+void_all() {   # $1 text: every probe VOID with the same cause, then the summary and exit
+  local p
+  for p in probe1 probe2 probe3a probe3b; do verdict "$p" VOID "$1"; done
+  summarise; FINAL_RC=$?; exit "$FINAL_RC"
+}
+
+if [ "$LAB_RUNNING" = 1 ]; then
+  # The lab belongs to whoever started it. The trap is still installed (it prints the results path and keeps
+  # the exit code); WE_STARTED stays 0, so it never stops anything.
+  install_trap
+  note "NOTICE: --lab-already-running: this run did not start or stop the lab; its lifetime belongs to whoever started it."
+  st=$(docker inspect -f '{{.State.Running}}' "$CONTAINER") || void_all "cannot inspect container $CONTAINER (docker inspect failed): its state is unknown, and this mode does not start it"
+  [ "$st" = true ] || void_all "lab is not running; this mode cannot start it, and a not-running lab is not a measurement"
+else
+  # Refuse before touching anything if another session may be using the lab.
+  st=$(docker inspect -f '{{.State.Running}}' "$CONTAINER") || die "docker inspect $CONTAINER failed (is the container present?)"
+  [ "$st" = false ] || die "$CONTAINER is already running (State.Running=$st): another session may be using it; refusing to start/stop it"
+
+  install_trap                                   # FIRST: before the container is started  TRAP-FIRST
+  WE_STARTED=1                                   # set before the verb, so a half-started container is still stopped
+  docker start "$CONTAINER" || { FINAL_RC=2; die "docker start failed"; }   # REAL-START
+  note "started $CONTAINER at $(date -u +%H:%M:%SZ)"
+fi
+
+budget_left() { echo $(( WINDOW_BUDGET_S - ($(date +%s) - START_EPOCH) )); }
+
+kind export kubeconfig --name "$CLUSTER_NAME" --kubeconfig "$KC" || { FINAL_RC=2; die "kind export kubeconfig failed"; }
+KUBECTL=(kubectl --kubeconfig "$KC" --context "$KCTX" --request-timeout=10s)
+kc() { "${KUBECTL[@]}" "$@"; }
+
+ready=0
+for i in $(seq 1 "$API_WAIT_TRIES"); do
+  if kc get --raw /readyz >/dev/null; then ready=1; break; fi   # a failure here is retried, not asserted
+  sleep 5
+done
+if [ "$ready" = 0 ]; then
+  void_all "API server not ready after $((API_WAIT_TRIES*5))s"
+fi
+note "API ready after ~$(( (i-1)*5 ))s"
+
+# ---------------------------------------------------------------------------------------------
+# Probe 1 -- key-set diff (route: curl INSIDE the kind node, to the ironic Service ClusterIP --
+# the route the operator's controllers use; the wg0 DaemonSet is hostNetwork on that node).
+# ---------------------------------------------------------------------------------------------
+note ""; note "== probe 1: vendor key set vs declared key set =="
+P1=$RES/probe1; mkdir -p "$P1"
+P1_COLS=$RES/probe1.body-columns.tsv; printf 'kind\thttp\tcontent-length\tbytes\tfirst-byte\tclass\tattrib(aruba)\turl\n' > "$P1_COLS"
+IRONIC_IP=$(kc -n "$IRONIC_NS" get service ironic -o jsonpath='{.spec.clusterIP}') || IRONIC_IP=""
+TOKEN=""
+if kc -n "$IRONIC_NS" get secret ironic-keystone-token >/dev/null; then
+  TOKEN=$(kc -n "$IRONIC_NS" get secret ironic-keystone-token -o jsonpath='{.data.token}' | base64 -d) || TOKEN=""
+  [ -n "$TOKEN" ] || note "note: secret ironic-keystone-token exists but .data.token is empty"
+else
+  note "note: no secret openstack/ironic-keystone-token; sending no token (valid only for a noauth Ironic)"
+fi
+HDRS="X-OpenStack-Ironic-API-Version: $MICROVERSION"$'\n'"Accept: application/json"
+[ -n "$TOKEN" ] && HDRS="$HDRS"$'\n'"X-Auth-Token: $TOKEN"
+
+ironic_get() {   # $1 path $2 outfile -> echoes HTTP code (000 = transport failure). READ ONLY: curl default method GET.
+  local raw rc code tail cl
+  raw=$(printf '%s\n' "$HDRS" | docker exec -i "$CONTAINER" curl -sS --max-time 20 -H @- -w '\n%{http_code}\t%header{content-length}' "http://$IRONIC_IP:$IRONIC_PORT$1"); rc=$?
+  if [ "$rc" -ne 0 ]; then printf '%s\n' "transport-error rc=$rc" > "$2"; echo 000; return; fi
+  tail=${raw##*$'\n'}; code=${tail%%$'\t'*}; cl=${tail#*$'\t'}
+  [ "$tail" = "$code" ] && cl="UNKNOWN"
+  case "$cl" in "") cl=absent ;; UNKNOWN) ;; *[!0-9]*) cl="UNKNOWN(curl without %header{})" ;; esac
+  printf '%s' "${raw%$'\n'*}" > "$2"; printf '%s\t%s\n' "$code" "$cl" > "$2.meta"; echo "$code"
+}
+
+p1_ok=1
+if [ -z "$IRONIC_IP" ]; then
+  for k in "${KINDS[@]}" provision; do verdict "probe1/$k" VOID "no ClusterIP for service $IRONIC_NS/ironic"; done; p1_ok=0
+elif ! docker exec "$CONTAINER" sh -c 'command -v curl' >/dev/null; then
+  for k in "${KINDS[@]}" provision; do verdict "probe1/$k" VOID "curl is not present inside $CONTAINER"; done; p1_ok=0
+else
+  reach=0
+  for i in $(seq 1 "$IRONIC_WAIT_TRIES"); do
+    c=$(ironic_get /v1 "$P1/root.json"); case "$c" in 200|401|403) reach=1; break ;; esac; sleep 5
+  done
+  if [ "$reach" = 0 ]; then
+    for k in "${KINDS[@]}" provision; do verdict "probe1/$k" VOID "Ironic $IRONIC_IP:$IRONIC_PORT not reachable from inside the kind node after $((IRONIC_WAIT_TRIES*5))s (last http=$c; wg0 up?)"; done; p1_ok=0
+  fi
+fi
+
+if [ "$p1_ok" = 1 ]; then
+  for k in "${KINDS[@]}"; do
+    if [ "$(budget_left)" -le 0 ]; then verdict "probe1/$k" VOID "window budget exhausted"; continue; fi
+    spec=$(declare_kind "$k"); oasf=${spec%%|*}; rest=${spec#*|}; cpath=${rest%%|*}; lkey=${rest#*|}
+    info=$(pyrun oasinfo "$REPO/oas/$oasf"); irc=$?
+    if [ "$irc" -ne 0 ]; then verdict "probe1/$k" VOID "oasinfo rc=$irc: $(printf '%s' "$info" | head -c 160)"; continue; fi
+    prefix=$(printf '%s' "$info" | jq -r .prefix)
+    ccode=$(ironic_get "$cpath" "$P1/$k.collection.json")
+    if [ "$ccode" = 401 ] || [ "$ccode" = 403 ]; then
+      verdict "probe1/$k" VOID "GET $cpath -> $ccode: the stored Keystone token is rejected (or its header was not delivered); refreshing it would be a POST to Keystone, which this run does not do"; continue
+    fi
+    if [ "$ccode" != 200 ]; then verdict "probe1/$k" VOID "GET $cpath -> http $ccode"; continue; fi
+    if ! jq -e --arg l "$lkey" 'has($l)' "$P1/$k.collection.json" >/dev/null; then
+      verdict "probe1/$k" VOID "collection body has no '$lkey' key (shape differs from the document; instrument, not an empty fleet)"; continue
+    fi
+    n=$(jq -r --arg l "$lkey" '.[$l]|length' "$P1/$k.collection.json")
+    if jq -e 'has("next")' "$P1/$k.collection.json" >/dev/null; then P1_NEXT="${P1_NEXT:-}$k "; fi
+    uuid=$(jq -r --arg l "$lkey" '.[$l][0].uuid // empty' "$P1/$k.collection.json")
+    if [ "${n:-0}" = 0 ] || [ -z "$uuid" ]; then verdict "probe1/$k" VOID "zero objects examined: GET $cpath returned $n item(s) (control: 200 and key '$lkey' present)"; continue; fi
+    url="$prefix$uuid"
+    ocode=$(ironic_get "$url" "$P1/$k.object.json")
+    case "$ocode" in 2??) ;; *) verdict "probe1/$k" VOID "GET $url -> http $ocode"; continue ;; esac
+    p1_diff "$k" "$P1/$k.object.json" "GET $url (collection $cpath had $n item(s); microversion $MICROVERSION)"
+  done
+  note ""; note "probe 1 body column (what the vendor TRANSMITTED on the 2xx single-resource GET; content-length 'absent' is not 0):"
+  awk -F'\t' 'NR>1 {printf "  %-16s http=%-4s cl=%-8s bytes=%-6s first=%-7s %-16s attrib=%s  %s\n", $1, $2, $3, $4, $5, $6, $7, $8}' "$P1_COLS"
+  note "  collections with a 'next' link on page 1 (only page 1 is read): ${P1_NEXT:-none}"
+  attribution_text
+  verdict "probe1/provision" VOID "ironic-provision.yaml declares no single-resource GET response schema, so there is nothing to diff against; checking would mean diffing /v1/nodes/{uuid} against a schema the document does not declare for it"
+fi
+
+# ---------------------------------------------------------------------------------------------
+# Probe 2 -- cert_key migration-branch population
+# ---------------------------------------------------------------------------------------------
+note ""; note "== probe 2: kubernetes-cluster PKI Secrets without a cert-key field =="
+P2=$RES/probe2.secrets-reduced.json
+# Reduced on the fly: names, key NAMES, and the BYTE LENGTH of cert-key. No secret value is stored.
+if kc get secrets --all-namespaces -o json | jq '[.items[] | {namespace:.metadata.namespace, name:.metadata.name, component:(.metadata.labels["app.kubernetes.io/component"] // null), keys:((.data // {})|keys), certKeyBytes:(if (.data // {}) | has("cert-key") then (.data["cert-key"]|@base64d|length) else null end)}]' > "$P2"; then
+  p2_verdict "$P2"
+else
+  verdict probe2 VOID "could not list/reduce Secrets (kubectl or jq failed)"
+fi
+
+# ---------------------------------------------------------------------------------------------
+# Probe 3 -- feasibility FIRST, reported separately from any measurement
+# ---------------------------------------------------------------------------------------------
+note ""; note "== probe 3: feasibility (separate from measurement) =="
+P3=$RES/probe3.nodes-reduced.json
+if kc get nodes -o json | jq '[.items[] | {name:.metadata.name, controlPlane:((.metadata.labels // {}) | has("node-role.kubernetes.io/control-plane"))}]' > "$P3"; then
+  total=$(jq 'length' "$P3")
+  if [ "$total" -lt 1 ]; then
+    verdict probe3a VOID "instrument check failed: kubectl listed 0 nodes (the control plane itself must appear)"
+    verdict probe3b VOID "instrument check failed: kubectl listed 0 nodes"
+  else
+    w=$(p3_workers "$P3")
+    # blade evidence from the probe-1 node collection, if we have it (reads only)
+    blades="unknown"
+    if [ -s "$RES/probe1/node.collection.json" ] && jq -e 'has("nodes")' "$RES/probe1/node.collection.json" >/dev/null; then
+      blades=$(jq -r '.nodes | map("\(.name // .uuid):\(.provision_state // "?")/\(.power_state // "?")") | join(", ")' "$RES/probe1/node.collection.json")
+    fi
+    note "feasibility: kind cluster has $total node(s), $w non-control-plane. Ironic nodes seen: $blades"
+    if [ "$w" -eq 0 ]; then
+      note "feasibility verdict: NO VANTAGE. Nothing here runs on a blade. The only process able to curl from this lab is the kind node itself, which sits on the MANAGEMENT side."
+      verdict probe3a VOID "feasibility=NO. Question: can a blade reach a management-side address. Needs a process ON a blade; this lab is single-node ($total node, 0 workers) and its Ironic nodes ($blades) offer no execution channel. A reading from the kind node would be the wrong vantage (management-to-management) and is deliberately not taken"
+      verdict probe3b VOID "feasibility=NO. Question: can a drain consumer mint a credential on demand. Needs a drain consumer vantage (none) AND minting is a write (a TokenRequest or Keystone POST), which this run does not perform -- would require a write: POST authentication/token or serviceaccounts/<sa>/token"
+    else
+      note "feasibility verdict: CANDIDATE VANTAGE EXISTS ($w worker node(s)), but a measurement needs a pod exec on it and a route-specific probe with its own control; not implemented in this script."
+      verdict probe3a VOID "feasibility=CANDIDATE, measurement not implemented (would need exec into a pod on a worker node; extend this script with one probe + control + named route)"
+      verdict probe3b VOID "feasibility=CANDIDATE, measurement not implemented; also would require a write (credential mint): POST authentication/token or serviceaccounts/<sa>/token"
+    fi
+  fi
+else
+  verdict probe3a VOID "could not list nodes"; verdict probe3b VOID "could not list nodes"
+fi
+
+summarise; FINAL_RC=$?
+exit "$FINAL_RC"
+}
 
 # =================================================================================================
 if [ "$DRY" = 1 ]; then
@@ -530,6 +723,62 @@ if [ "$DRY" = 1 ]; then
   fi
   chk "no env var can override the container name (constant is readonly)" $GREP -q '^readonly CONTAINER=' "${BASH_SOURCE[0]}"
 
+  note "-- argument guard (the REAL parse_args, driven with typos)"
+  ( parse_args --lab-already-runing ) > "$RES/pa1.out" 2>&1; rc=$?
+  chk "a typo of --lab-already-running exits 64 and falls through to nothing (rc=$rc)" test "$rc" = 64
+  chk "the refusal names the bad argument" $GREP -q 'refusing unrecognised argument(s): --lab-already-runing' "$RES/pa1.out"
+  ( parse_args --lab-already-running extra ) > "$RES/pa2.out" 2>&1; rc=$?
+  chk "the flag plus any extra argument exits 64 (rc=$rc)" test "$rc" = 64
+  ( parse_args bogus ) > "$RES/pa3.out" 2>&1; rc=$?
+  chk "a bare word exits 64 (rc=$rc)" test "$rc" = 64
+  chk "--lab-already-running sets LAB_RUNNING=1 and DRY=0" test "$( DRY=0; LAB_RUNNING=0; parse_args --lab-already-running; echo "$LAB_RUNNING$DRY" )" = 10
+  chk "--selftest and --self-test are accepted as the dry-run mode" test "$( DRY=0; parse_args --selftest; echo "$DRY" )$( DRY=0; parse_args --self-test; echo "$DRY" )" = 11
+  chk "no argument leaves both modes off (default = start/probe/stop)" test "$( DRY=0; LAB_RUNNING=0; parse_args; echo "$LAB_RUNNING$DRY" )" = 00
+
+  note "-- real_mode driven against RECORDING stand-ins (trace captured from the run, not read from the source)"
+  sim() {   # $1 label  $2 LAB_RUNNING  $3 what 'docker inspect' reports
+    SIMTRACE="$RES/trace-$1.log"; : > "$SIMTRACE"; SIMOUT="$RES/out-$1.txt"
+    (
+      LAB_RUNNING="$2"; SIMRUN="$3"; RES_BASE="$RES/sim-$1"; VERDICTS=""; WE_STARTED=0; FINAL_RC=""
+      docker()  { printf 'docker %s\n' "$*" >> "$SIMTRACE"; case "$1" in inspect) echo "$SIMRUN" ;; esac; return 0; }
+      kind()    { printf 'kind %s\n' "$*" >> "$SIMTRACE"; return 0; }
+      kubectl() { printf 'kubectl %s\n' "$*" >> "$SIMTRACE"; case " $* " in *" /readyz "*) return 0 ;; esac; return 1; }
+      sleep()   { :; }
+      real_mode
+    ) > "$SIMOUT" 2>&1
+    SIMRC=$?
+  }
+  NEWVOID='lab is not running; this mode cannot start it, and a not-running lab is not a measurement'
+  NOTICE='this run did not start or stop the lab'
+
+  sim stopped 1 false
+  chk "--lab-already-running on a STOPPED container: exit 3 (VOID, not a finding) (rc=$SIMRC)" test "$SIMRC" = 3
+  chk "...its VOID text is exactly the new one" $GREP -qF "VOID] probe1: $NEWVOID" "$SIMOUT"
+  chk "...and it is NOT any other VOID's text (API-not-ready / no-ClusterIP / could-not-list absent)" bash -c '! /usr/bin/grep -qE "API server not ready|no ClusterIP|could not list|cannot inspect" "$0"' "$SIMOUT"
+  chk "...trace positive control: the run DID inspect the container" $GREP -q '^docker inspect' "$SIMTRACE"
+  chk "...trace: no docker start and no docker stop" bash -c '! /usr/bin/grep -qE "^docker (start|stop)" "$0"' "$SIMTRACE"
+  chk "...trace: no kubectl was issued against a lab that is not running" bash -c '! /usr/bin/grep -q "^kubectl" "$0"' "$SIMTRACE"
+  chk "...the notice that this run did not manage the lab is printed" $GREP -q "$NOTICE" "$SIMOUT"
+
+  sim running 1 true
+  chk "--lab-already-running on a RUNNING container proceeds past the assertion (not the new VOID)" bash -c '! /usr/bin/grep -qF "$1" "$0"' "$SIMOUT" "$NEWVOID"
+  chk "...trace positive control: it reached kubectl (readyz) and kind export" bash -c '/usr/bin/grep -q "^kubectl.*/readyz" "$0" && /usr/bin/grep -q "^kind export kubeconfig" "$0"' "$SIMTRACE"
+  chk "...trace: no docker start and no docker stop (stand-in cannot make probes PASS, so the run ends VOID rc=3: $SIMRC)" bash -c '! /usr/bin/grep -qE "^docker (start|stop)" "$0"' "$SIMTRACE"
+  chk "...trace: the only docker verb used is inspect" test "$($GREP '^docker' "$SIMTRACE" | cut -d' ' -f2 | sort -u | tr '\n' ' ')" = "inspect "
+  chk "...every kubectl call carried --kubeconfig and --context" bash -c '! /usr/bin/grep "^kubectl" "$0" | /usr/bin/grep -qv -- "--kubeconfig .*--context kind-ironic-kog"' "$SIMTRACE"
+  chk "...the notice is printed" $GREP -q "$NOTICE" "$SIMOUT"
+
+  sim default 0 false
+  chk "DEFAULT mode still starts the container (trace has docker start)" $GREP -q '^docker start ironic-kog-control-plane' "$SIMTRACE"
+  chk "DEFAULT mode still stops it from the trap (trace has docker stop)" $GREP -q '^docker stop .*ironic-kog-control-plane' "$SIMTRACE"
+  chk "DEFAULT mode: inspect, then start, then stop, in that order" test "$($GREP -nE '^docker (inspect|start|stop)' "$SIMTRACE" | sed -n '1p;2p;3p' | cut -d' ' -f2 | tr '\n' ' ')" = "inspect start stop "
+  chk "DEFAULT mode does NOT print the did-not-manage-the-lab notice" bash -c '! /usr/bin/grep -q "$1" "$0"' "$SIMOUT" "$NOTICE"
+  chk "DEFAULT mode does not emit the new VOID text" bash -c '! /usr/bin/grep -qF "$1" "$0"' "$SIMOUT" "$NEWVOID"
+
+  sim default-up 0 true
+  chk "DEFAULT mode against an already-running container still REFUSES (rc 2) and does not start or stop it (rc=$SIMRC)" test "$SIMRC" = 2
+  chk "...trace: no start, no stop" bash -c '! /usr/bin/grep -qE "^docker (start|stop)" "$0"' "$SIMTRACE"
+
   note "-- docker/kind/kubectl were never invoked by the dry-run body"
   chk "no container or cluster verb ran (shadow functions record any call: '${TOUCHED:-none}')" test -z "$TOUCHED"
   rm -rf "$DRYTMP"
@@ -537,159 +786,6 @@ if [ "$DRY" = 1 ]; then
   note "DRY-RUN FAILED: $fails check(s)"; exit 1
 fi
 
+
 # =================================================================================================
-# REAL MODE
-# =================================================================================================
-TS=$(date -u +%Y%m%dT%H%M%SZ)
-RES="$RESULTS_ROOT/$TS"
-mkdir -p "$RES" || die "cannot create $RES"
-: > "$RES/verdicts.tsv"
-KC="$RES/kubeconfig"
-note "results: $RES"
-
-# Refuse before touching anything if another session may be using the lab.
-st=$(docker inspect -f '{{.State.Running}}' "$CONTAINER") || die "docker inspect $CONTAINER failed (is the container present?)"
-[ "$st" = false ] || die "$CONTAINER is already running (State.Running=$st): another session may be using it; refusing to start/stop it"
-
-install_trap                                   # FIRST: before the container is started  TRAP-FIRST
-WE_STARTED=1                                   # set before the verb, so a half-started container is still stopped
-docker start "$CONTAINER" || { FINAL_RC=2; die "docker start failed"; }   # REAL-START
-note "started $CONTAINER at $(date -u +%H:%M:%SZ)"
-
-budget_left() { echo $(( WINDOW_BUDGET_S - ($(date +%s) - START_EPOCH) )); }
-
-kind export kubeconfig --name "$CLUSTER_NAME" --kubeconfig "$KC" || { FINAL_RC=2; die "kind export kubeconfig failed"; }
-KUBECTL=(kubectl --kubeconfig "$KC" --context "$KCTX" --request-timeout=10s)
-kc() { "${KUBECTL[@]}" "$@"; }
-
-ready=0
-for i in $(seq 1 "$API_WAIT_TRIES"); do
-  if kc get --raw /readyz >/dev/null; then ready=1; break; fi   # a failure here is retried, not asserted
-  sleep 5
-done
-if [ "$ready" = 0 ]; then
-  for p in probe1 probe2 probe3a probe3b; do verdict "$p" VOID "API server not ready after $((API_WAIT_TRIES*5))s"; done
-  summarise; FINAL_RC=$?; exit "$FINAL_RC"
-fi
-note "API ready after ~$(( (i-1)*5 ))s"
-
-# ---------------------------------------------------------------------------------------------
-# Probe 1 -- key-set diff (route: curl INSIDE the kind node, to the ironic Service ClusterIP --
-# the route the operator's controllers use; the wg0 DaemonSet is hostNetwork on that node).
-# ---------------------------------------------------------------------------------------------
-note ""; note "== probe 1: vendor key set vs declared key set =="
-P1=$RES/probe1; mkdir -p "$P1"
-P1_COLS=$RES/probe1.body-columns.tsv; printf 'kind\thttp\tcontent-length\tbytes\tfirst-byte\tclass\tattrib(aruba)\turl\n' > "$P1_COLS"
-IRONIC_IP=$(kc -n "$IRONIC_NS" get service ironic -o jsonpath='{.spec.clusterIP}') || IRONIC_IP=""
-TOKEN=""
-if kc -n "$IRONIC_NS" get secret ironic-keystone-token >/dev/null; then
-  TOKEN=$(kc -n "$IRONIC_NS" get secret ironic-keystone-token -o jsonpath='{.data.token}' | base64 -d) || TOKEN=""
-  [ -n "$TOKEN" ] || note "note: secret ironic-keystone-token exists but .data.token is empty"
-else
-  note "note: no secret openstack/ironic-keystone-token; sending no token (valid only for a noauth Ironic)"
-fi
-HDRS="X-OpenStack-Ironic-API-Version: $MICROVERSION"$'\n'"Accept: application/json"
-[ -n "$TOKEN" ] && HDRS="$HDRS"$'\n'"X-Auth-Token: $TOKEN"
-
-ironic_get() {   # $1 path $2 outfile -> echoes HTTP code (000 = transport failure). READ ONLY: curl default method GET.
-  local raw rc code tail cl
-  raw=$(printf '%s\n' "$HDRS" | docker exec -i "$CONTAINER" curl -sS --max-time 20 -H @- -w '\n%{http_code}\t%header{content-length}' "http://$IRONIC_IP:$IRONIC_PORT$1"); rc=$?
-  if [ "$rc" -ne 0 ]; then printf '%s\n' "transport-error rc=$rc" > "$2"; echo 000; return; fi
-  tail=${raw##*$'\n'}; code=${tail%%$'\t'*}; cl=${tail#*$'\t'}
-  [ "$tail" = "$code" ] && cl="UNKNOWN"
-  case "$cl" in "") cl=absent ;; UNKNOWN) ;; *[!0-9]*) cl="UNKNOWN(curl without %header{})" ;; esac
-  printf '%s' "${raw%$'\n'*}" > "$2"; printf '%s\t%s\n' "$code" "$cl" > "$2.meta"; echo "$code"
-}
-
-p1_ok=1
-if [ -z "$IRONIC_IP" ]; then
-  for k in "${KINDS[@]}" provision; do verdict "probe1/$k" VOID "no ClusterIP for service $IRONIC_NS/ironic"; done; p1_ok=0
-elif ! docker exec "$CONTAINER" sh -c 'command -v curl' >/dev/null; then
-  for k in "${KINDS[@]}" provision; do verdict "probe1/$k" VOID "curl is not present inside $CONTAINER"; done; p1_ok=0
-else
-  reach=0
-  for i in $(seq 1 "$IRONIC_WAIT_TRIES"); do
-    c=$(ironic_get /v1 "$P1/root.json"); case "$c" in 200|401|403) reach=1; break ;; esac; sleep 5
-  done
-  if [ "$reach" = 0 ]; then
-    for k in "${KINDS[@]}" provision; do verdict "probe1/$k" VOID "Ironic $IRONIC_IP:$IRONIC_PORT not reachable from inside the kind node after $((IRONIC_WAIT_TRIES*5))s (last http=$c; wg0 up?)"; done; p1_ok=0
-  fi
-fi
-
-if [ "$p1_ok" = 1 ]; then
-  for k in "${KINDS[@]}"; do
-    if [ "$(budget_left)" -le 0 ]; then verdict "probe1/$k" VOID "window budget exhausted"; continue; fi
-    spec=$(declare_kind "$k"); oasf=${spec%%|*}; rest=${spec#*|}; cpath=${rest%%|*}; lkey=${rest#*|}
-    info=$(pyrun oasinfo "$REPO/oas/$oasf"); irc=$?
-    if [ "$irc" -ne 0 ]; then verdict "probe1/$k" VOID "oasinfo rc=$irc: $(printf '%s' "$info" | head -c 160)"; continue; fi
-    prefix=$(printf '%s' "$info" | jq -r .prefix)
-    ccode=$(ironic_get "$cpath" "$P1/$k.collection.json")
-    if [ "$ccode" = 401 ] || [ "$ccode" = 403 ]; then
-      verdict "probe1/$k" VOID "GET $cpath -> $ccode: the stored Keystone token is rejected (or its header was not delivered); refreshing it would be a POST to Keystone, which this run does not do"; continue
-    fi
-    if [ "$ccode" != 200 ]; then verdict "probe1/$k" VOID "GET $cpath -> http $ccode"; continue; fi
-    if ! jq -e --arg l "$lkey" 'has($l)' "$P1/$k.collection.json" >/dev/null; then
-      verdict "probe1/$k" VOID "collection body has no '$lkey' key (shape differs from the document; instrument, not an empty fleet)"; continue
-    fi
-    n=$(jq -r --arg l "$lkey" '.[$l]|length' "$P1/$k.collection.json")
-    if jq -e 'has("next")' "$P1/$k.collection.json" >/dev/null; then P1_NEXT="${P1_NEXT:-}$k "; fi
-    uuid=$(jq -r --arg l "$lkey" '.[$l][0].uuid // empty' "$P1/$k.collection.json")
-    if [ "${n:-0}" = 0 ] || [ -z "$uuid" ]; then verdict "probe1/$k" VOID "zero objects examined: GET $cpath returned $n item(s) (control: 200 and key '$lkey' present)"; continue; fi
-    url="$prefix$uuid"
-    ocode=$(ironic_get "$url" "$P1/$k.object.json")
-    case "$ocode" in 2??) ;; *) verdict "probe1/$k" VOID "GET $url -> http $ocode"; continue ;; esac
-    p1_diff "$k" "$P1/$k.object.json" "GET $url (collection $cpath had $n item(s); microversion $MICROVERSION)"
-  done
-  note ""; note "probe 1 body column (what the vendor TRANSMITTED on the 2xx single-resource GET; content-length 'absent' is not 0):"
-  awk -F'\t' 'NR>1 {printf "  %-16s http=%-4s cl=%-8s bytes=%-6s first=%-7s %-16s attrib=%s  %s\n", $1, $2, $3, $4, $5, $6, $7, $8}' "$P1_COLS"
-  note "  collections with a 'next' link on page 1 (only page 1 is read): ${P1_NEXT:-none}"
-  attribution_text
-  verdict "probe1/provision" VOID "ironic-provision.yaml declares no single-resource GET response schema, so there is nothing to diff against; checking would mean diffing /v1/nodes/{uuid} against a schema the document does not declare for it"
-fi
-
-# ---------------------------------------------------------------------------------------------
-# Probe 2 -- cert_key migration-branch population
-# ---------------------------------------------------------------------------------------------
-note ""; note "== probe 2: kubernetes-cluster PKI Secrets without a cert-key field =="
-P2=$RES/probe2.secrets-reduced.json
-# Reduced on the fly: names, key NAMES, and the BYTE LENGTH of cert-key. No secret value is stored.
-if kc get secrets --all-namespaces -o json | jq '[.items[] | {namespace:.metadata.namespace, name:.metadata.name, component:(.metadata.labels["app.kubernetes.io/component"] // null), keys:((.data // {})|keys), certKeyBytes:(if (.data // {}) | has("cert-key") then (.data["cert-key"]|@base64d|length) else null end)}]' > "$P2"; then
-  p2_verdict "$P2"
-else
-  verdict probe2 VOID "could not list/reduce Secrets (kubectl or jq failed)"
-fi
-
-# ---------------------------------------------------------------------------------------------
-# Probe 3 -- feasibility FIRST, reported separately from any measurement
-# ---------------------------------------------------------------------------------------------
-note ""; note "== probe 3: feasibility (separate from measurement) =="
-P3=$RES/probe3.nodes-reduced.json
-if kc get nodes -o json | jq '[.items[] | {name:.metadata.name, controlPlane:((.metadata.labels // {}) | has("node-role.kubernetes.io/control-plane"))}]' > "$P3"; then
-  total=$(jq 'length' "$P3")
-  if [ "$total" -lt 1 ]; then
-    verdict probe3a VOID "instrument check failed: kubectl listed 0 nodes (the control plane itself must appear)"
-    verdict probe3b VOID "instrument check failed: kubectl listed 0 nodes"
-  else
-    w=$(p3_workers "$P3")
-    # blade evidence from the probe-1 node collection, if we have it (reads only)
-    blades="unknown"
-    if [ -s "$RES/probe1/node.collection.json" ] && jq -e 'has("nodes")' "$RES/probe1/node.collection.json" >/dev/null; then
-      blades=$(jq -r '.nodes | map("\(.name // .uuid):\(.provision_state // "?")/\(.power_state // "?")") | join(", ")' "$RES/probe1/node.collection.json")
-    fi
-    note "feasibility: kind cluster has $total node(s), $w non-control-plane. Ironic nodes seen: $blades"
-    if [ "$w" -eq 0 ]; then
-      note "feasibility verdict: NO VANTAGE. Nothing here runs on a blade. The only process able to curl from this lab is the kind node itself, which sits on the MANAGEMENT side."
-      verdict probe3a VOID "feasibility=NO. Question: can a blade reach a management-side address. Needs a process ON a blade; this lab is single-node ($total node, 0 workers) and its Ironic nodes ($blades) offer no execution channel. A reading from the kind node would be the wrong vantage (management-to-management) and is deliberately not taken"
-      verdict probe3b VOID "feasibility=NO. Question: can a drain consumer mint a credential on demand. Needs a drain consumer vantage (none) AND minting is a write (a TokenRequest or Keystone POST), which this run does not perform -- would require a write: POST authentication/token or serviceaccounts/<sa>/token"
-    else
-      note "feasibility verdict: CANDIDATE VANTAGE EXISTS ($w worker node(s)), but a measurement needs a pod exec on it and a route-specific probe with its own control; not implemented in this script."
-      verdict probe3a VOID "feasibility=CANDIDATE, measurement not implemented (would need exec into a pod on a worker node; extend this script with one probe + control + named route)"
-      verdict probe3b VOID "feasibility=CANDIDATE, measurement not implemented; also would require a write (credential mint): POST authentication/token or serviceaccounts/<sa>/token"
-    fi
-  fi
-else
-  verdict probe3a VOID "could not list nodes"; verdict probe3b VOID "could not list nodes"
-fi
-
-summarise; FINAL_RC=$?
-exit "$FINAL_RC"
+real_mode

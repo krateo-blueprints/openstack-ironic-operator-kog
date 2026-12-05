@@ -871,6 +871,31 @@ check-policy-override:   # an Ironic policy override that fails SILENTLY must fa
 	python3 -I scripts/check-ironic-policy-override.py --self-test && \
 		python3 -I scripts/check-ironic-policy-override.py local/ironic-policy-override.example.yaml
 
+check-lab-probe-dryrun:   # the lab probe's ~30 dry-run arms, which CI never ran
+# THE PROBE'S DRY-RUN IS A SELF-TEST THAT NOTHING EXERCISED. Measured 2026-12-05: of the six
+# shell scripts here carrying a self-test or dry-run, THREE are reachable from `check:`
+# (check-go-fmt.sh, verify-publisher-scope.sh, arm7.sh) and three were not. So wiring a shell
+# self-test in is the established convention and this was a gap in it, not a novelty.
+# IT IS THE ONLY ONE OF THE THREE THAT CAN SAFELY RUN HERE, measured rather than assumed:
+#     create-ironic-oas-configmap.sh  --dry-run  exit 1, and it REACHES THE DOCKER DAEMON
+#     probe-0430-config-header.sh     --dry-run  exit 2
+#     lab-probe-receiver-questions.sh --dry-run  exit 0, no daemon contact      <- this one
+# The other two stay unwired on purpose. Their dry-runs would fail in CI for reasons unrelated
+# to the arms they contain, and a check that reaches for a Docker daemon is a liability rather
+# than a screen. Wiring all three "for consistency" would have broken the build.
+# WHAT THE ARMS COVER, and why losing them silently would matter: the trap is installed before
+# the docker start; `--lab-already-running` never invokes start or stop; a stopped container in
+# that mode is a VOID with text distinct from all four other VOIDs; every kubectl call carries
+# --kubeconfig and --context; and a mistyped mode flag exits 64 instead of running the OTHER
+# mode. That last one is not hypothetical -- a mistyped flag in this file once created a kind
+# cluster and probed a live Ironic.
+# ITS OWN POSITIVE CONTROL IS A MUTATION, not a passing arm: a `docker start` planted in the
+# new-mode branch of a temp copy made the dry-run fail on three trace arms. A trace arm that
+# passes proves nothing on its own; the planted start is what proves it can disagree.
+# NOT COVERED: real docker, kind and kubectl behaviour, and any live run. This target exercises
+# the arms, not the lab.
+	@./scripts/lab-probe-receiver-questions.sh --dry-run >/dev/null
+
 check-screens-are-wired:   # every scripts/check-*.py must be REACHABLE from `check:`
 # THE RECIPE RUNS THE SELF-TEST FIRST, because 31 of the 34 standing targets do and the three
 # that do not are the exception, not the pattern -- measured, after my first wiring made this a
@@ -1219,7 +1244,7 @@ check-blueprints:   # the two Marketplace blueprints would publish AND render a 
 	python3 -I scripts/check-blueprint-metadata.py --self-test && \
 		python3 -I scripts/check-blueprint-metadata.py $(if $(BLUEPRINT_ONLINE),--online,)
 
-check: check-release-set-selftest check-screen-flags check-go-fmt check-findby-reachability check-upstream-arm-drift check-properties-fixture check-examples check-mapping-sources check-oas-defaults check-path-forms check-schema-warnings-selftest check-blueprints check-restdefinition-shape check-chart-version-moved check-chart-version-form check-chart-renders check-charts-render-something check-release-table check-worker-node-ip check-publisher-keys check-lab-cd-versions check-bmc-passthrough check-policy-override check-spec-update-path check-publisher-scope-selftest check-transition-gates check-arm7-selftest check-committed-credentials check-condition-flap-watcher-selftest check-capture-watch-stream-selftest check-resync-cadence-selftest check-core-provider-upgrade-path check-findby-resolves check-screens-are-wired   # every standing screen
+check: check-release-set-selftest check-screen-flags check-go-fmt check-findby-reachability check-upstream-arm-drift check-properties-fixture check-examples check-mapping-sources check-oas-defaults check-path-forms check-schema-warnings-selftest check-blueprints check-restdefinition-shape check-chart-version-moved check-chart-version-form check-chart-renders check-charts-render-something check-release-table check-worker-node-ip check-publisher-keys check-lab-cd-versions check-bmc-passthrough check-policy-override check-spec-update-path check-publisher-scope-selftest check-transition-gates check-arm7-selftest check-committed-credentials check-condition-flap-watcher-selftest check-capture-watch-stream-selftest check-resync-cadence-selftest check-core-provider-upgrade-path check-findby-resolves check-screens-are-wired check-lab-probe-dryrun   # every standing screen
 	@echo "all standing screens passed"
 
 # check-channel-entry-selftest stood here and went on 2026-11-28 with the release-chart
