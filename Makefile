@@ -954,8 +954,24 @@ check-findby-resolves:   # a `findby` whose method+path does not exist in any OA
 # THE SEVERITY IS WORSE THAN A STALE ASSERTION, verified by them at restResources.go:949/965:
 # path A returns ExternalObservation{ResourceExists: true, ResourceUpToDate: true} from inside
 # the FINDBY branch. Create is therefore never dispatched and THE RESOURCE IS NEVER PROVISIONED
-# AT ALL, while the CR reports Ready=True/Available with Synced=ReconcileSuccess -- inside a
-# composition whose rollup cannot distinguish an asserted True from an observed one. A
+# AT ALL. What the CR then REPORTS was wrong in the version I merged, and is corrected here from
+# the source at the tag the lab runs, 0.99.0 :544-545:
+#     unstructuredtools.SetConditions(mg, customcondition.AssumedUpToDate(
+#         "Resource is assumed to be up-to-date. API call not found for FindBy."))
+# So it is Ready=True with reason AssumedUpToDate -- NOT Available -- and this handler sets no
+# Synced of its own. THE ASSERTED STATE NAMES ITSELF, and the message even says which path
+# produced it ("API call not found for FindBy" vs "Returned body is nil"), so one read of
+# .status.conditions[?(@.type=="Ready")].reason answers two questions at once.
+# I MERGED THE WRONG STATE BECAUSE A COMMENT SAID SO, AND THE COMMENT IS PAST TENSE: :529 opens
+# "This used to set condition.Available() ...", describing the behaviour that was REMOVED, and
+# :538 says "The STATUS stays True on purpose; see AssumedUpToDate for why Unknown would be
+# worse." A comment can be a changelog entry; quoting one as present-tense behaviour reads as
+# sourced and is not. Third time today a quoted comment answered a different question than the
+# one it was cited for -- here the difference was the TENSE.
+# WHAT THIS CHANGES ABOUT THE SEVERITY, and it is not smaller: the signal is NOT missing. The
+# reason is distinct and greppable. What cannot distinguish it is a CONSUMER -- a composition
+# rollup reading only status: True -- so the gap is a consumer, not an absent signal, and the
+# remedy that follows is a different one from what a missing-signal reading suggests. A
 # condition-only fix leaves exists:true in place: the failure becomes visible and the resource
 # still never works. So this screen guards an outage, not drift.
 # BUT "IT FIRES ON THE FIRST OBSERVE" IS NOT TRUE OF EVERY KIND HERE, measured today against
