@@ -817,6 +817,13 @@ check-release-table:   # docs/release.md's table must agree with charts/*/Chart.
 	python3 -I scripts/check-release-table.py --selftest && \
 		python3 -I scripts/check-release-table.py
 
+check-ingress-docs:   # the guide's HA controlPlane.endpoint claims must match what the chart enforces (#216)
+	# The guide told operators to put an external LB or a DNS name in controlPlane.endpoint;
+	# the blade requires an IPv4 address inside one of its own subnets. Self-test first, with
+	# a mutant per option annotation and one for the constraint sentence, each asserted by message.
+	python3 -I scripts/check-ingress-docs.py --selftest && \
+		python3 -I scripts/check-ingress-docs.py
+
 check-worker-node-ip:   # the worker's node-ip must honour the subnet mask the blade has (#128)
 	# Through kubernetes-cluster 0.16.1 the join matched the VIP's first three octets as a
 	# string -- a /24 assumption. This renders the REAL worker userData with helm, cuts the
@@ -1275,7 +1282,7 @@ check-blueprints:   # the two Marketplace blueprints would publish AND render a 
 	python3 -I scripts/check-blueprint-metadata.py --self-test && \
 		python3 -I scripts/check-blueprint-metadata.py $(if $(BLUEPRINT_ONLINE),--online,)
 
-check: check-release-set-selftest check-screen-flags check-go-fmt check-findby-reachability check-upstream-arm-drift check-properties-fixture check-examples check-mapping-sources check-oas-defaults check-path-forms check-schema-warnings-selftest check-blueprints check-restdefinition-shape check-chart-version-moved check-chart-version-form check-chart-renders check-charts-render-something check-release-table check-worker-node-ip check-publisher-keys check-lab-cd-versions check-bmc-passthrough check-policy-override check-spec-update-path check-publisher-scope-selftest check-transition-gates check-arm7-selftest check-committed-credentials check-condition-flap-watcher-selftest check-capture-watch-stream-selftest check-resync-cadence-selftest check-core-provider-upgrade-path check-findby-resolves check-findby-identifier-in-item check-screens-are-wired check-lab-probe-dryrun   # every standing screen
+check: check-release-set-selftest check-screen-flags check-go-fmt check-findby-reachability check-upstream-arm-drift check-properties-fixture check-examples check-mapping-sources check-oas-defaults check-path-forms check-schema-warnings-selftest check-blueprints check-restdefinition-shape check-chart-version-moved check-chart-version-form check-chart-renders check-charts-render-something check-release-table check-ingress-docs check-worker-node-ip check-publisher-keys check-lab-cd-versions check-bmc-passthrough check-policy-override check-spec-update-path check-publisher-scope-selftest check-transition-gates check-arm7-selftest check-committed-credentials check-condition-flap-watcher-selftest check-capture-watch-stream-selftest check-resync-cadence-selftest check-core-provider-upgrade-path check-findby-resolves check-findby-identifier-in-item check-screens-are-wired check-lab-probe-dryrun   # every standing screen
 	@echo "all standing screens passed"
 
 # check-channel-entry-selftest stood here and went on 2026-11-28 with the release-chart

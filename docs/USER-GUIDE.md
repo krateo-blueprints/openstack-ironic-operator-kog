@@ -570,14 +570,49 @@ The v0.3.4 widened undeploy gate handles this. Recovery time observed: 45s.
 # Cluster ingress (for the `kubernetes-cluster` blueprint)
 
 This section applies when you're using the `kubernetes-cluster` chart
-to bootstrap a kubeadm cluster on top of the BaremetalHosts. The CP's
-cloud-init publishes the join command into its own Node CR via
-`kubectl patch` against the **management cluster's apiserver**, which
-means each blade has to reach that apiserver from the provisioning
-network. Pick one option below, set the address on
-`spec.managementCluster.apiUrl` AND `spec.controlPlane.endpoint` (HA),
-and record the choice on `spec.network.managementApiReachability` so
-future tooling can branch on it.
+to bootstrap a kubeadm cluster on top of the BaremetalHosts.
+
+> **Read this first: the matrix below mixes two different addresses.**
+> It was written to describe how blades reach the **management**
+> cluster's apiserver, but `spec.controlPlane.endpoint` is the
+> **workload** cluster's apiserver endpoint. They are different
+> addresses with different owners. The two constraints below apply to
+> `controlPlane.endpoint` only. Tracked in
+> [#216](https://github.com/krateo-platformops/openstack-ironic-operator/issues/216);
+> the matrix has not been split yet.
+>
+> - `spec.managementCluster.apiUrl` no longer exists in the chart
+>   schema (removed in `kubernetes-cluster` 0.13.25: the CP does not
+>   talk to the management apiserver any more; its published values
+>   travel through Ironic's `node.extra`). Do not set it.
+> - `spec.network.managementApiReachability` is a documentation-only
+>   hint that nothing reads. Record your choice there if you like.
+
+### HA `controlPlane.endpoint`: the constraint the code enforces
+
+On the HA path the endpoint must be **an IPv4 address inside one of the
+blades' own subnets** (a bare IP, or `IP:port`). It is not optional to
+meet this if you type one: the control-plane cloud-init derives the
+blade's `ADVERTISE_IP` by mask-matching the endpoint against the
+blade's interfaces, then kube-vip claims the address on that
+interface. Before anything uses a typed endpoint, the blade checks that
+it is IPv4, that it falls inside a blade subnet, and that nothing
+already answers for it; any failure aborts the bootstrap instead of
+falling back to another address. A hostname cannot be mask-compared or
+arpinged, so a DNS name is refused.
+
+Leave `controlPlane.endpoint` empty and the bootstrap CP picks a free
+address in its own subnet, claims it with kube-vip and publishes it
+(chart 0.13.2+). That is the lowest-friction HA path.
+
+What each option in the matrix means for `controlPlane.endpoint` on HA:
+
+| Option | HA `controlPlane.endpoint` support |
+|---|---|
+| `external-lb` | **NOT supported.** An operator's LB address is not on a blade's subnet, so the in-subnet check refuses it. Gap tracked in #216. |
+| `metallb` | **Only if** the advertised address lands inside a blade's own subnet. |
+| `kube-vip` | **Supported.** This is the path the chart is written for. |
+| `nodeport-dns` | **NOT supported.** A DNS name cannot be mask-compared or arpinged and is refused. Single-CP dev/PoC only. |
 
 ### Option matrix
 
@@ -585,7 +620,7 @@ future tooling can branch on it.
 |---|---|---|---|
 | `external-lb` | F5 / HAProxy / cloud LB owns 6443 in front of the management apiservers. Operator-provided. | Production / enterprise default. | LB handles it. |
 | `metallb` | MetalLB installed on the management cluster, with L2 or BGP advertised into the provisioning network. | Lab + small prod where blades share L2 with the management nodes. | Active/passive via L2 election. |
-| `kube-vip` | A static-pod `kube-vip` DaemonSet baked into the **bare-metal CP cloud-init** that VIP-balances ITS OWN cluster's apiserver (does not solve management-cluster reachability — covered for completeness because some users conflate it). | NOT what this section is about; listed to disambiguate. | n/a |
+| `kube-vip` | A static-pod `kube-vip` DaemonSet baked into the **bare-metal CP cloud-init** that VIP-balances ITS OWN cluster's apiserver (does not solve management-cluster reachability — covered for completeness because some users conflate it). | The only option whose `controlPlane.endpoint` the chart accepts on HA. | Active/passive via kube-vip leader election. |
 | `nodeport-dns` | Expose management apiserver via NodePort on every management node, fronted by a DNS round-robin record. | Single-CP dev/PoC only. | None — DNS RR isn't real failover. |
 
 ### Constraint enforced by kubeadm
@@ -594,11 +629,12 @@ From the kubeadm HA docs:
 
 > *"Make sure the address of the load balancer always matches the address of kubeadm's `ControlPlaneEndpoint`."*
 
-So whatever you pick, `spec.controlPlane.endpoint` (advertised to
-`kubeadm init --control-plane-endpoint=...`) must equal the address
-the blades can reach. The MVP scaffold defaults `endpoint` to empty
-(`""`), which is acceptable for single-CP. For Milestone 1's HA path,
-making this consistent with the LB choice is a hard requirement.
+This is why the constraint above bites: `spec.controlPlane.endpoint`
+(advertised to `kubeadm init --control-plane-endpoint=...`) must equal
+the address the nodes reach the workload apiserver on, and on this
+chart that address is the one kube-vip claims on a blade's subnet. The
+MVP scaffold defaults `endpoint` to empty (`""`), which is acceptable
+for single-CP and, on HA, lets the bootstrap CP derive one.
 
 ### CA bundle
 

@@ -386,7 +386,7 @@ spec:
 ```yaml
 spec:
   controlPlane:
-    endpoint: ""                                # set for HA (LB hostname)
+    endpoint: ""                                # empty = derived on HA; if set: IPv4 inside a blade subnet (not a hostname) -- #216
     node:                                       # bootstrap CP (index 0)
       nodeName: blade06
       nodeUuid: 2f05176e-…
