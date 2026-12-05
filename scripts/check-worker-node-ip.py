@@ -47,7 +47,7 @@ performs both, but only when NO endpoint is declared). cp-init.sh now defines an
 function out of the render, and executes it with a stubbed `ip` and a stubbed `arping`
 (recording its argv) against a case table: free (pass), occupied (FAIL), outside every subnet
 (FAIL, arping never reached), arping unable to run (FAIL, not read as "free"), and a HOSTNAME
-(must skip AND say so, arping never reached). It also asserts the call precedes the kube-vip
+(must FAIL with the hostname reason, arping never reached). It also asserts the call precedes the kube-vip
 manifest write, and that the no-endpoint render still has the derivation and no validator.
 Mutants that must fail, by name, are in selftest(): in-subnet inverted, occupied falling back
 to probing, and the hostname discriminator removed.
@@ -522,13 +522,14 @@ VAL_CASES = [
      "10.20.30.100", ["10.20.30.7/24"], 127, 1,
      ["COULD NOT RUN", "arping exit 127"], ["passed the duplicate-address check"],
      ["-D -q -c 2 -w 3 -I eth0 10.20.30.100"]),
-    ("typed HOSTNAME -> SKIPS both checks and SAYS so; arping NEVER reached",
-     "cp.example.com", ["10.20.30.7/24"], 1, 0,
-     ["'cp.example.com' is not an IPv4 address", "SKIPPED"], ["FAILED", "passed"], []),
-    ("typed HOSTNAME with an occupied-looking arping rc still skips (no probe is attempted)",
-     "kube-api.lab.internal", [], 1, 0, ["SKIPPED"], ["FAILED"], []),
-    ("octet > 255 is not an IP -> skipped as a hostname, logged",
-     "10.20.30.300", ["10.20.30.7/24"], 1, 0, ["SKIPPED"], ["FAILED"], []),
+    ("typed HOSTNAME -> FAILS with the real reason (not supported); arping NEVER reached",
+     "cp.example.com", ["10.20.30.7/24"], 0, 1,
+     ["'cp.example.com' is not an IPv4 address", "DNS/hostname endpoints are not supported", "eth0=10.20.30.7/24"],
+     ["in-subnet check", "passed", "SKIPPED"], []),
+    ("typed HOSTNAME with no interfaces still fails for the hostname reason",
+     "kube-api.lab.internal", [], 1, 1, ["is not an IPv4 address"], ["in-subnet check"], []),
+    ("octet > 255 is not an IP -> fails as a non-IPv4 endpoint",
+     "10.20.30.300", ["10.20.30.7/24"], 1, 1, ["is not an IPv4 address"], ["in-subnet check"], []),
     ("typed IP:port is port-stripped like subnet_ifaddr does",
      "10.20.30.100:6443", ["10.20.30.7/24"], 0, 0,
      ["10.20.30.100 passed the in-subnet check"], ["SKIPPED", "FAILED"], ["-D -q -c 2 -w 3 -I eth0 10.20.30.100"]),
@@ -724,17 +725,17 @@ def selftest():
     mutant("a: in-subnet check inverted",
            'if [ -z "$iface" ]; then', 'if [ -n "$iface" ]; then',
            ["typed IP, in-subnet, free", "typed IP on no interface", "typed IP just past"],
-           ["typed HOSTNAME -> SKIPS", "octet > 255"])
+           ["typed HOSTNAME -> FAILS", "octet > 255"])
     fn_b = re.sub(r'return 1 ;;(\s+)\*\)',
                   lambda mo: 'echo "using $(vip_candidates "$addr" "$plen" | head -1) instead"; return 0 ;;' + mo.group(1) + '*)',
                   fn, count=1)
     mutant("b: occupied falls back to probing instead of failing",
            fn, fn_b,
            ["typed IP, in-subnet, OCCUPIED"],
-           ["typed IP, in-subnet, free", "typed IP on no interface", "typed HOSTNAME -> SKIPS"])
+           ["typed IP, in-subnet, free", "typed IP on no interface", "typed HOSTNAME -> FAILS"])
     mutant("c: hostname discriminator removed",
            'if ! ip4_to_int "$host" >/dev/null; then', 'if false; then',
-           ["typed HOSTNAME -> SKIPS", "typed HOSTNAME with", "octet > 255"],
+           ["typed HOSTNAME -> FAILS", "typed HOSTNAME with", "octet > 255"],
            ["typed IP, in-subnet, free", "typed IP, in-subnet, OCCUPIED", "typed IP on no interface"])
     # c2: with the in-subnet gate ALSO gone, a hostname reaches arping itself -- assert that exact reach.
     m_c2 = fn.replace('if ! ip4_to_int "$host" >/dev/null; then', 'if false; then', 1) \
@@ -743,7 +744,8 @@ def selftest():
     assertion("mutant (c2: discriminator AND in-subnet gate removed): a hostname REACHES arping (argv %s)" % argv,
               m_c2 != fn and any("cp.example.com" in a for a in argv))
     so, rc, argv = run_validate(helpers, fn, "cp.example.com", ["10.20.30.7/24"], 0)
-    assertion("shipped: the same hostname never reaches arping", argv == [] and rc == 0 and "SKIPPED" in so)
+    assertion("shipped: the same hostname never reaches arping and fails for the hostname reason",
+              argv == [] and rc == 1 and "is not an IPv4 address" in so)
     try:
         extract_validator("echo hi\n")
         assertion("VOID when the render has no validator", False)

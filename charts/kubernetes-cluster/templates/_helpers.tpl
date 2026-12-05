@@ -1598,15 +1598,18 @@ write_files:
       #
       # Both checks FAIL LOUDLY and never fall back to another address: the
       # operator typed it because something in their world reserved it.
-      # A hostname cannot be arpinged or mask-compared. ip4_to_int is the
-      # discriminator; for a non-IPv4 endpoint BOTH checks are skipped and the
-      # log says so (a silent skip reads as a pass). No resolution is attempted.
+      # A hostname cannot be arpinged or mask-compared, and the HA path below
+      # derives ADVERTISE_IP by mask-matching this address against the blade's own
+      # interfaces (`test -n "$ADVERTISE_IP"`), so a non-IPv4 endpoint can never
+      # work here (single-CP included: this branch is gated on the endpoint, not on
+      # cpNodes). ip4_to_int is the discriminator; it FAILS with that reason instead
+      # of dying two lines later at a bare test. No resolution is attempted.
       apt-get install -y iputils-arping >/dev/null 2>&1 || true
       validate_typed_endpoint() {
         local host="${1%%:*}" iface="" addr="" plen="" rc=0
         if ! ip4_to_int "$host" >/dev/null; then
-          echo "typed controlPlane.endpoint host '$host' is not an IPv4 address: in-subnet and duplicate-address checks SKIPPED (neither performed nor satisfied)"
-          return 0
+          echo "typed controlPlane.endpoint host '$host' is not an IPv4 address: DNS/hostname endpoints are not supported on this path (ADVERTISE_IP is derived by matching the endpoint against this blade's subnets, which a name cannot do; no resolution is attempted). interfaces:$(ip -o -4 addr show | awk '{printf " %s=%s", $2, $4}')"
+          return 1
         fi
         read -r iface addr plen < <(subnet_ifaddr "$host") || true
         if [ -z "$iface" ]; then

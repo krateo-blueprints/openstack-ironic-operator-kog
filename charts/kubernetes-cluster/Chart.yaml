@@ -30,7 +30,7 @@ type: application
 # 0.17.4: a TYPED controlPlane.endpoint is validated on the bootstrap blade before anything uses
 # it (#128): it must sit inside one of the blade's subnets (mask-aware) and `arping -D` must find
 # it unanswered; either failure aborts cp-init.sh naming the address and the blade's interfaces.
-# A hostname endpoint skips both checks and logs that it did. Derived VIPs are not re-probed.
+# A non-IPv4 endpoint FAILS with that reason (it could never derive ADVERTISE_IP). Derived VIPs are not re-probed.
 # Verified by rendering and a stubbed case table; NOT runtime-verified on a blade. No input changes.
 # 0.17.3: the /24 assumption is gone from the other four live sites (#128): cp-init.sh's HA
 # ADVERTISE_IP/VIP_IFACE and its VIP probe, and the replica join.sh's VIP_IFACE and etcd-learner
