@@ -1,7 +1,7 @@
 # openstack-ironic-operator - Ironic + Krateo integration
 .PHONY: help apply-oas apply-restdef deploy-ironic validate-chart \
         kind-up kind-down local-up local-down ironic-up ironic-image ironic-down ironic-forward smoke-test kubeconfig \
-        ironic-backend-direct ironic-backend-local sweep-uncovered-rules check-sweep-selftest check-meta-screen-arms
+        ironic-backend-direct ironic-backend-local sweep-uncovered-rules check-sweep-selftest check-meta-screen-arms check-release-notes-fallback release-notes-fallback-live
 
 HELM_NAMESPACE ?= default
 IRONIC_NS ?= openstack
@@ -1344,7 +1344,18 @@ sweep-uncovered-rules:
 check-sweep-selftest:   # prove the sweep can find an uncovered rule, and can VOID, before trusting its silence
 	python3 -I scripts/sweep-uncovered-rules.py --self-test
 
-check: check-release-set-selftest check-screen-flags check-go-fmt check-findby-reachability check-upstream-arm-drift check-properties-fixture check-examples check-mapping-sources check-oas-defaults check-path-forms check-schema-warnings-selftest check-blueprints check-restdefinition-shape check-chart-version-moved check-chart-version-form check-chart-renders check-charts-render-something check-release-table check-ingress-docs check-retired-key-instructions check-worker-node-ip check-undeploy-blocked-marker check-publisher-keys check-lab-cd-versions check-bmc-passthrough check-policy-override check-spec-update-path check-publisher-scope-selftest check-transition-gates check-arm7-selftest check-committed-credentials check-condition-flap-watcher-selftest check-capture-watch-stream-selftest check-resync-cadence-selftest check-core-provider-upgrade-path check-findby-resolves check-findby-identifier-in-item check-screens-are-wired check-lab-probe-dryrun check-sweep-selftest check-meta-screen-arms   # every standing screen
+# #257: a published release body carrying the release-notes FALLBACK marker. `check` runs only the
+# OFFLINE halves -- the self-test (stub gh, fixtures) and `--history` (no tag added to the baseline).
+# The read of the live releases needs gh auth and the network, so it runs in
+# .github/workflows/release-notes-fallback.yaml; run it by hand with `make release-notes-fallback-live`.
+check-release-notes-fallback:
+	python3 -I scripts/check-release-notes-fallback.py --self-test
+	python3 -I scripts/check-release-notes-fallback.py --history
+
+release-notes-fallback-live:   # networked; VOID (exit 2, NOT a pass) without gh auth
+	python3 -I scripts/check-release-notes-fallback.py
+
+check: check-release-set-selftest check-screen-flags check-go-fmt check-findby-reachability check-upstream-arm-drift check-properties-fixture check-examples check-mapping-sources check-oas-defaults check-path-forms check-schema-warnings-selftest check-blueprints check-restdefinition-shape check-chart-version-moved check-chart-version-form check-chart-renders check-charts-render-something check-release-table check-ingress-docs check-retired-key-instructions check-worker-node-ip check-undeploy-blocked-marker check-publisher-keys check-lab-cd-versions check-bmc-passthrough check-policy-override check-spec-update-path check-publisher-scope-selftest check-transition-gates check-arm7-selftest check-committed-credentials check-condition-flap-watcher-selftest check-capture-watch-stream-selftest check-resync-cadence-selftest check-core-provider-upgrade-path check-findby-resolves check-findby-identifier-in-item check-screens-are-wired check-lab-probe-dryrun check-sweep-selftest check-meta-screen-arms check-release-notes-fallback   # every standing screen
 	@echo "all standing screens passed"
 
 # check-channel-entry-selftest stood here and went on 2026-11-28 with the release-chart

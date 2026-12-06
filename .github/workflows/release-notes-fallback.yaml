@@ -1,0 +1,51 @@
+# Fail when a published release body carries the release-notes FALLBACK marker (#257).
+#
+# WHY THIS EXISTS. 10 of 16 releases shipped with "Generated notes are unavailable for this
+# release." and every run was green: a missing credential SKIPS the release-notes job and an
+# exhausted org usage limit makes it SUCCEED with the fallback. Nothing in the release
+# process had a failing case.
+#
+# WHY IT IS NOT IN `make check`. It needs the network and an authenticated `gh`; most local
+# runs have neither, and a PR gate that depends on the GitHub API turns an outage into red
+# pull requests. `make check` runs the offline halves (self-test, baseline-growth history);
+# this workflow is the live read.
+#
+# WHEN. After every release-notes run (the body is final by then), nightly (a backfill or an
+# edit can change a body at any time), and by hand.
+#
+# THE RUN FAILS on exit 1 (a NEW fallback, or a stale baseline entry) and on exit 2 (VOID: it
+# could not read the releases -- NOT a pass). No `|| true`, no `continue-on-error`.
+name: release-notes-fallback
+
+on:
+  workflow_run:
+    workflows: [release-notes]
+    types: [completed]
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fallback:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+
+      - name: Install PyYAML
+        run: python3 -m pip install pyyaml
+
+      - name: Read every published release body
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: python3 -I scripts/check-release-notes-fallback.py

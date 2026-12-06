@@ -1,0 +1,21 @@
+# Known-fallback release tags for scripts/check-release-notes-fallback.py (#257).
+#
+# THIS LIST ONLY SHRINKS. A commit that ADDS a tag fails `make check` (BASELINE-GROWN, via
+# `--history`). A new fallback is a failure to fix -- re-run release-notes for the tag after
+# the org usage limit resets -- never an entry to record here.
+#
+# These ten were measured on 2026-12-06 by reading every published release body; all carry
+# "Generated notes are unavailable for this release." The maintainer backfills them AFTER
+# release 0.3.15. When a backfill replaces a body, the screen reports STALE-BASELINE-ENTRY
+# for it: delete the entry.
+tags:
+  - 0.2.0
+  - 0.3.0
+  - 0.3.1
+  - 0.3.2
+  - 0.3.3
+  - 0.3.4
+  - 0.3.7
+  - 0.3.8
+  - 0.3.13
+  - 0.3.14
