@@ -64,8 +64,14 @@ kubectl apply -f compositiondefinition.yaml     # from inside this chart
 ```
 
 The chart version *is* the served apiVersion: `0.17.4` is served as
-`composition.krateo.io/v0-17-4`, and registering a version stops the previous one
-being served. `lifecycleApiVersion` must name the registered `baremetal-host`
+`composition.krateo.io/v0-17-4`. Registering a new version does not unserve the old
+ones: every chart version stays served, and storage moves to a permissive internal
+`vacuum` version. An old version is instead removed from the CRD once nothing
+references it any more (no other CompositionDefinition, no composition still labelled
+with it, no instance left unaccounted for) after a grace period. Anything still pinned
+to a removed version then fails to render with `no matches for kind ... in version ...`,
+so migrate instances off a version before it becomes eligible for removal (#226).
+`lifecycleApiVersion` must name the registered `baremetal-host`
 version; left empty it uses the one this chart was released against
 (`v0-8-1`).
 

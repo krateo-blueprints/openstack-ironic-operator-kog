@@ -905,13 +905,23 @@ def self_test():
             "pull-bh": "helm pull oci://ghcr.io/krateo-blueprints/charts/baremetal-host --version 0.8.1\n",
             "pull-kc": "helm pull oci://ghcr.io/krateo-blueprints/charts/kubernetes-cluster --version 0.17.4\n",
             "served": ("The chart version *is* the served apiVersion: `0.17.4` is served as\n"
-                       "`composition.krateo.io/v0-17-4`, and registering stops the previous.\n"),
+                       "`composition.krateo.io/v0-17-4`, and old versions are removed later.\n"),
         }
 
-        def readme(**over):
+        bhp = os.path.join(td, "charts/baremetal-host/README.md")
+        bh_ok = ("The chart version *is* the served apiVersion: `0.8.1` is served as\n"
+                 "`composition.krateo.io/v0-8-1`. Old versions are removed later.\n")
+
+        def readme(bh=bh_ok, **over):
             parts = dict(parts_ok, **over)
             with open(rp, "w") as fh:
                 fh.write("".join(parts[k] + "\n" for k in ("row", "pull-bh", "pull-kc", "served")))
+            if bh is None:
+                if os.path.exists(bhp):
+                    os.remove(bhp)
+            else:
+                with open(bhp, "w") as fh:
+                    fh.write(bh)
 
         def readme_arm(label, must_fire, expect=None, **over):
             nonlocal cases
@@ -955,6 +965,20 @@ def self_test():
         readme_arm("served paragraph with an empty apiVersion (VOID, not a dash finding)",
                    True, expect="gone or reshaped",
                    served=parts_ok["served"].replace("0-17-4", ""))
+        # baremetal-host's own README paragraph, checked against its own Chart.yaml.
+        readme_arm("baremetal-host README paragraph agreeing with its chart (control)", False,
+                   bh=bh_ok)
+        readme_arm("baremetal-host README paragraph naming 0.6.3 against a chart at 0.8.1",
+                   True, expect="charts/baremetal-host/Chart.yaml ships 0.8.1",
+                   bh=bh_ok.replace("0.8.1", "0.6.3").replace("v0-8-1", "v0-6-3"))
+        readme_arm("baremetal-host README apiVersion not its version dashed", True,
+                   expect="dots turned to dashes", bh=bh_ok.replace("v0-8-1", "v0-8-2"))
+        readme_arm("baremetal-host README paragraph deleted (VOID)", True,
+                   expect="gone or reshaped", bh="")
+        readme_arm("baremetal-host README paragraph reshaped past the regex (VOID)", True,
+                   expect="gone or reshaped", bh=bh_ok.replace("*is*", "is"))
+        readme_arm("baremetal-host README file absent (VOID, not a pass)", True,
+                   expect="cannot be read", bh=None)
         # The self-contradiction itself: pin and paragraph disagree. It must be
         # reported as a contradiction, not only as a mismatch -- assert the message.
         readme(**{"pull-kc": parts_ok["pull-kc"].replace("0.17.4", "0.15.3")})
@@ -1095,9 +1119,9 @@ def check_readme_child_version(root=None):
     paragraph that named 0.17.4 correctly -- which is why nobody saw.
 
     The messages state only what this check reads: a number in the README against
-    a number in Chart.yaml. What Krateo does with a registered version (whether an
-    earlier one stops being served) is NOT observed here and is contested in the
-    maintainer's own records; do not add it back to a message.
+    a number in Chart.yaml. What Krateo does with a registered version is NOT
+    observed here (see #226 for what the core-provider source does); do not add a
+    claim about it to a message.
 
     Every comparison is against the named chart's Chart.yaml -- the single source --
     and never against the _helpers.tpl fallback or against other prose, so two wrong
@@ -1153,13 +1177,47 @@ def check_readme_child_version(root=None):
                        f"which is not that version with dots turned to dashes.")
     if "pull-kc" in found and "served" in found and found["pull-kc"] != found["served"]:
         # Condition only. The serving mechanism (does registering one version stop
-        # the previous being served?) is UNVERIFIED here and contested in the
-        # maintainer's records -- keep every clause below something this check read.
+        # the previous being served?) is not observed here (#226) -- keep every
+        # clause below something this check read.
         out.append(f"{rel}: the Install block pins kubernetes-cluster "
                    f"{found['pull-kc']} while the paragraph below it names "
                    f"{found['served']} as the served apiVersion: one document, two "
                    f"versions, so a reader following it in order cannot be doing what "
                    f"the paragraph describes. Make them name one version.")
+    out += _readme_served_paragraph(root, "baremetal-host", want["baremetal-host"])
+    return out
+
+
+def _readme_served_paragraph(root, chart, want):
+    """`charts/<chart>/README.md`'s own "served apiVersion" paragraph vs its Chart.yaml.
+
+    check_readme_child_version first covered only kubernetes-cluster's README, which
+    is how baremetal-host's copy of the paragraph went unchecked. Same rules: value
+    equals Chart.yaml, apiVersion is that value with dots turned to dashes, and a
+    missing or reshaped paragraph is a finding, never a pass.
+    """
+    rel = f"charts/{chart}/README.md"
+    try:
+        with open(os.path.join(root, rel)) as fh:
+            body = fh.read()
+    except OSError:
+        return [f"{rel}: cannot be read -- this check now verifies nothing and must "
+                f"be updated, not deleted"]
+    what = "the \"chart version is the served apiVersion\" paragraph"
+    m = re.search(r'chart version \*is\* the served apiVersion:\s+`([^`]+)`\s+is served as'
+                  r'\s+`composition\.krateo\.io/v([0-9-]+)`', body, re.M)
+    if not m:
+        return [f"{rel}: {what} is gone or reshaped -- this check now verifies "
+                f"nothing about it and must be updated, not deleted"]
+    out = []
+    if m.group(1) != want:
+        out.append(f"{rel}: {what} names {chart} {m.group(1)}, but "
+                   f"charts/{chart}/Chart.yaml ships {want}: the README "
+                   f"and the chart disagree about which version this documents. "
+                   f"Update it with the chart.")
+    if m.group(2) != m.group(1).replace(".", "-"):
+        out.append(f"{rel}: {what} says {m.group(1)} is served as v{m.group(2)}, "
+                   f"which is not that version with dots turned to dashes.")
     return out
 
 
