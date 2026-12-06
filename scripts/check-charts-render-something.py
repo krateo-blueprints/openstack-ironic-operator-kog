@@ -104,8 +104,8 @@ def audit(charts):
     return failures, rows
 
 
-def run():
-    charts = sorted(glob.glob(os.path.join(REPO, "charts", "*", "Chart.yaml")))
+def run(repo=REPO):
+    charts = sorted(glob.glob(os.path.join(repo, "charts", "*", "Chart.yaml")))
     charts = [os.path.dirname(c) for c in charts]
     if not charts:
         raise Void("no charts found under charts/, so this screen rendered nothing")
@@ -121,7 +121,7 @@ def run():
     return 0
 
 
-def _fixture(root, name, template, ci=None):
+def _fixture(root, name, template, ci=None, ci_name="render-values.yaml"):
     d = os.path.join(root, name)
     os.makedirs(os.path.join(d, "templates"))
     with open(os.path.join(d, "Chart.yaml"), "w") as f:
@@ -132,7 +132,7 @@ def _fixture(root, name, template, ci=None):
         f.write(template)
     if ci is not None:
         os.makedirs(os.path.join(d, "ci"))
-        with open(os.path.join(d, "ci", "render-values.yaml"), "w") as f:
+        with open(os.path.join(d, "ci", ci_name), "w") as f:
             f.write(ci)
     return d
 
@@ -151,17 +151,20 @@ def selftest():
 
     # ---- pure parts, no helm ----
     case("zero documents, no ci file -> FAIL naming the defaults",
-         "ZERO" in (verdict("c", 0, None, 0) or "") and "defaults" in verdict("c", 0, None, 0))
+         "c: renders ZERO documents from its defaults (no ci/*-values.yaml)"
+         in (verdict("c", 0, None, 0) or ""))
     case("zero documents even WITH a ci file -> FAIL (the file did not help)",
-         "1 ci values" in (verdict("c", 0, None, 1) or ""))
-    case("a render error -> FAIL, distinct from zero documents",
-         "cannot be rendered" in (verdict("c", 0, "Error: x", 0) or ""))
+         "c: renders ZERO documents with 1 ci values file(s)" in (verdict("c", 0, None, 1) or ""))
+    case("a render error -> FAIL carrying helm's error, and NOT the zero-documents message",
+         (verdict("c", 0, "Error: x", 0) or "").startswith("c: cannot be rendered by the gate's command -- Error: x")
+         and "ZERO" not in (verdict("c", 0, "Error: x", 0) or ""))
     case("documents emitted -> no failure", verdict("c", 1, None, 0) is None)
     case("count_documents ignores a `kind:` inside a comment and a string",
          count_documents("# kind: Fake\nkey: 'kind: Fake'\n") == 0)
     case("count_documents counts every document in a multi-document render",
          count_documents("kind: A\n---\nkind: B\n") == 2)
     case("an empty render counts zero", count_documents("") == 0)
+    case("a mapping with no `kind` is not a document", count_documents("key: v\n") == 0)
 
     # ---- fixtures through the real helm path ----
     tmp = tempfile.mkdtemp(prefix="render-something-")
@@ -170,6 +173,8 @@ def selftest():
         rescued = _fixture(tmp, "gated-rescued", GATED, ci="nodeName: probe\n")
         plain = _fixture(tmp, "plain", "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\n")
         broken = _fixture(tmp, "broken", "{{ fail \"no\" }}\n")
+        # A ci file the gate would NOT pass (`ci/*-values.yaml` is its glob): must not rescue.
+        misnamed = _fixture(tmp, "gated-misnamed", GATED, ci="nodeName: probe\n", ci_name="values.yaml")
 
         # NEGATIVE CONTROL: the exact shape of baremetal-host. It renders successfully
         # (helm exits 0) and emits nothing; the screen must reject it.
@@ -186,7 +191,41 @@ def selftest():
         f, _ = audit([broken])
         case("a chart that cannot render -> FAIL", len(f) == 1 and "cannot be rendered" in f[0])
         f, _ = audit([plain, empty, rescued])
-        case("one bad chart among good ones is still reported, exactly once", len(f) == 1)
+        case("one bad chart among good ones is still reported, exactly once, BY NAME",
+             len(f) == 1 and f[0].startswith("gated-empty: renders ZERO documents"))
+        f, rows = audit([misnamed])
+        case("a ci file outside the gate's `*-values.yaml` glob does not rescue the chart",
+             len(f) == 1 and rows[0][2] == 0 and f[0].startswith("gated-misnamed: renders ZERO"))
+
+        # run() end to end on planted repos: exit code AND what it printed.
+        def drive(repo):
+            import contextlib
+            import io
+            buf = io.StringIO()
+            try:
+                with contextlib.redirect_stdout(buf):
+                    rc = run(repo)
+            except Void as v:
+                rc = "Void(%s)" % v
+            return rc, buf.getvalue()
+
+        def repo_with(*dirs):
+            r = tempfile.mkdtemp(prefix="render-repo-", dir=tmp)
+            os.makedirs(os.path.join(r, "charts"))
+            for d in dirs:
+                shutil.copytree(d, os.path.join(r, "charts", os.path.basename(d)))
+            return r
+
+        rc, out = drive(repo_with(plain, rescued))
+        case("run(): a good corpus -> rc 0 and the PASS line",
+             rc == 0 and "PASS -- every chart renders at least one document" in out)
+        rc, out = drive(repo_with(plain, empty))
+        case("run(): a corpus with a zero-document chart -> rc 1, FAIL (1), names it",
+             rc == 1 and "FAIL (1):" in out and "gated-empty: renders ZERO documents" in out
+             and "PASS" not in out)
+        rc, out = drive(repo_with())
+        case("run(): NO charts -> VOID (raises Void), never a pass",
+             isinstance(rc, str) and rc.startswith("Void(no charts found under charts/") and "PASS" not in out)
 
         # VOID is distinct from FAIL: with helm unreachable, render() must raise Void.
         saved = os.environ.get("PATH", "")
