@@ -1,7 +1,7 @@
 # openstack-ironic-operator - Ironic + Krateo integration
 .PHONY: help apply-oas apply-restdef deploy-ironic validate-chart \
         kind-up kind-down local-up local-down ironic-up ironic-image ironic-down ironic-forward smoke-test kubeconfig \
-        ironic-backend-direct ironic-backend-local sweep-uncovered-rules check-sweep-selftest
+        ironic-backend-direct ironic-backend-local sweep-uncovered-rules check-sweep-selftest check-meta-screen-arms
 
 HELM_NAMESPACE ?= default
 IRONIC_NS ?= openstack
@@ -964,6 +964,20 @@ check-screens-are-wired:   # every scripts/check-*.py must be REACHABLE from `ch
 	@python3 -I scripts/check-screens-are-wired.py --self-test
 	@python3 -I scripts/check-screens-are-wired.py
 
+check-meta-screen-arms:   # external arms for the two meta-screens, which are otherwise their own oracle
+# check-screen-flags.py and check-screens-are-wired.py audit the OTHER screens, so each one's
+# `--self-test` is the oracle for its own rules and cannot observe its own harness failing to
+# fail. MEASURED 2026-12-06: with the runtime unknown-flag guard disabled in
+# check-transition-gates.py (`if _unknown:` -> `if False and _unknown:`) that screen accepted
+# `--bogus-flag-xyz` and check-screen-flags STILL exited 0, because it classifies source text.
+# tests/meta-screens/run-arms.py treats both as SUBJECTS: fixture trees, child processes,
+# exact messages. In ONE run it proves every arm fails against a dead and a crashing subject,
+# passes on the real ones, and that mutating each rule out of a copy makes a named arm fail.
+# NEEDS NO CLUSTER and no network, which is why it is in `make check`.
+# NOT COVERED: the subjects' own self_test() bodies (they are the oracle being replaced, not
+# rules), and three equivalent mutants listed in the file's RESIDUE with the reason for each.
+	@python3 -I tests/meta-screens/run-arms.py --self-test
+
 check-findby-resolves:   # a `findby` whose method+path does not exist in any OAS document
 # rest-dynamic-controller's #1080 path A is guarded on "API call not found for FindBy". If a
 # declared `findby` resolves to nothing, that branch fires. MEASURED HERE: it does not -- all 7
@@ -1302,7 +1316,7 @@ sweep-uncovered-rules:
 check-sweep-selftest:   # prove the sweep can find an uncovered rule, and can VOID, before trusting its silence
 	python3 -I scripts/sweep-uncovered-rules.py --self-test
 
-check: check-release-set-selftest check-screen-flags check-go-fmt check-findby-reachability check-upstream-arm-drift check-properties-fixture check-examples check-mapping-sources check-oas-defaults check-path-forms check-schema-warnings-selftest check-blueprints check-restdefinition-shape check-chart-version-moved check-chart-version-form check-chart-renders check-charts-render-something check-release-table check-ingress-docs check-retired-key-instructions check-worker-node-ip check-publisher-keys check-lab-cd-versions check-bmc-passthrough check-policy-override check-spec-update-path check-publisher-scope-selftest check-transition-gates check-arm7-selftest check-committed-credentials check-condition-flap-watcher-selftest check-capture-watch-stream-selftest check-resync-cadence-selftest check-core-provider-upgrade-path check-findby-resolves check-findby-identifier-in-item check-screens-are-wired check-lab-probe-dryrun check-sweep-selftest   # every standing screen
+check: check-release-set-selftest check-screen-flags check-go-fmt check-findby-reachability check-upstream-arm-drift check-properties-fixture check-examples check-mapping-sources check-oas-defaults check-path-forms check-schema-warnings-selftest check-blueprints check-restdefinition-shape check-chart-version-moved check-chart-version-form check-chart-renders check-charts-render-something check-release-table check-ingress-docs check-retired-key-instructions check-worker-node-ip check-publisher-keys check-lab-cd-versions check-bmc-passthrough check-policy-override check-spec-update-path check-publisher-scope-selftest check-transition-gates check-arm7-selftest check-committed-credentials check-condition-flap-watcher-selftest check-capture-watch-stream-selftest check-resync-cadence-selftest check-core-provider-upgrade-path check-findby-resolves check-findby-identifier-in-item check-screens-are-wired check-lab-probe-dryrun check-sweep-selftest check-meta-screen-arms   # every standing screen
 	@echo "all standing screens passed"
 
 # check-channel-entry-selftest stood here and went on 2026-11-28 with the release-chart
