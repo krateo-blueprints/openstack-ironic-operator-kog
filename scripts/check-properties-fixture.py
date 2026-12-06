@@ -112,8 +112,19 @@ def run(root):
 
 
 def self_test(root):
-    with open(sorted(glob.glob(os.path.join(root, FIXTURES)))[0], encoding="utf-8") as fh:
+    import contextlib
+    import io
+
+    paths = sorted(glob.glob(os.path.join(root, FIXTURES)))
+    if not paths:
+        # No fixture means no negative control to mutate. That is a VOID of the INSTRUMENT,
+        # reported as one (exit 2), not an IndexError traceback (exit 1 = "findings").
+        print("VOID: no fixture matches %s, so the self-test has nothing to mutate" % FIXTURES)
+        sys.exit(2)
+    with open(paths[0], encoding="utf-8") as fh:
         good = yaml.safe_load(fh)
+    with open(os.path.join(root, MANIFEST), encoding="utf-8") as fh:
+        good_manifest = fh.read()
     n = 0
     fails = 0
 
@@ -123,33 +134,108 @@ def self_test(root):
         fails += 0 if ok else 1
         print("  %s %s" % ("ok  " if ok else "FAIL", label))
 
-    def case(label, fn, want_finding):
+    def case(label, fn, want):
+        """want is None (must be clean) or the EXACT finding this mutation must produce.
+
+        Membership of the whole finding, not `bool(findings)`: a mutation that trips some
+        OTHER rule would otherwise pass as 'right exit, wrong reason'.
+        """
         d = copy.deepcopy(good)
         fn(d)
-        got = bool(findings_for(d))
-        check("%s -> %s" % (label, "finding" if got else "clean"), got == want_finding)
+        got = findings_for(d)
+        if want is None:
+            check("%s -> clean" % label, got == [])
+        elif want in got:
+            check("%s -> %r" % (label, want), True)
+        else:
+            check("%s -> WRONG REASON: wanted %r, got %r" % (label, want, got), False)
 
-    case("measured fixture (negative control)", lambda d: None, False)
-    case("nested properties value", lambda d: d["status"]["properties"].update(cpus={"n": 4}), True)
-    case("non-string properties value", lambda d: d["status"]["properties"].update(cpus=4), True)
-    case("empty properties", lambda d: d["status"].update(properties={}), True)
+    def tree(fixture_text=None, manifest_text=None, fixture=True, manifest=True):
+        t = tempfile.mkdtemp()
+        if fixture:
+            os.makedirs(os.path.join(t, os.path.dirname(FIXTURES)))
+            with open(os.path.join(t, FIXTURES.replace("*", "probe")), "w", encoding="utf-8") as fh:
+                fh.write(fixture_text if fixture_text is not None else yaml.safe_dump(good))
+        if manifest:
+            os.makedirs(os.path.join(t, os.path.dirname(MANIFEST)))
+            with open(os.path.join(t, MANIFEST), "w", encoding="utf-8") as fh:
+                fh.write(manifest_text if manifest_text is not None else good_manifest)
+        return t
+
+    def run_case(label, want_rc, want_line, **kw):
+        """Drive run() end to end on a planted tree: exit code AND the reason text in a line."""
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = run(tree(**kw))
+        lines = buf.getvalue().splitlines()
+        ok = rc == want_rc and any(want_line in l for l in lines)
+        check("%s -> rc=%d (want %d) line %r" % (label, rc, want_rc, want_line), ok)
+        if not ok:
+            print("       output was: %r" % lines)
+
+    case("measured fixture (negative control)", lambda d: None, None)
+    case("nested properties value", lambda d: d["status"]["properties"].update(cpus={"n": 4}),
+         "properties is not flat string->string at 'cpus': {'n': 4}")
+    case("non-string properties value", lambda d: d["status"]["properties"].update(cpus=4),
+         "properties is not flat string->string at 'cpus': 4")
+    case("empty properties", lambda d: d["status"].update(properties={}),
+         "properties is not a non-empty mapping")
     case("Z-suffixed timestamp",
-         lambda d: d["status"].update(inspection_finished_at="2026-11-10T16:15:34Z"), True)
+         lambda d: d["status"].update(inspection_finished_at="2026-11-10T16:15:34Z"),
+         "inspection_finished_at '2026-11-10T16:15:34Z' is not RFC3339 with a numeric offset")
     case("Ready=False/Creating (the parent's reading)",
          lambda d: d["status"].update(
-             conditions=[{"type": "Ready", "status": "False", "reason": "Creating"}]), True)
+             conditions=[{"type": "Ready", "status": "False", "reason": "Creating"}]),
+         "Ready condition is not exactly one True/Available")
+    case("Ready=True but wrong reason",
+         lambda d: d["status"].update(
+             conditions=[{"type": "Ready", "status": "True", "reason": "Creating"}]),
+         "Ready condition is not exactly one True/Available")
+    case("two Ready conditions",
+         lambda d: d["status"].update(conditions=[
+             {"type": "Ready", "status": "True", "reason": "Available"},
+             {"type": "Ready", "status": "True", "reason": "Available"}]),
+         "Ready condition is not exactly one True/Available")
     case("scope limit claims multi-key coverage",
-         lambda d: d["scope_limit"].update(exercises_multi_key_properties=True), True)
-    case("scope statement removed", lambda d: d["scope_limit"].update(statement=""), True)
-    case("measurement date removed", lambda d: d["measurement"].pop("date"), True)
+         lambda d: d["scope_limit"].update(exercises_multi_key_properties=True),
+         "scope_limit.exercises_multi_key_properties must be false")
+    case("scope statement removed", lambda d: d["scope_limit"].update(statement=""),
+         "scope_limit.statement does not say it cannot exercise multi-key properties")
+    case("measurement date removed", lambda d: d["measurement"].pop("date"),
+         "measurement.date / inspected_on missing or not YYYY-MM-DD")
+    case("measurement lab removed", lambda d: d["measurement"].pop("lab"),
+         "measurement.lab missing")
     case("second key smuggled into an emulator fixture",
-         lambda d: d["status"]["properties"].update(memory_mb="4096"), True)
+         lambda d: d["status"]["properties"].update(memory_mb="4096"),
+         "multi-key properties in an emulator-sourced fixture: provenance mismatch")
     check("manifest arm: properties absent -> not wholesale",
           not surfaced_wholesale("spec:\n  resource:\n    additionalStatusFields: [uuid]\n")
           and surfaced_wholesale(
               "spec:\n  resource:\n    additionalStatusFields: [uuid, properties]\n"))
-    rc = run(tempfile.mkdtemp())
-    check("VOID control: no fixture -> expected 2, got %d" % rc, rc == 2)
+
+    # run() end to end. The POSITIVE control first: a planted tree built from the measured
+    # fixture and the real manifest must PASS, or every arm below is measuring a broken tree.
+    run_case("run(): measured fixture + real manifest (positive control)", 0,
+             "check-properties-fixture: 1 fixture(s), 0 finding(s)")
+    run_case("run(): manifest stops listing properties -> FINDING", 1,
+             "FINDING: %s no longer lists `properties` in additionalStatusFields" % MANIFEST,
+             manifest_text="spec:\n  resource:\n    additionalStatusFields: [uuid]\n")
+    bad = copy.deepcopy(good)
+    bad["status"]["inspection_finished_at"] = "2026-11-10T16:15:34Z"
+    run_case("run(): a bad fixture surfaces as a FINDING line, not a pass", 1,
+             "FINDING: probe.yaml: inspection_finished_at '2026-11-10T16:15:34Z' is not "
+             "RFC3339 with a numeric offset", fixture_text=yaml.safe_dump(bad))
+    # VOID arms, each for ITS OWN reason, and none of them exit 1.
+    run_case("VOID: no fixture", 2, "VOID: no fixture matches %s" % FIXTURES, fixture=False)
+    run_case("VOID: manifest missing", 2, "VOID: cannot read additionalStatusFields from %s" % MANIFEST,
+             manifest=False)
+    run_case("VOID: manifest has no additionalStatusFields", 2,
+             "VOID: cannot read additionalStatusFields from %s" % MANIFEST,
+             manifest_text="spec:\n  resource: {}\n")
+    run_case("VOID: fixture is not YAML", 2, "unreadable (while parsing",
+             fixture_text="status: [unclosed\n")
+    run_case("VOID: fixture has no status mapping", 2, "unreadable (no `status` mapping)",
+             fixture_text="measurement: {}\n")
     if fails:
         print("SELF-TEST FAILED")
         sys.exit(2)

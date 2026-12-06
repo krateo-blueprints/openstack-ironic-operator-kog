@@ -22,12 +22,16 @@ equals Chart.yaml's version AND the filename in `spec.chart.url` is exactly
 bug: a bump that edits `version:` and leaves the url (or the reverse) makes
 chartrepo-sync serve one thing and core-provider look for another.
 
-ABSENCE IS NOT A FINDING. A chart legitimately may have no lab manifest. A manifest that
-is PRESENT and disagrees is. A manifest with no chart behind it is reported, not fatal.
+ABSENCE IS NOT A FINDING -- UNLESS EVERYTHING IS ABSENT. A chart legitimately may have no
+lab manifest. A manifest that is PRESENT and disagrees is a finding. A manifest with no
+chart behind it is reported, not fatal. But if NO chart has a lab manifest, nothing was
+compared, and that is a VOID: otherwise renaming the manifest prefix turns this into a
+screen that prints `checked 0 ... PASS` forever.
 
 Exit: 0 PASS, 1 FINDING, 2 VOID (cannot measure: no charts found, an unparseable
 Chart.yaml or manifest, a chart with no `version:`, a manifest with no
-CompositionDefinition or no chart.version/url), 3 PyYAML missing.
+CompositionDefinition or no chart.version/url, charts present but NO lab manifest for any
+of them), 3 PyYAML missing.
 """
 import os
 import sys
@@ -105,6 +109,15 @@ def evaluate(root="."):
                 "apart, so chartrepo-sync serves one tarball and core-provider asks for "
                 "another" % (rel, got, want))
 
+    if not checked:
+        # Charts exist but NOT ONE lab manifest was compared. Absence of a single manifest
+        # is legitimate; absence of ALL of them (a renamed prefix, a moved directory) means
+        # the screen looked at nothing, and "checked 0 ... PASS" is a pass that observed
+        # nothing. VOID, distinct from PASS and from FAIL.
+        raise Void("%d chart(s) found but no manifests/compositiondefinition-<chart>.yaml "
+                   "for any of them, so no lab manifest was compared (absent: %s)"
+                   % (len(charts), ", ".join(absent)))
+
     orphans = []
     mdir = os.path.join(root, "manifests")
     if os.path.isdir(mdir):
@@ -148,12 +161,23 @@ def self_test():
     passed = total = 0
 
     def mk(tmp, chart_ver="0.7.0", pin="0.7.0", url_ver="0.7.0", manifest=True,
-           chart_yaml=None, manifest_text=None, charts=True):
+           chart_yaml=None, manifest_text=None, charts=True, other=False):
         if charts:
             os.makedirs(os.path.join(tmp, "charts", "demo"))
             with open(os.path.join(tmp, "charts", "demo", "Chart.yaml"), "w") as fh:
                 fh.write(chart_yaml if chart_yaml is not None else
                          "apiVersion: v2\nname: demo\nversion: %s\n" % chart_ver)
+        if other:
+            # A second, always-clean chart WITH a matching lab manifest, so a case can make
+            # `demo` absent without leaving the corpus with nothing compared.
+            os.makedirs(os.path.join(tmp, "charts", "other"))
+            os.makedirs(os.path.join(tmp, "manifests"), exist_ok=True)
+            with open(os.path.join(tmp, "charts", "other", "Chart.yaml"), "w") as fh:
+                fh.write("apiVersion: v2\nname: other\nversion: 1.0.0\n")
+            with open(os.path.join(tmp, "manifests", "compositiondefinition-other.yaml"), "w") as fh:
+                fh.write("---\napiVersion: core.krateo.io/v1alpha1\nkind: CompositionDefinition\n"
+                         "metadata:\n  name: other\nspec:\n  chart:\n"
+                         "    url: http://chartrepo/other-1.0.0.tgz\n    version: \"1.0.0\"\n")
         if manifest:
             os.makedirs(os.path.join(tmp, "manifests"), exist_ok=True)
             with open(os.path.join(tmp, "manifests", "compositiondefinition-demo.yaml"), "w") as fh:
@@ -187,8 +211,31 @@ def self_test():
          ["pins version '0.6.3'"], chart_ver="0.7.0", pin="0.6.3", url_ver="0.7.0")
     case("version: matches, url filename lags (NEGATIVE CONTROL)", 1,
          ["url names 'demo-0.6.3.tgz'"], pin="0.7.0", url_ver="0.6.3")
-    case("both lag: two findings", 1, ["2 lab manifest disagreement"], pin="0.6.3", url_ver="0.6.3")
-    case("no lab manifest is not a finding", 0, ["not a finding", "PASS"], manifest=False)
+    # The url filename is built from Chart.yaml's `name:`, not the directory: a chart whose
+    # directory and name differ must pass when the url carries the NAME, and a mutant that
+    # builds the expectation from the directory name would reject it.
+    case("chart name differs from its directory; url carries the name -> PASS", 0, ["PASS"],
+         chart_yaml="apiVersion: v2\nname: demo-chart\nversion: 0.7.0\n",
+         manifest_text="---\napiVersion: core.krateo.io/v1alpha1\nkind: CompositionDefinition\n"
+                       "metadata:\n  name: demo\nspec:\n  chart:\n"
+                       "    url: http://chartrepo/demo-chart-0.7.0.tgz\n    version: \"0.7.0\"\n")
+    case("url carries the DIRECTORY name, chart name differs -> FAIL", 1,
+         ["url names 'demo-0.7.0.tgz'", "is 'demo-chart-0.7.0.tgz'"],
+         chart_yaml="apiVersion: v2\nname: demo-chart\nversion: 0.7.0\n")
+    case("trailing slash on the url does not hide the filename", 0, ["PASS"],
+         manifest_text="---\napiVersion: core.krateo.io/v1alpha1\nkind: CompositionDefinition\n"
+                       "metadata:\n  name: demo\nspec:\n  chart:\n"
+                       "    url: http://chartrepo/demo-0.7.0.tgz/\n    version: \"0.7.0\"\n")
+    case("both lag: two findings, one per reason", 1,
+         ["2 lab manifest disagreement", "pins version '0.6.3'", "url names 'demo-0.6.3.tgz'"],
+         pin="0.6.3", url_ver="0.6.3")
+    case("one chart without a lab manifest is not a finding", 0,
+         ["no lab manifest for chart demo (not a finding)", "checked 1 lab manifest(s): other",
+          "PASS"], manifest=False, other=True)
+    case("a clean second chart does not mask a lagging first one", 1,
+         ["pins version '0.6.3'", "1 lab manifest disagreement"], pin="0.6.3", other=True)
+    case("VOID: charts present, NO lab manifest for any (NEGATIVE CONTROL)", 2,
+         ["VOID", "no lab manifest was compared", "absent: demo"], manifest=False)
     case("VOID: no charts at all (NEGATIVE CONTROL)", 2, ["VOID", "no chart found"],
          charts=False, manifest=False)
     case("VOID: chart declares no version", 2, ["VOID", "no `version:`"],

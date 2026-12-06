@@ -39,6 +39,8 @@ synthetic item built from the item schema's own property names (every leaf a tru
 before the identifier is looked up. NodePower's `if (.name and .power_state) then .node_id =
 .name` therefore supplies node_id; without the transform it would be a finding.
 
+Exit 3 (not 1) when PyYAML is missing: an unavailable instrument is not a finding.
+
 THREE OUTCOMES, never two: pass (exit 0) / FAIL (exit 1: identifier absent, no transform
 supplies it, kind not exempt) / VOID (exit 2: unmapped oasPath, missing document, no 200 json
 schema, envelope with != 1 array key, jq missing or erroring, zero kinds, a failed control).
@@ -57,7 +59,13 @@ import subprocess
 import sys
 import tempfile
 
-import yaml
+try:
+    import yaml
+except ImportError:
+    # A missing dependency measured NOTHING. Exit 3, not the traceback's 1, which in this
+    # screen family means "findings exist".
+    print("check-findby-identifier-in-item: PyYAML missing -- VOID, not a pass", file=sys.stderr)
+    sys.exit(3)
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CMSCRIPT_REL = "scripts/create-ironic-oas-configmap.sh"
@@ -287,6 +295,26 @@ def _mutate(tree, fname, fn):
     yaml.safe_dump_all(docs, open(p, "w", encoding="utf-8"))
 
 
+def _mutate_oas(tree, fname, fn):
+    p = os.path.join(tree, "oas", fname)
+    doc = yaml.safe_load(open(p, encoding="utf-8"))
+    fn(doc)
+    yaml.safe_dump(doc, open(p, "w", encoding="utf-8"))
+
+
+def _walk_properties(node, fn):
+    """Apply fn to every `properties` mapping that carries the positive-control field."""
+    if isinstance(node, dict):
+        props = node.get("properties")
+        if isinstance(props, dict) and CTRL_POS in props:
+            fn(props)
+        for v in list(node.values()):
+            _walk_properties(v, fn)
+    elif isinstance(node, list):
+        for v in node:
+            _walk_properties(v, fn)
+
+
 def self_test():
     results = []
 
@@ -317,10 +345,16 @@ def self_test():
     arm("clean tree, exemption active, PASS", RC_PASS, ["PASS", "EXEMPT"])
     arm("MUTANT exempt kind gains a get -> FAIL", RC_FAIL,
         ["FAIL NodeProvision:", "'node_id'"], add_get, "restdefinition-provision.yaml")
+    def add_update(vs):
+        vs.append({"action": "update", "method": "PATCH", "path": "/v1/nodes/{node_id}"})
+
+    # The exemption is "NO get AND NO update". The get arm alone leaves `update` unguarded.
+    arm("MUTANT exempt kind gains an update -> FAIL", RC_FAIL,
+        ["FAIL NodeProvision:", "'node_id'"], add_update, "restdefinition-provision.yaml")
     arm("MUTANT NodePower loses its transform -> FAIL", RC_FAIL,
         ["FAIL NodePower:", "'node_id'"], strip_tf, "restdefinition-power.yaml")
     arm("MUTANT NodeProvision has no create -> not exempt", RC_FAIL,
-        ["FAIL NodeProvision:"],
+        ["FAIL NodeProvision: identifier 'node_id' is absent from the nodes item"],
         lambda vs: vs.__setitem__(slice(None), [v for v in vs if v.get("action") != "create"]),
         "restdefinition-provision.yaml")
 
@@ -330,8 +364,11 @@ def self_test():
         os.remove(os.path.join(t, "oas", "ironic-port.yaml"))
         buf = []
         rc = run(t, buf.append)
-        ok = rc == RC_VOID and any(l.startswith("VOID:") for l in buf)
+        ok = (rc == RC_VOID and any(l.startswith("VOID: control: cannot load OAS") for l in buf)
+              and not any(l.startswith(("FAIL", "PASS")) for l in buf))
         print("%s %-52s rc=%d (want %d)" % ("ok  " if ok else "BAD ", "missing OAS document -> VOID", rc, RC_VOID))
+        if not ok:
+            print("\n".join(buf))
         results.append(ok)
     finally:
         shutil.rmtree(t, ignore_errors=True)
@@ -346,6 +383,79 @@ def self_test():
         results.append(ok)
     finally:
         shutil.rmtree(t, ignore_errors=True)
+
+    def void_arm(name, want_line, setup, env_path=None):
+        """A VOID arm: rc 2, the VOID line carries ITS reason, and no PASS/FAIL line printed."""
+        t = _tree()
+        saved = os.environ.get("PATH", "")
+        try:
+            setup(t)
+            if env_path is not None:
+                os.environ["PATH"] = env_path(t)
+            buf = []
+            rc = run(t, buf.append)
+        finally:
+            os.environ["PATH"] = saved
+            shutil.rmtree(t, ignore_errors=True)
+        ok = (rc == RC_VOID and any(l.startswith("VOID: " + want_line) for l in buf)
+              and not any(l.startswith(("FAIL", "PASS")) for l in buf))
+        print("%s %-52s rc=%d (want %d)" % ("ok  " if ok else "BAD ", name, rc, RC_VOID))
+        if not ok:
+            print("\n".join(buf))
+        results.append(ok)
+
+    # The controls claim "a failed control is VOID, not FAIL". Prove each can actually fail:
+    # a control that cannot trip is a control that certifies a dead instrument.
+    def lose_pos(t):
+        _mutate_oas(t, "ironic-port.yaml", lambda d: _walk_properties(
+            d, lambda props: props.__setitem__(CTRL_POS + "_renamed", props.pop(CTRL_POS))))
+
+    def gain_neg(t):
+        _mutate_oas(t, "ironic-port.yaml", lambda d: _walk_properties(
+            d, lambda props: props.__setitem__(CTRL_NEG, {"type": "string"})))
+
+    void_arm("positive control field vanishes -> VOID", "positive control: 'uuid' does not resolve", lose_pos)
+    void_arm("negative control field appears -> VOID", "negative control: 'zzzNotAFieldAnywhere' resolves", gain_neg)
+
+    def unmapped_oaspath(t):
+        p = os.path.join(t, "manifests", "restdefinition-power.yaml")
+        txt = open(p, encoding="utf-8").read()
+        assert txt.count("oasPath: configmap://") == 1, "mutation must land exactly once"
+        open(p, "w", encoding="utf-8").write(txt.replace("oasPath: configmap://", "oasPath: nope://"))
+
+    def two_envelope_arrays(t):
+        def fn(d):
+            arr = {"type": "array", "items": {"type": "object"}}
+            d["paths"]["/v1/ports"]["get"]["responses"]["200"] = {"content": {"application/json": {
+                "schema": {"type": "object", "properties": {"a": arr, "b": arr}}}}}
+        _mutate_oas(t, "ironic-port.yaml", fn)
+
+    void_arm("findby envelope with two array keys -> VOID", "GET /v1/ports envelope has 2 array keys",
+             two_envelope_arrays)
+
+    def duplicate_findby(t):
+        p = os.path.join(t, "manifests", "restdefinition-power.yaml")
+        docs = list(yaml.safe_load_all(open(p, encoding="utf-8")))
+        for d in docs:
+            if isinstance(d, dict) and d.get("kind") == "RestDefinition":
+                vs = d["spec"]["resource"]["verbsDescription"]
+                fbs = [v for v in vs if v.get("action") == "findby"]
+                assert len(fbs) == 1, "mutation must start from exactly one findby"
+                vs.append(copy.deepcopy(fbs[0]))
+        yaml.safe_dump_all(docs, open(p, "w", encoding="utf-8"))
+
+    void_arm("a kind declaring two findby verbs -> VOID", "NodePower: 2 findby verbs", duplicate_findby)
+
+    void_arm("oasPath not configmap://ns/name/key -> VOID", "NodePower: oasPath 'nope://", unmapped_oaspath)
+
+    # jq missing: only reached by a kind with responseTransform, so it is VOID, not a
+    # finding for the identifier the transform would have supplied.
+    def empty_path(t):
+        d = os.path.join(t, "nowhere")
+        os.makedirs(d)
+        return d
+
+    void_arm("jq unavailable -> VOID, not a finding", "cannot run jq", lambda t: None, empty_path)
     print("self-test: %s" % ("PASS" if all(results) else "FAIL"))
     return 0 if all(results) else 1
 
