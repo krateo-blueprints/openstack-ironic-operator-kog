@@ -1,0 +1,50 @@
+# Nightly: find the screen rules no self-test arm covers.
+#
+# NOT A PR GATE, BY DECISION. The sweep runs ~800 self-tests (every if/elif of every
+# scripts/check-*.py mutated to `if False and (...)`, one self-test run each). That is
+# too slow for a pull request, so this has a `schedule:` and `workflow_dispatch:` and
+# deliberately NO `pull_request:` / `push:` trigger. Do not add one.
+#
+# THE RUN FAILS when the sweep exits non-zero: 1 = survivors (a rule no arm covers) or a
+# stale exemption, 2 = VOID (it could not measure -- not a pass), 3 = missing dependency.
+# A red scheduled run is the report; a green log would bury it.
+name: sweep-uncovered-rules
+
+on:
+  schedule:
+    - cron: "43 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sweep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # Full history and tags: check-chart-version-moved.py's self-test and the
+          # baseline run need them, and a shallow checkout makes that baseline VOID.
+          fetch-depth: 0
+
+      - name: Install helm
+        # The chart screens' self-tests render charts; without helm the driver exits 3.
+        # Same version as standing-screens.yaml.
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
+        with:
+          version: v3.19.0
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+
+      - name: Install PyYAML
+        run: python3 -m pip install pyyaml
+
+      - name: Sweep
+        # Nonzero exit fails the job. No `|| true`, no `continue-on-error`.
+        run: make sweep-uncovered-rules SWEEP_JOBS=4

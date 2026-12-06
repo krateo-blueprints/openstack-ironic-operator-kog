@@ -1,7 +1,7 @@
 # openstack-ironic-operator - Ironic + Krateo integration
 .PHONY: help apply-oas apply-restdef deploy-ironic validate-chart \
         kind-up kind-down local-up local-down ironic-up ironic-image ironic-down ironic-forward smoke-test kubeconfig \
-        ironic-backend-direct ironic-backend-local
+        ironic-backend-direct ironic-backend-local sweep-uncovered-rules check-sweep-selftest
 
 HELM_NAMESPACE ?= default
 IRONIC_NS ?= openstack
@@ -1289,7 +1289,20 @@ check-blueprints:   # the two Marketplace blueprints would publish AND render a 
 	python3 -I scripts/check-blueprint-metadata.py --self-test && \
 		python3 -I scripts/check-blueprint-metadata.py $(if $(BLUEPRINT_ONLINE),--online,)
 
-check: check-release-set-selftest check-screen-flags check-go-fmt check-findby-reachability check-upstream-arm-drift check-properties-fixture check-examples check-mapping-sources check-oas-defaults check-path-forms check-schema-warnings-selftest check-blueprints check-restdefinition-shape check-chart-version-moved check-chart-version-form check-chart-renders check-charts-render-something check-release-table check-ingress-docs check-retired-key-instructions check-worker-node-ip check-publisher-keys check-lab-cd-versions check-bmc-passthrough check-policy-override check-spec-update-path check-publisher-scope-selftest check-transition-gates check-arm7-selftest check-committed-credentials check-condition-flap-watcher-selftest check-capture-watch-stream-selftest check-resync-cadence-selftest check-core-provider-upgrade-path check-findby-resolves check-findby-identifier-in-item check-screens-are-wired check-lab-probe-dryrun   # every standing screen
+# NIGHTLY, NOT PART OF `check`. Mutates every if/elif of every scripts/check-*.py and
+# reports the rules no self-test arm covers (~800 self-test runs). Exit 0 clean, 1 survivors
+# or a stale exemption, 2 VOID (could not measure -- NOT a pass), 3 missing dependency.
+# Scheduled by .github/workflows/sweep-uncovered-rules.yaml; run by hand with
+# `make sweep-uncovered-rules` (SWEEP_JOBS=4 for more parallelism).
+SWEEP_JOBS ?= 2
+sweep-uncovered-rules:
+	python3 -I scripts/sweep-uncovered-rules.py --jobs $(SWEEP_JOBS)
+
+# The driver's own self-test IS in `check` (a few seconds); the sweep it drives is not.
+check-sweep-selftest:   # prove the sweep can find an uncovered rule, and can VOID, before trusting its silence
+	python3 -I scripts/sweep-uncovered-rules.py --self-test
+
+check: check-release-set-selftest check-screen-flags check-go-fmt check-findby-reachability check-upstream-arm-drift check-properties-fixture check-examples check-mapping-sources check-oas-defaults check-path-forms check-schema-warnings-selftest check-blueprints check-restdefinition-shape check-chart-version-moved check-chart-version-form check-chart-renders check-charts-render-something check-release-table check-ingress-docs check-retired-key-instructions check-worker-node-ip check-publisher-keys check-lab-cd-versions check-bmc-passthrough check-policy-override check-spec-update-path check-publisher-scope-selftest check-transition-gates check-arm7-selftest check-committed-credentials check-condition-flap-watcher-selftest check-capture-watch-stream-selftest check-resync-cadence-selftest check-core-provider-upgrade-path check-findby-resolves check-findby-identifier-in-item check-screens-are-wired check-lab-probe-dryrun check-sweep-selftest   # every standing screen
 	@echo "all standing screens passed"
 
 # check-channel-entry-selftest stood here and went on 2026-11-28 with the release-chart
