@@ -21,7 +21,12 @@ import glob
 import json
 import os
 import re
+import signal
 import sys
+import tempfile
+import shutil
+import io
+import contextlib
 
 try:
     import yaml
@@ -226,29 +231,188 @@ SELF_TEST = [
 ]
 
 
-def self_test():
+def _bounded(fn, seconds=5):
+    """fn() or an exception. A guard that stops a loop is only shown to work if the loop
+    without it ENDS the arm instead of hanging the suite."""
+    def _alarm(*_):
+        raise TimeoutError("did not terminate in %ds" % seconds)
+    old = signal.signal(signal.SIGALRM, _alarm)
+    signal.alarm(seconds)
+    try:
+        return fn()
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, old)
+
+
+def _drive_main(**kw):
+    """main(**kw) -> (rc, stdout lines)."""
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        rc = main(**kw)
+    return rc, buf.getvalue().split("\n")
+
+
+def extra_arms():
+    """Rules the table above does not reach. -> (total, [failure text])."""
+    fails, n = [], 0
+
+    def check(name, ok, detail=""):
+        nonlocal n
+        n += 1
+        if not ok:
+            fails.append(f"{name}{detail}")
+
+    # deref: a $ref cycle must END (without the `seen` guard it loops forever)
+    try:
+        got = _bounded(lambda: deref({"$ref": "#/a"}, {"a": {"$ref": "#/a"}}))
+        check("deref: a self-referential $ref resolves to {}", got == {}, f" got {got!r}")
+    except Exception as e:
+        check("deref: a self-referential $ref resolves to {}", False, f" raised {e!r}")
+    # deref: only LOCAL refs. `xxa` is NOT a ref form, but with the guard removed its
+    # [2:] slice would resolve to root['a'] -- so a surviving guard-less deref returns it.
+    check("deref: a non-local $ref resolves to {}, never into root",
+          deref({"$ref": "xxa"}, {"a": {"type": "object"}}) == {})
+    check("deref: a dangling local $ref resolves to {}",
+          deref({"$ref": "#/nope/x"}, {}) == {})
+
+    # walk: a recursive schema must terminate (its depth cap is the ONLY guard here)
+    cyc = {"type": "object",
+           "properties": {"child": {"$ref": "#/definitions/N"}},
+           "definitions": {"N": {"type": "object",
+                                 "properties": {"child": {"$ref": "#/definitions/N"}}}}}
+    out = []
+    try:
+        _bounded(lambda: walk(cyc, cyc, "body", set(), out))
+        check("walk: a recursive schema terminates without a hit", out == [], f" got {out!r}")
+    except BaseException as e:
+        check("walk: a recursive schema terminates without a hit", False, f" raised {e!r}")
+
+    # a default declared directly on array `items`
+    out = []
+    sc = {"type": "object", "properties": {"outer": {"type": "object", "properties": {
+        "list": {"type": "array", "items": {"type": "string", "default": "y"}}}}}}
+    walk(sc, sc, "body", set(), out)
+    check("optional object whose array ITEMS carry a default -> trips",
+          out == ["body.outer"], f" got {out!r}")
+
+    # create_bodies: only post/put/patch, only content that has a schema
+    schema = {"type": "object"}
+    doc = {"paths": {"/x": {
+        "get": {"requestBody": {"content": {"application/json": {"schema": schema}}}},
+        "post": {"requestBody": {"content": {"application/json": {"schema": schema},
+                                             "text/plain": {}}}}}}}
+    check("create_bodies: GET is ignored and a content type with no schema is skipped",
+          create_bodies(doc) == [("POST /x [application/json]", schema)],
+          f" got {create_bodies(doc)!r}")
+
+    # main(): the three outcomes, through the real printing path
+    tmp = tempfile.mkdtemp(prefix="dop-selftest-")
+    orig_mode = _WANT_SELFTEST       # main() reads it: the probes below set it themselves
+    try:
+        globals()["_WANT_SELFTEST"] = False
+
+        def oas(name, body_schema):
+            d = os.path.join(tmp, name)
+            os.makedirs(d)
+            with open(os.path.join(d, "x.yaml"), "w") as fh:
+                yaml.safe_dump({"paths": {"/p": {"post": {"requestBody": {"content": {
+                    "application/json": {"schema": body_schema}}}}}}}, fh)
+            return d
+
+        hit = oas("hit", SELF_TEST[0][1])
+        clean = oas("clean", SELF_TEST[8][1])
+
+        def expect(name, got, want_rc, must, absent=()):
+            rc, lines = got
+            if rc != want_rc:
+                check(name, False, f" (wrong exit {rc}, want {want_rc})")
+                return
+            miss = [m for m in must if m not in lines]
+            if miss:
+                check(name, False, f" (right exit, WRONG reason: missing line {miss[0]!r})")
+                return
+            extra = [m for m in absent if m in lines]
+            if extra:
+                check(name, False, f" (right exit, WRONG reason: unexpected line {extra[0]!r})")
+                return
+            check(name, True)
+
+        expect("main: a failing control refuses to report",
+               _drive_main(oas_dir=clean, cases=[("must trip", {"type": "object"}, True)]),
+               2, ["  CONTROL FAILED -- the scan below would be meaningless. Refusing."],
+               absent=["  TOTAL matching the v1.26.x defaulting predicate: 0"])
+        expect("main: a body matching the predicate -> exit 1, hit reported",
+               _drive_main(oas_dir=hit, cases=SELF_TEST), 1,
+               ["  *** x.yaml: 1 hit(s) across 1 request body/ies",
+                "        POST /p [application/json]  ->  body.outer",
+                "  TOTAL matching the v1.26.x defaulting predicate: 1"])
+        expect("main: a clean oas dir -> exit 0, 'Zero' only with the control passing",
+               _drive_main(oas_dir=clean, cases=SELF_TEST), 0,
+               [f"  {'x.yaml':32} 0 hits (1 request body/ies scanned)",
+                "  TOTAL matching the v1.26.x defaulting predicate: 0",
+                "  Zero, with the control passing -- so the bump would add no `default: {}`"])
+        globals()["_WANT_SELFTEST"] = True
+        try:
+            expect("main: --self-test mode does NOT scan oas/",
+                   _drive_main(oas_dir=hit, cases=SELF_TEST), 0, [],
+                   absent=["  TOTAL matching the v1.26.x defaulting predicate: 1"])
+            rc, lines = _drive_main(oas_dir=hit,
+                                    cases=[("must trip", {"type": "object"}, True)])
+            check("main: --self-test mode fails when the control fails", rc == 2,
+                  f" got rc={rc}")
+        finally:
+            globals()["_WANT_SELFTEST"] = False
+        # the harness itself: a wrong want must be REPORTED, in the two distinct ways
+        before = len(fails)
+        expect("probe", (1, ["x"]), 0, [])
+        expect("probe", (1, ["x"]), 1, ["y"])
+        expect("probe", (1, ["x"]), 1, [], absent=["x"])
+        got = fails[before:]
+        del fails[before:]
+        check("expect() reports wrong-exit, missing-line and unexpected-line distinctly",
+              got == ["probe (wrong exit 1, want 0)",
+                      "probe (right exit, WRONG reason: missing line 'y')",
+                      "probe (right exit, WRONG reason: unexpected line 'x')"],
+              f" got {got!r}")
+    finally:
+        globals()["_WANT_SELFTEST"] = orig_mode
+        shutil.rmtree(tmp, ignore_errors=True)
+    return n, fails
+
+
+def self_test(cases=None):
+    own = cases is None
+    cases = SELF_TEST if own else cases
     fails = []
-    for name, sc, must in SELF_TEST:
+    for name, sc, must in cases:
         out = []
         walk(sc, sc, "body", set(), out)
         tripped = bool(out)
         if tripped != must:
             fails.append(f"{name}: tripped={tripped} expected={must}")
+    total = len(cases)
+    if own:
+        # extra_arms() drives main() with EXPLICIT cases, so that nested self_test() is not
+        # `own` and does not come back here.
+        n, extra = extra_arms()
+        total += n
+        fails += extra
     for f in fails:
         print(f"    FAIL {f}")
-    print(f"  self-test: {len(SELF_TEST)} cases, {len(fails)} failure(s)")
+    print(f"  self-test: {total} cases, {len(fails)} failure(s)")
     return not fails
 
 
-def main():
+def main(oas_dir=None, cases=None):
     if _WANT_SELFTEST:
-        return 0 if self_test() else 2
-    if not self_test():
+        return 0 if self_test(cases) else 2
+    if not self_test(cases):
         print("  CONTROL FAILED -- the scan below would be meaningless. Refusing.")
         return 2
     print()
     total_hits = 0
-    for f in sorted(glob.glob(os.path.join(REPO, "oas", "*.yaml"))):
+    for f in sorted(glob.glob(os.path.join(oas_dir or os.path.join(REPO, "oas"), "*.yaml"))):
         hits, nbodies = scan_doc(f)
         tag = os.path.basename(f)
         if hits:

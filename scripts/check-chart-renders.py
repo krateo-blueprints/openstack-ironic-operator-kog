@@ -40,10 +40,14 @@ runs BEFORE default, so `default dict` can never rescue a null. The sibling live
 spells it correctly: `deepCopy (.Values.extra | default dict)`. Measured 2026-11-22:
 1 of 3 deepCopy uses in this repo has the broken form, and it is the deprecated one.
 """
+import contextlib
 import glob
+import io
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 
 try:
     import yaml
@@ -92,7 +96,7 @@ class Void(Exception):
     """The screen could not form an opinion. NOT a pass."""
 
 
-def served_kinds():
+def served_kinds(repo=REPO):
     """kind -> served apiVersion, from the RestDefinitions that generate the CRDs.
 
     The RestDefinition is the source of truth: it is what oasgen turns into a CRD,
@@ -100,7 +104,7 @@ def served_kinds():
     CRD's naming convention, which this repo pins everywhere as v1-0-0.
     """
     out = {}
-    for f in sorted(glob.glob(os.path.join(REPO, "manifests/restdefinition-*.yaml"))):
+    for f in sorted(glob.glob(os.path.join(repo, "manifests/restdefinition-*.yaml"))):
         try:
             d = yaml.safe_load(open(f))
         except Exception as e:
@@ -216,9 +220,12 @@ def chart_dirs():
     return sorted(out)
 
 
-def run():
-    kinds = served_kinds()
-    charts = chart_dirs()
+def run(kinds=None, charts=None, render_fn=None):
+    """The three parameters exist only so the self-test can drive the real reporting path
+    with fake renders; the screen itself calls run() bare."""
+    kinds = served_kinds() if kinds is None else kinds
+    charts = chart_dirs() if charts is None else charts
+    render_fn = render_fn or render
     if not charts:
         raise Void("no charts found, so this screen rendered nothing")
 
@@ -237,14 +244,14 @@ def run():
         except Exception:
             pass
         guard = CHART_GUARD_VALUES.get(name, [])
-        gtext, gerr = render(c, values=guard)
+        gtext, gerr = render_fn(c, values=guard)
         verdict, gmsg = defaults_verdict(name, gerr, count_resources(gtext), guard)
         if verdict == "finding":
             findings.append((name, gmsg, deprecated))
         elif verdict == "void":
             voids.append((name, gmsg))
 
-        text, err = render(c)
+        text, err = render_fn(c)
         if err:
             voids.append((name, "does not render: %s" % err))
             continue
@@ -286,6 +293,12 @@ def run():
     else:
         print("\nFAIL -- a live chart renders something that cannot be applied, or cannot\n       be rendered from its own defaults at all.")
     return rc
+
+
+def stray_guards(guards, values):
+    """(chart, value) for every guard value that is missing from that chart's values."""
+    return [(c, v) for c, vs in guards.items() for v in vs
+            if c in values and v not in values[c]]
 
 
 def selftest():
@@ -334,7 +347,8 @@ def selftest():
 
     f, _ = audit("c", "this: [is: not: yaml", kinds)
     case("unparsable render -> FINDING, not a silent skip",
-         len(f) == 1 and "does not parse" in f[0][1])
+         len(f) == 1 and f[0][0] == "c"
+         and f[0][1].startswith("rendered output does not parse as YAML: "))
 
     # DISCRIMINATOR: audit must be capable of returning a finding at all. Four arms
     # above expect "clean"; without this one they would all pass against an audit()
@@ -357,14 +371,18 @@ def selftest():
     case("helm_error on empty stderr does not crash", helm_error("") == "helm failed")
 
     k, m = defaults_verdict("c", helm_error(real), 0, ["nodeName=b1"])
-    case("a chart that errors from its defaults -> FINDING",
-         k == "finding" and "own values.yaml defaults" in m and "deepCopy" in m)
-    case("that finding shows the exact command a consumer would run",
-         "--set nodeName=b1" in m)
+    case("a chart that errors from its defaults -> FINDING, whole message, with the "
+         "exact command a consumer would run",
+         k == "finding" and m == (
+             "cannot be rendered from its own values.yaml defaults: `helm template "
+             "--set nodeName=b1` exits non-zero -- %s. A consumer running `helm install` "
+             "without setting the optional values gets exactly this." % helm_error(real)))
 
     k, m = defaults_verdict("c", None, 0, [])
-    case("renders but emits NOTHING -> VOID, not a pass",
-         k == "void" and "screened nothing" in m)
+    case("renders but emits NOTHING -> VOID, not a pass, whole message",
+         k == "void" and m == "guard render `(no values)` emitted NO documents, so this "
+                              "arm screened nothing -- the guard set is insufficient, not "
+                              "the chart clean")
 
     k, m = defaults_verdict("c", None, 3, ["nodeName=b1"])
     case("renders with documents -> no verdict", k is None)
@@ -380,8 +398,7 @@ def selftest():
     # TABLE INVARIANT: a guard value that is not in CHART_VALUES would mean the two
     # arms render different worlds, and the defaults arm could then report a defect
     # the other arm never sees -- or miss one it does.
-    stray = [(c, v) for c, vs in CHART_GUARD_VALUES.items() for v in vs
-             if c in CHART_VALUES and v not in CHART_VALUES[c]]
+    stray = stray_guards(CHART_GUARD_VALUES, CHART_VALUES)
     case("every guard value also appears in CHART_VALUES", not stray)
 
     # Every chart on disk must have a guard entry, or the arm silently skips it with
@@ -399,6 +416,155 @@ def selftest():
     dead = sorted(set(CHART_GUARD_VALUES) - on_disk)
     case("no guard entry for a chart that is not on disk (dead: %s)" % (dead or "none"),
          not dead)
+
+    case("a guard value absent from CHART_VALUES IS reported as stray",
+         stray_guards({"c": ["nodeName=b1"]}, {"c": ["x=1"]}) == [("c", "nodeName=b1")]
+         and stray_guards({"c": ["x=1"]}, {"c": ["x=1"]}) == []
+         and stray_guards({"other": ["q=1"]}, {"c": ["x=1"]}) == [])
+
+    # a non-mapping YAML document (a bare list) must be skipped, not crash the audit
+    f, ours = audit("c", "- a\n- b\n---\n" + good, kinds)
+    case("a non-mapping document is skipped and the next one still audited",
+         f == [] and ours == ["BaremetalNode"])
+
+    # render(): helm's own failure must come back as (None, reason), not as output
+    text, err = render(os.path.join(REPO, "no-such-chart-dir"), values=[])
+    case("render of a chart helm cannot load -> (None, 'Error: ...')",
+         text is None and err is not None and err.startswith("Error:"))
+
+    def void_is(name, fn, want, prefix=False):
+        try:
+            fn()
+            case("%s -> VOID (no Void raised)" % name, False)
+        except Void as e:
+            ok = str(e).startswith(want) if prefix else str(e) == want
+            case(("%s -> VOID, exact reason" % name) if ok else
+                 "%s (right exit, WRONG reason: %s)" % (name, e), ok)
+
+    tmp = tempfile.mkdtemp(prefix="cr-selftest-")
+    try:
+        def w(rel, body):
+            p = os.path.join(tmp, rel)
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "w") as fh:
+                fh.write(body)
+
+        # served_kinds(): kind AND group required; nothing usable -> VOID
+        w("ok/manifests/restdefinition-a.yaml",
+          "spec:\n  resourceGroup: g.example\n  resource:\n    kind: K\n")
+        w("ok/manifests/restdefinition-nogroup.yaml", "spec:\n  resource:\n    kind: NoGroup\n")
+        w("ok/manifests/restdefinition-nokind.yaml", "spec:\n  resourceGroup: g.example\n")
+        case("served_kinds: a RestDefinition lacking its group or its kind is not a kind",
+             served_kinds(os.path.join(tmp, "ok")) == {"K": "g.example/v1-0-0"})
+        w("none/manifests/restdefinition-a.yaml", "spec:\n  resource:\n    kind: NoGroup\n")
+        void_is("served_kinds: nothing usable",
+                lambda: served_kinds(os.path.join(tmp, "none")),
+                "no RestDefinition yielded a kind, so every chart would be "
+                "measured against an empty set and pass by construction")
+        w("bad/manifests/restdefinition-x.yaml", "a: [unclosed\n")
+        void_is("served_kinds: unparsable", lambda: served_kinds(os.path.join(tmp, "bad")),
+                "could not parse restdefinition-x.yaml (", prefix=True)
+
+        # run(): the reporting path, with fake renders
+        w("live/x", "")
+        w("dep/Chart.yaml", "name: dep\ndeprecated: true\n")
+        w("dep/x", "")
+        BADK = "apiVersion: %s/v1alpha1\nkind: Node\nmetadata:\n  name: a\n" % GROUP
+        GOODK = "apiVersion: %s/v1-0-0\nkind: BaremetalNode\nmetadata:\n  name: a\n" % GROUP
+        KINDS = {"BaremetalNode": "%s/v1-0-0" % GROUP}
+        dirs = {n: os.path.join(tmp, n) for n in ("live", "dep")}
+
+        def drive(charts, fake):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = run(KINDS, charts, fake)
+            return rc, buf.getvalue().split("\n")
+
+        def expect(name, got, want_rc, must, absent=(), emit=None):
+            emit = emit or case
+            rc, lines = got
+            if rc != want_rc:
+                emit("%s (wrong exit %d, want %d)" % (name, rc, want_rc), False)
+                return
+            miss = [m for m in must if m not in lines]
+            if miss:
+                emit("%s (right exit, WRONG reason: missing line %r)" % (name, miss[0]), False)
+                return
+            extra = [m for m in absent if m in lines]
+            if extra:
+                emit("%s (right exit, WRONG reason: unexpected line %r)" % (name, extra[0]),
+                     False)
+                return
+            emit(name, True)
+
+        KMSG = ("renders kind 'Node', which NO RestDefinition declares. The kinds that "
+                "exist are BaremetalNode. `kubectl apply` fails with "
+                "\"no matches for kind Node\"")
+        ok_fake = lambda c, values=None: (GOODK, None)
+        expect("run: a live chart rendering an undeclared kind -> FAIL",
+               drive([dirs["live"]], lambda c, values=None: (BADK, None)), 1,
+               ["ACTIONABLE (1):", "  %-22s %s" % ("live", KMSG),
+                "FAIL -- a live chart renders something that cannot be applied, or cannot"],
+               absent=["reported, on DEPRECATED charts (documented, not fixed) (1):"])
+        expect("run: the SAME finding on a DEPRECATED chart is reported, not failed",
+               drive([dirs["dep"]], lambda c, values=None: (BADK, None)), 0,
+               ["reported, on DEPRECATED charts (documented, not fixed) (1):",
+                "  %-22s %s" % ("dep", KMSG),
+                "  %-22s %-12s renders: Node" % ("dep", "(deprecated)")],
+               absent=["ACTIONABLE (1):"])
+        expect("run: a clean chart -> PASS and nothing reported",
+               drive([dirs["live"]], ok_fake), 0,
+               ["  %-22s %-12s renders: BaremetalNode" % ("live", ""),
+                "PASS -- every kind rendered by a live chart exists and is served, and"],
+               absent=["ACTIONABLE (1):"])
+
+        expect("run: the default render erroring -> VOID, never a pass",
+               drive([dirs["live"]],
+                     lambda c, values=None: (GOODK, None) if values is not None
+                     else (None, "boom")), 0,
+               ["VOID -- this screen formed no opinion on these. NOT a pass (1):",
+                "  %-22s does not render: boom" % "live",
+                "       1 chart(s) were NOT screened, listed above."])
+        expect("run: a render that emits nothing of ours -> VOID, never a pass",
+               drive([dirs["live"]],
+                     lambda c, values=None: ("apiVersion: v1\nkind: Secret\n", None)), 0,
+               ["VOID -- this screen formed no opinion on these. NOT a pass (1):",
+                "  %-22s rendered no %s resource offline -- lookup-gated output is "
+                "invisible to `helm template`, so NOTHING here was screened"
+                % ("live", GROUP)])
+        expect("run: guard render errors -> FINDING (the defaults arm), exit 1",
+               drive([dirs["live"]],
+                     lambda c, values=None: (None, "helm exploded") if values is not None
+                     else (GOODK, None)), 1,
+               ["ACTIONABLE (1):",
+                "  %-22s cannot be rendered from its own values.yaml defaults: `helm "
+                "template (no values)` exits non-zero -- helm exploded. A consumer "
+                "running `helm install` without setting the optional values gets exactly "
+                "this." % "live"])
+        expect("run: guard render emits nothing -> VOID for that arm, exit 0",
+               drive([dirs["live"]],
+                     lambda c, values=None: ("", None) if values is not None
+                     else (GOODK, None)), 0,
+               ["VOID -- this screen formed no opinion on these. NOT a pass (1):",
+                "  %-22s guard render `(no values)` emitted NO documents, so this arm "
+                "screened nothing -- the guard set is insufficient, not the chart clean"
+                % "live"],
+               absent=["ACTIONABLE (1):"])
+        void_is("run: no charts", lambda: run(KINDS, [], ok_fake),
+                "no charts found, so this screen rendered nothing")
+
+        # the expect() helper itself must report each failure distinctly
+        sink = []
+        put = lambda n, ok: sink.append((n, ok))
+        expect("p", (1, ["x"]), 0, [], emit=put)
+        expect("p", (1, ["x"]), 1, ["y"], emit=put)
+        expect("p", (1, ["x"]), 1, [], absent=["x"], emit=put)
+        case("expect() reports wrong-exit, missing-line and unexpected-line distinctly",
+             sink == [("p (wrong exit 1, want 0)", False),
+                      ("p (right exit, WRONG reason: missing line 'y')", False),
+                      ("p (right exit, WRONG reason: unexpected line 'x')", False)])
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
     for n, ok in cases:
         print("  %-62s %s" % (n, "ok" if ok else "FAIL"))

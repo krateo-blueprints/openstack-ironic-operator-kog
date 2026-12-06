@@ -21,6 +21,7 @@ one command away.
 The comparison is against the newest TAG, not against a branch point: the tag is
 what was published, and that is the only thing a consumer can be holding.
 """
+import contextlib
 import glob
 import io
 import os
@@ -313,6 +314,9 @@ def selftest():
          not is_published('annotations:\n  "krateo.io/publish": "false"\n'))
     case("is_published rejects a chart with no annotation",
          not is_published("name: x\nversion: 1.0.0\n"))
+    case("is_published(None) is False rather than a TypeError", is_published(None) is False)
+    case("chart_version reads the `version:` line, not appVersion or an indented one",
+         chart_version("appVersion: 9.9.9\n  version: 8.8.8\nversion: 1.2.3\n") == "1.2.3")
 
     # THE TAG MUST NOT BE HEAD'S OWN. This screen shipped without that check and was
     # VACUOUS in the only place it runs: release-chart.yaml fires `on: push: tags`, so
@@ -328,11 +332,23 @@ def selftest():
     case("several tags on HEAD are all skipped",
          pick_tag(["0.3.9", "0.3.8", "0.3.7"], {"0.3.9": "aaa", "0.3.8": "aaa",
                                                 "0.3.7": "ccc"}.get, "aaa") == "0.3.7")
-    try:
-        pick_tag(["0.3.9"], SHAS.get, "aaa")
-        case("VOID when the ONLY tag is HEAD's (the shallow-CI shape)", False)
-    except Void:
-        case("VOID when the ONLY tag is HEAD's (the shallow-CI shape)", True)
+    def void_is(name, fn, want, prefix=False):
+        """fn() must raise Void for THIS reason. `except Void` alone proved only that some
+        Void was raised, which any of the six Void sites in this file would satisfy."""
+        try:
+            fn()
+            case("%s -> VOID (no Void raised)" % name, False)
+        except Void as e:
+            ok = str(e).startswith(want) if prefix else str(e) == want
+            case(("%s -> VOID, exact reason" % name) if ok else
+                 "%s (right exit, WRONG reason: %s)" % (name, e), ok)
+
+    void_is("VOID when the ONLY tag is HEAD's (the shallow-CI shape)",
+            lambda: pick_tag(["0.3.9"], SHAS.get, "aaa"),
+            "every tag in this repository points at HEAD (aaa), so there is no "
+            "EARLIER release to compare against. A shallow CI checkout that "
+            "fetched only the tag being built looks exactly like this -- and "
+            "comparing a tag with itself would pass every chart trivially")
 
     # THE DISCRIMINATOR. Every arm above that expects "clean" would also pass if
     # audit() simply returned no findings ever. This one must come back non-empty,
@@ -388,13 +404,201 @@ def selftest():
         new2 = dict(BASE); new2[".helmignore"] = "ci/\n"
         case("an edit that makes .helmignore itself published -> MOVED",
              pair(BASE, new2) == ["c/.helmignore"])
+        void_is("a chart that cannot be packaged",
+                lambda: package_members(os.path.join(tmp, "does-not-exist")),
+                "helm package failed for %s: " % os.path.join(tmp, "does-not-exist"),
+                prefix=True)
+        # helm missing -> VOID, not "nothing moved". shutil.which is swapped for the call.
+        real_which = shutil.which
+        shutil.which = lambda *_a, **_k: None
         try:
-            package_members(os.path.join(tmp, "does-not-exist"))
-            case("a chart that cannot be packaged -> VOID", False)
-        except Void:
-            case("a chart that cannot be packaged -> VOID", True)
+            void_is("helm absent", lambda: package_members(os.path.join(tmp, "old0")),
+                    "helm is not installed, so the packaged contents cannot be compared")
+        finally:
+            shutil.which = real_which
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+    # ---- the git-facing rules, in throwaway repositories ------------------------------
+    # newest_tag(), chart_at_tag() and run() read the CURRENT directory's repository, so
+    # these arms chdir into a fixture repo. GIT_* is stripped so an inherited GIT_DIR (a
+    # hook, a worktree) cannot point them back at the real tree, and GIT_CEILING_DIRECTORIES
+    # stops discovery walking up out of the fixture into one.
+    @contextlib.contextmanager
+    def in_dir(path):
+        old_cwd, old_env = os.getcwd(), dict(os.environ)
+        for k in list(os.environ):
+            if k.startswith("GIT_"):
+                del os.environ[k]
+        os.environ["GIT_CEILING_DIRECTORIES"] = os.path.dirname(path)
+        os.chdir(path)
+        try:
+            yield
+        finally:
+            os.chdir(old_cwd)
+            os.environ.clear()
+            os.environ.update(old_env)
+
+    def git(*a):
+        r = subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t",
+                            "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"] + list(a),
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            raise RuntimeError("fixture git %s failed: %s" % (a, r.stderr.strip()))
+        return r.stdout.strip()
+
+    def put(path, body):
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        with open(path, "w") as fh:
+            fh.write(body)
+
+    def chart(name, version="1.0.0", published=True, tmpl="a: 1\n"):
+        put("charts/%s/Chart.yaml" % name,
+            "apiVersion: v2\nname: %s\nversion: %s\n" % (name, version)
+            + ('annotations:\n  "%s": "true"\n' % PUBLISH_ANNOTATION if published else ""))
+        put("charts/%s/templates/t.yaml" % name,
+            "kind: ConfigMap\napiVersion: v1\nmetadata:\n  name: x\ndata:\n  " + tmpl)
+
+    def drive():
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            try:
+                rc = run()
+            except Void as e:
+                return -1, ["VOID: %s" % e]
+        return rc, buf.getvalue().split("\n")
+
+    def expect(name, got, want_rc, must, absent=(), emit=case):
+        rc, lines = got
+        if rc != want_rc:
+            emit("%s (wrong exit %d, want %d)" % (name, rc, want_rc), False)
+            return
+        miss = [m for m in must if m not in lines]
+        if miss:
+            emit("%s (right exit, WRONG reason: missing line %r)" % (name, miss[0]), False)
+            return
+        extra = [m for m in absent if m in lines]
+        if extra:
+            emit("%s (right exit, WRONG reason: unexpected line %r)" % (name, extra[0]), False)
+            return
+        emit(name, True)
+
+    root = tempfile.mkdtemp(prefix="vm-git-selftest-")
+    try:
+        # no repository at all: `git for-each-ref` fails
+        nogit = os.path.join(root, "nogit")
+        os.makedirs(nogit)
+        with in_dir(nogit):
+            void_is("newest_tag outside a repository", newest_tag,
+                    "git could not list tags, so there is nothing to compare against")
+
+        repo = os.path.join(root, "repo")
+        os.makedirs(repo)
+        with in_dir(repo):
+            git("init", "-q")
+            chart("a")
+            chart("u", published=False)
+            git("add", "-A")
+            git("commit", "-q", "-m", "one")
+            void_is("newest_tag with no tags", newest_tag,
+                    "this repository has no tags, so no published bytes exist to protect")
+            git("tag", "t1")
+            void_is("newest_tag when t1 is HEAD's own tag", newest_tag,
+                    "every tag in this repository points at HEAD (%s), so there is no "
+                    "EARLIER release to compare against. A shallow CI checkout that "
+                    "fetched only the tag being built looks exactly like this -- and "
+                    "comparing a tag with itself would pass every chart trivially"
+                    % git("rev-parse", "HEAD")[:12])
+
+            # chart_at_tag: present, and absent at the tag
+            dest = os.path.join(root, "dest")
+            os.makedirs(dest)
+            got = chart_at_tag("t1", "a", dest)
+            case("chart_at_tag extracts a chart that exists at the tag",
+                 got == os.path.join(dest, "charts", "a")
+                 and os.path.isfile(os.path.join(got, "Chart.yaml")))
+            case("chart_at_tag -> None for a chart absent at the tag",
+                 chart_at_tag("t1", "no-such-chart", dest) is None)
+
+            # a second commit so HEAD is past t1 -- the normal local state
+            put("docs.txt", "x\n")
+            git("add", "-A")
+            git("commit", "-q", "-m", "two")
+            case("newest_tag past the tag -> the tag", newest_tag() == "t1")
+
+            # run(): content moved, version did NOT (uncommitted -- the state `make check`
+            # is run in). The unpublished chart `u` moves too and must not be counted.
+            chart("a", tmpl="a: 2\n")
+            chart("u", published=False, tmpl="a: 2\n")
+            expect("run: moved content at an unmoved version -> FAIL, finding printed",
+                   drive(), 1,
+                   ["checked 1 published chart(s) against tag t1: a",
+                    "  %-24s 1.0.0 -> 1.0.0   content moved" % "a",
+                    "ACTIONABLE (1):",
+                    "  %-24s content changed since the tag but `version:` did NOT. A "
+                    "release re-pushes this chart at 1.0.0, OVERWRITING bytes consumers "
+                    "already hold at that version. Bump the version" % "a",
+                    "FAIL -- tagging now would overwrite published bytes."])
+
+            # only the UNPUBLISHED chart moved -> clean, and `u` is not in the checked set
+            chart("a")
+            expect("run: only an unpublished chart moved -> PASS, and it is not checked",
+                   drive(), 0,
+                   ["checked 1 published chart(s) against tag t1: a",
+                    "  %-24s 1.0.0 -> 1.0.0" % "a",
+                    "PASS -- every published chart whose content moved also moved its version."],
+                   absent=["ACTIONABLE (1):"])
+
+            # a published chart that did not exist at the tag has nothing to overwrite
+            chart("d", version="0.1.0")
+            expect("run: a chart new since the tag -> PASS, shown as (new)",
+                   drive(), 0,
+                   ["checked 2 published chart(s) against tag t1: a, d",
+                    "  %-24s (new) -> 0.1.0" % "d",
+                    "PASS -- every published chart whose content moved also moved its version."],
+                   absent=["ACTIONABLE (1):"])
+
+        # a repo whose only chart is unpublished: nothing compared is not "safe"
+        repo2 = os.path.join(root, "repo2")
+        os.makedirs(repo2)
+        with in_dir(repo2):
+            git("init", "-q")
+            chart("u", published=False)
+            git("add", "-A")
+            git("commit", "-q", "-m", "one")
+            git("tag", "t1")
+            put("x.txt", "x\n")
+            git("add", "-A")
+            git("commit", "-q", "-m", "two")
+            void_is("run with no published chart", run,
+                    "no chart declares `%s: true`, so this screen compared nothing. "
+                    "That is not the same as every chart being safe" % PUBLISH_ANNOTATION)
+
+        # HEAD unresolvable although a tag exists: point HEAD at an unborn branch
+        repo3 = os.path.join(root, "repo3")
+        os.makedirs(repo3)
+        with in_dir(repo3):
+            git("init", "-q")
+            put("x.txt", "x\n")
+            git("add", "-A")
+            git("commit", "-q", "-m", "one")
+            git("tag", "t1")
+            git("symbolic-ref", "HEAD", "refs/heads/unborn")
+            void_is("newest_tag with HEAD unresolvable", newest_tag,
+                    "git could not resolve HEAD, so 'the tag before this commit' is unknown")
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+    # the expect() helper must report each of its failures distinctly
+    sink = []
+    sinkput = lambda n, ok: sink.append((n, ok))
+    expect("p", (1, ["x"]), 0, [], emit=sinkput)
+    expect("p", (1, ["x"]), 1, ["y"], emit=sinkput)
+    expect("p", (1, ["x"]), 1, [], absent=["x"], emit=sinkput)
+    case("expect() reports wrong-exit, missing-line and unexpected-line distinctly",
+         sink == [("p (wrong exit 1, want 0)", False),
+                  ("p (right exit, WRONG reason: missing line 'y')", False),
+                  ("p (right exit, WRONG reason: unexpected line 'x')", False)])
 
     for n, ok in cases:
         print("  %-62s %s" % (n, "ok" if ok else "FAIL"))
