@@ -985,9 +985,9 @@ def self_test():
         stale = ("After a grace period applies first; at the pinned version (2.13.65)\n"
                  "there is none.\n")
         for lbl, txt in (("scoping clause cut, only the pinned 2.13.65 left", stale),
-                         ("grace naming only 2.13.84, just below the floor",
+                         ("naming only 2.13.84, just below the floor",
                           scoped.replace("2.13.85", "2.13.84")),
-                         ("grace naming 2.13.9 (below 2.13.85 numerically, above as a string)",
+                         ("naming 2.13.9 (below 2.13.85 numerically, above as a string)",
                           scoped.replace("2.13.85", "2.13.9"))):
             readme_arm(f"kubernetes-cluster README, grace {lbl}", True,
                        expect="without naming a core-provider version",
