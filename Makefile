@@ -1251,7 +1251,9 @@ check-path-forms:   # no RestDefinition uses the dotted-index path form oasgen 0
 	#      spec.resource, so the walk never reached the lookup subtree.
 	# The control therefore plants a hit INSIDE every container, never at the top
 	# level: a control proves the instrument fires where it is planted, nowhere else.
-	python3 -I scripts/check-oasgen-path-forms.py manifests/restdefinition-*.yaml tests/identifier-arms/restdefinitions.yaml
+	# --self-test first: this screen had NONE, so nothing showed it could detect anything.
+	python3 -I scripts/check-oasgen-path-forms.py --self-test && \
+		python3 -I scripts/check-oasgen-path-forms.py manifests/restdefinition-*.yaml tests/identifier-arms/restdefinitions.yaml
 
 check-blueprints:   # the two Marketplace blueprints would publish AND render a usable form
 	# Four of the ten checks reproduce the index's own content gate
