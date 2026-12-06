@@ -1132,9 +1132,13 @@ check-findby-identifier-in-item:   # every declared identifier must resolve in t
 
 check-core-provider-upgrade-path:   # pinning core-provider >= 2.13.159 without a recorded rollout of the v1.27.0 intermediate
 # The vendor forbids 2.13.159+ unless the cluster ALREADY runs 2.13.157 or later, fully rolled
-# out. Crossing it renames the finalizer on every managed object, and a pre-v1.27.0 build
-# cannot remove a name it does not know -- so a later rollback leaves objects hanging in
-# Terminating WITH NO EVENT AND NO ERROR. A rule whose violation is silent cannot be left to a
+# out. It is crossing to 2.13.159+ that renames the finalizer -- NOT reaching .157/.158. The
+# rename lands with provider-runtime v1.28.0, and .157/.158 are v1.27.0, which still writes the
+# OLD name (measured per tag in the script's header). So objects created under .158 carry the
+# old name and an older build can still remove it; the hazard begins only after a .159+ build
+# has run on them, when a rollback below .157 leaves objects hanging in Terminating WITH NO
+# EVENT AND NO ERROR. Read "crossing it" as crossing the 159 line: I read it as the 157 line on
+# 2026-12-06, told Diego that rolling the lab to .158 was irreversible, and it is not. A rule whose violation is silent cannot be left to a
 # comment, which is why this is a screen and not a paragraph.
 # IT READS THE PIN FROM THIS FILE, NEVER FROM THE ENVIRONMENT, and that is tested: an env
 # override would make the screen answer about something other than what ships. I made exactly
