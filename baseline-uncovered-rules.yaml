@@ -1,0 +1,49 @@
+# Per-screen survivor baseline for scripts/sweep-uncovered-rules.py -- the nightly's ratchet.
+#
+# THIS NUMBER ONLY FALLS. Raising any value (or adding a screen above 0) fails
+# `sweep-uncovered-rules.py --check-baseline-history`, which `make check-sweep-selftest`
+# runs. A fix lowers a number; a regression is a failure, never an edit to this file.
+#
+# It is BOUND TO ITS ENVIRONMENT: survivor counts differ between machines (mutant W23
+# survived in GitHub CI and was killed on macOS), so the driver compares this file only
+# in the environment named below and reports VOID elsewhere. Refresh it from the
+# BASELINE-PROPOSAL block in a nightly (github-actions) run's log, never from a local run.
+#
+# SEED: measured by workflow run 47653519310 (workflow_dispatch on main, head 514eb03,
+# 30 screens, 931 mutants landed, 0 exempt, 0 void). main has moved since (#242, #243
+# changed screens' arms), so the first nightly may report RATCHET-SLACK: lower to its
+# proposal.
+environment: github-actions
+commit: 514eb0353e34170be11b4c0ab3f4100032c8b10e
+run: 47653519310
+survivors:
+  check-blueprint-metadata.py: 14
+  check-bmc-secret-passthrough.py: 9
+  check-chart-renders.py: 1
+  check-chart-version-form.py: 9
+  check-chart-version-moved.py: 4
+  check-charts-render-something.py: 1
+  check-committed-credentials.py: 2
+  check-core-provider-upgrade-path.py: 11
+  check-defaulted-optional-objects.py: 5
+  check-example-manifests.py: 61
+  check-findby-identifier-in-item.py: 18
+  check-findby-reachability.py: 10
+  check-findby-resolves.py: 4
+  check-ingress-docs.py: 4
+  check-ironic-policy-override.py: 5
+  check-lab-cd-versions.py: 6
+  check-mapping-sources.py: 9
+  check-oasgen-path-forms.py: 0
+  check-properties-fixture.py: 3
+  check-publisher-keys-covered.py: 9
+  check-release-table.py: 1
+  check-restdefinition-shape.py: 67
+  check-retired-key-instructions.py: 4
+  check-schema-warnings.py: 5
+  check-screen-flags.py: 15
+  check-screens-are-wired.py: 4
+  check-spec-field-has-an-update-path.py: 19
+  check-transition-gates.py: 5
+  check-upstream-arm-drift.py: 0
+  check-worker-node-ip.py: 17
