@@ -202,8 +202,11 @@ def resolve_all_verbs(kinds, docs, cmmap, out):
             out("%-14s %-8s %-7s %-40s %s" % (k["kind"], act, meth, path, status))
     if not kinds:
         void.append("zero kinds: no verb was examined")
-    elif total == 0 and not void:
-        void.append("zero verbs resolved")
+    # The second arm here was unreachable and is gone. Every `continue` path
+    # above appends to void, and a kind that reaches the verb loop has a
+    # non-empty k["verbs"] where each iteration either appends to void or
+    # increments total -- so an empty void implies total >= 1. The empty case
+    # is already covered by the `not kinds` arm above.
     return total, ok, fail, void
 
 
