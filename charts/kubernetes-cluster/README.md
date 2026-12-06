@@ -59,7 +59,7 @@ Register `baremetal-host` **first**, then this one:
 helm pull oci://ghcr.io/krateo-blueprints/charts/baremetal-host --version 0.8.1
 kubectl apply -f compositiondefinition.yaml     # from inside that chart
 
-helm pull oci://ghcr.io/krateo-blueprints/charts/kubernetes-cluster --version 0.15.3
+helm pull oci://ghcr.io/krateo-blueprints/charts/kubernetes-cluster --version 0.17.4
 kubectl apply -f compositiondefinition.yaml     # from inside this chart
 ```
 

@@ -890,59 +890,78 @@ def self_test():
             failures.append("the define being gone did not trip "
                             "check_lifecycle_fallback -- it would verify nothing silently")
 
-    # Arm: the parent README's baremetal-host version (table row AND helm pull line)
-    # must equal the child's Chart.yaml. A wrong number fires; a row or line that is
-    # deleted or reworded past its regex is VOID, which must also fire -- never a pass.
+    # Arm: the parent README's version pins (baremetal-host table row, both helm
+    # pull lines, the "is served as" paragraph) must equal the named chart's
+    # Chart.yaml and agree with each other. A wrong number fires; anything deleted
+    # or reworded past its regex is VOID, which must also fire -- never a pass.
     with tempfile.TemporaryDirectory() as td:
-        os.makedirs(os.path.join(td, "charts/baremetal-host"))
-        os.makedirs(os.path.join(td, "charts/kubernetes-cluster"))
-        with open(os.path.join(td, "charts/baremetal-host/Chart.yaml"), "w") as fh:
-            fh.write("name: baremetal-host\nversion: 0.8.1\n")
+        for c, v in (("baremetal-host", "0.8.1"), ("kubernetes-cluster", "0.17.4")):
+            os.makedirs(os.path.join(td, "charts", c))
+            with open(os.path.join(td, "charts", c, "Chart.yaml"), "w") as fh:
+                fh.write(f"name: {c}\nversion: {v}\n")
         rp = os.path.join(td, "charts/kubernetes-cluster/README.md")
-        row = "| `baremetal-host` blueprint | `{}` | the version this chart renders |\n"
-        pull = ("helm pull oci://ghcr.io/krateo-blueprints/charts/baremetal-host "
-                "--version {}\n")
+        parts_ok = {
+            "row": "| `baremetal-host` blueprint | `0.8.1` | the version this chart renders |\n",
+            "pull-bh": "helm pull oci://ghcr.io/krateo-blueprints/charts/baremetal-host --version 0.8.1\n",
+            "pull-kc": "helm pull oci://ghcr.io/krateo-blueprints/charts/kubernetes-cluster --version 0.17.4\n",
+            "served": ("The chart version *is* the served apiVersion: `0.17.4` is served as\n"
+                       "`composition.krateo.io/v0-17-4`, and registering stops the previous.\n"),
+        }
 
-        def readme(rv, pv, rowtxt=None, pulltxt=None):
+        def readme(**over):
+            parts = dict(parts_ok, **over)
             with open(rp, "w") as fh:
-                fh.write("| a | b |\n" + (rowtxt if rowtxt is not None else row.format(rv))
-                         + "\n" + (pulltxt if pulltxt is not None else pull.format(pv)))
-        readme("0.8.1", "0.8.1")
+                fh.write("".join(parts[k] + "\n" for k in ("row", "pull-bh", "pull-kc", "served")))
+
+        def readme_arm(label, must_fire, expect=None, **over):
+            nonlocal cases
+            readme(**over)
+            cases += 1
+            got = check_readme_child_version(td)
+            if must_fire and not got:
+                failures.append(f"README {label} did not trip check_readme_child_version")
+            elif expect and not any(expect in m for m in got):
+                failures.append(f"README {label} tripped check_readme_child_version "
+                                f"but not with {expect!r}: {got[0][:120]}")
+            if not must_fire and got:
+                failures.append(f"README {label} tripped check_readme_child_version: {got[0][:120]}")
+
+        readme_arm("naming the charts' real versions (control)", False)
+        readme_arm("table row of 0.6.3 against a child at 0.8.1", True,
+                   row=parts_ok["row"].replace("0.8.1", "0.6.3"))
+        readme_arm("baremetal-host helm pull of 0.6.3 against a child at 0.8.1", True,
+                   **{"pull-bh": parts_ok["pull-bh"].replace("0.8.1", "0.6.3")})
+        readme_arm("kubernetes-cluster helm pull of 0.15.3 against a chart at 0.17.4", True,
+                   **{"pull-kc": parts_ok["pull-kc"].replace("0.17.4", "0.15.3")})
+        readme_arm("served paragraph naming 0.15.3 against a chart at 0.17.4", True,
+                   served=parts_ok["served"].replace("0.17.4", "0.15.3").replace("v0-17-4", "v0-15-3"))
+        readme_arm("served paragraph whose apiVersion is not its version dashed", True,
+                   served=parts_ok["served"].replace("v0-17-4", "v0-17-3"))
+        readme_arm("table row deleted (a missing row must be VOID, not a pass)", True, row="")
+        readme_arm("table row reworded past the regex (would verify nothing silently)", True,
+                   row="| baremetal-host chart | 0.8.1 |\n")
+        readme_arm("table row reworded to 'child blueprint' (near-miss must be VOID)", True,
+                   row="| `baremetal-host` child blueprint | `0.8.1` |\n")
+        readme_arm("baremetal-host helm pull line deleted (VOID)", True, **{"pull-bh": ""})
+        readme_arm("kubernetes-cluster helm pull line deleted (VOID)", True, **{"pull-kc": ""})
+        readme_arm("kubernetes-cluster helm pull reworded past the regex (VOID)", True,
+                   **{"pull-kc": "helm pull oci://x/kubernetes-cluster --version 0.17.4\n"})
+        readme_arm("served paragraph deleted (VOID)", True, served="")
+        readme_arm("served paragraph reworded past the regex (VOID)", True,
+                   served="The chart version is served as `composition.krateo.io/v0-17-4`.\n")
+        readme_arm("served paragraph with the emphasis on `is` dropped (VOID, not matched)",
+                   True, expect="gone or reshaped",
+                   served=parts_ok["served"].replace("*is*", "is"))
+        readme_arm("served paragraph with an empty apiVersion (VOID, not a dash finding)",
+                   True, expect="gone or reshaped",
+                   served=parts_ok["served"].replace("0-17-4", ""))
+        # The self-contradiction itself: pin and paragraph disagree. It must be
+        # reported as a contradiction, not only as a mismatch -- assert the message.
+        readme(**{"pull-kc": parts_ok["pull-kc"].replace("0.17.4", "0.15.3")})
         cases += 1
-        if check_readme_child_version(td):
-            failures.append("README naming the child's version 0.8.1 tripped "
-                            "check_readme_child_version -- it fires on agreement")
-        readme("0.6.3", "0.8.1")
-        cases += 1
-        if not check_readme_child_version(td):
-            failures.append("a README table row of 0.6.3 against a child at 0.8.1 "
-                            "did not trip check_readme_child_version")
-        readme("0.8.1", "0.6.3")
-        cases += 1
-        if not check_readme_child_version(td):
-            failures.append("a README helm pull line of 0.6.3 against a child at 0.8.1 "
-                            "did not trip check_readme_child_version")
-        readme("0.8.1", "0.8.1", rowtxt="")
-        cases += 1
-        if not check_readme_child_version(td):
-            failures.append("the README table row being deleted did not trip "
-                            "check_readme_child_version -- a missing row must be VOID, not a pass")
-        readme("0.8.1", "0.8.1", rowtxt="| baremetal-host chart | 0.6.3 |\n")
-        cases += 1
-        if not check_readme_child_version(td):
-            failures.append("the README table row being reworded past the regex did not "
-                            "trip check_readme_child_version -- it would verify nothing silently")
-        readme("0.8.1", "0.8.1", rowtxt="| `baremetal-host` child blueprint | `0.8.1` |\n")
-        cases += 1
-        if not check_readme_child_version(td):
-            failures.append("a README row reworded to `baremetal-host` child blueprint did not "
-                            "trip check_readme_child_version -- a near-miss row must be VOID, "
-                            "not matched by a loosened pattern")
-        readme("0.8.1", "0.8.1", pulltxt="")
-        cases += 1
-        if not check_readme_child_version(td):
-            failures.append("the README helm pull line being deleted did not trip "
-                            "check_readme_child_version -- a missing line must be VOID, not a pass")
+        if not any("stops 0.17.4 being served" in m for m in check_readme_child_version(td)):
+            failures.append("a pin of 0.15.3 beside a paragraph naming 0.17.4 was not "
+                            "reported as the Install-vs-served contradiction")
 
     # Arm: the configdrive-hash interlock guard must fire when the key is added
     # (the obvious "fix" that arms a fleet reimage), stay quiet when it is absent,
@@ -1052,29 +1071,33 @@ def check_lifecycle_fallback(charts, root=None):
 
 
 def check_readme_child_version(root=None):
-    """The parent README must name the child version the child's Chart.yaml declares.
+    """The parent README's version pins must equal the Chart.yaml of the chart each names.
 
-    `charts/kubernetes-cluster/README.md` states, in its Requirements table, the
-    `baremetal-host` blueprint version "this chart renders by default", and tells
-    the reader to `helm pull` that version before installing. Both are prose, so
-    nothing tied them to the child: they read 0.6.3 while the child was 0.8.1 and
-    the (separately screened) fallback was v0-8-1. An operator following the README
-    registers a baremetal-host the parent does not render against, and every
-    BaremetalHost the cluster renders is then refused.
+    `charts/kubernetes-cluster/README.md` states the `baremetal-host` blueprint
+    version "this chart renders by default" in its Requirements table, and its
+    Install block tells the reader to `helm pull` both blueprints. All prose, so
+    nothing tied them to the charts: baremetal-host read 0.6.3 against 0.8.1, and
+    the kubernetes-cluster pin read 0.15.3 against 0.17.4. The chart version IS the
+    served apiVersion and registering one stops the previous being served, so
+    following the Install block as written DOWNGRADED the served apiVersion -- and
+    the paragraph four lines below named 0.17.4 correctly, which is why nobody saw.
 
-    The comparison is against charts/baremetal-host/Chart.yaml -- the single
-    source -- and NOT against the _helpers.tpl fallback, so two wrong numbers
-    cannot agree with each other. A row or line that cannot be found is a finding,
-    never a pass.
+    Every comparison is against the named chart's Chart.yaml -- the single source --
+    and never against the _helpers.tpl fallback or against other prose, so two wrong
+    numbers cannot agree. The Install pin and the "is served as" paragraph are also
+    checked against EACH OTHER, because that contradiction is the shape that bit.
+    A row, line or paragraph that cannot be found is a finding, never a pass.
     """
     root = root or REPO
     rel = "charts/kubernetes-cluster/README.md"
-    try:
-        with open(os.path.join(root, "charts/baremetal-host/Chart.yaml")) as fh:
-            want = str(yaml.safe_load(fh)["version"])
-    except (OSError, KeyError, TypeError):
-        return ["charts/baremetal-host/Chart.yaml: no version found, so the "
-                f"{rel} baremetal-host version cannot be checked against anything"]
+    want = {}
+    for chart in ("baremetal-host", "kubernetes-cluster"):
+        try:
+            with open(os.path.join(root, "charts", chart, "Chart.yaml")) as fh:
+                want[chart] = str(yaml.safe_load(fh)["version"])
+        except (OSError, KeyError, TypeError):
+            return [f"charts/{chart}/Chart.yaml: no version found, so the {rel} "
+                    f"{chart} version cannot be checked against anything"]
     try:
         with open(os.path.join(root, rel)) as fh:
             body = fh.read()
@@ -1082,20 +1105,43 @@ def check_readme_child_version(root=None):
         return [f"{rel}: cannot be read -- this check now verifies nothing and must "
                 f"be updated, not deleted"]
     out = []
-    for what, pat in (
-            ("the Requirements table `baremetal-host` blueprint row",
+    found = {}
+    for key, chart, what, pat in (
+            ("row", "baremetal-host",
+             "the Requirements table `baremetal-host` blueprint row",
              r'^\|\s*`baremetal-host`\s+blueprint\s*\|\s*`([^`]+)`\s*\|'),
-            ("the `helm pull ... charts/baremetal-host --version` line",
-             r'helm pull \S*charts/baremetal-host\s+--version\s+(\S+)')):
+            ("pull-bh", "baremetal-host",
+             "the `helm pull ... charts/baremetal-host --version` line",
+             r'helm pull \S*charts/baremetal-host\s+--version\s+(\S+)'),
+            ("pull-kc", "kubernetes-cluster",
+             "the `helm pull ... charts/kubernetes-cluster --version` line",
+             r'helm pull \S*charts/kubernetes-cluster\s+--version\s+(\S+)'),
+            ("served", "kubernetes-cluster",
+             "the \"chart version is the served apiVersion\" paragraph",
+             r'chart version \*is\* the served apiVersion:\s+`([^`]+)`\s+is served as'
+             r'\s+`composition\.krateo\.io/v([0-9-]+)`')):
         m = re.search(pat, body, re.M)
         if not m:
             out.append(f"{rel}: {what} is gone or reshaped -- this check now verifies "
                        f"nothing about it and must be updated, not deleted")
-        elif m.group(1) != want:
-            out.append(f"{rel}: {what} names baremetal-host {m.group(1)}, but "
-                       f"charts/baremetal-host/Chart.yaml ships {want}. A reader "
-                       f"following it registers a child the parent does not render "
-                       f"against. Update it with the child chart.")
+            continue
+        found[key] = m.group(1)
+        if m.group(1) != want[chart]:
+            out.append(f"{rel}: {what} names {chart} {m.group(1)}, but "
+                       f"charts/{chart}/Chart.yaml ships {want[chart]}. A reader "
+                       f"following it registers a chart the parent does not render "
+                       f"against (the chart version is the served apiVersion, and "
+                       f"registering one stops the previous being served). "
+                       f"Update it with the chart.")
+        if key == "served" and m.group(2) != m.group(1).replace(".", "-"):
+            out.append(f"{rel}: {what} says {m.group(1)} is served as v{m.group(2)}, "
+                       f"which is not that version with dots turned to dashes.")
+    if "pull-kc" in found and "served" in found and found["pull-kc"] != found["served"]:
+        out.append(f"{rel}: the Install block pulls kubernetes-cluster "
+                   f"{found['pull-kc']} but the paragraph below it says "
+                   f"{found['served']} is served -- following the block registers "
+                   f"{found['pull-kc']} and stops {found['served']} being served. "
+                   f"Make them name one version.")
     return out
 
 
