@@ -959,9 +959,23 @@ def self_test():
         # reported as a contradiction, not only as a mismatch -- assert the message.
         readme(**{"pull-kc": parts_ok["pull-kc"].replace("0.17.4", "0.15.3")})
         cases += 1
-        if not any("stops 0.17.4 being served" in m for m in check_readme_child_version(td)):
+        if not any("one document, two versions" in m for m in check_readme_child_version(td)):
             failures.append("a pin of 0.15.3 beside a paragraph naming 0.17.4 was not "
                             "reported as the Install-vs-served contradiction")
+        # ...and no message may claim what Krateo does with a registered version:
+        # that is not observed here. Scan the messages the arms produce.
+        readme(**{"pull-kc": parts_ok["pull-kc"].replace("0.17.4", "0.15.3")})
+        msgs = " ".join(check_readme_child_version(td))
+        consequence = r"stops?\b|being served|registers"
+        cases += 1
+        if not re.search(consequence, "following it registers 0.15.3 and stops 0.17.4 being served"):
+            failures.append("the consequence-claim detector no longer matches a known "
+                            "consequence sentence -- its silence would mean nothing")
+        cases += 1
+        if not msgs or re.search(consequence, msgs):
+            failures.append("a check_readme_child_version message claims what the "
+                            "apiserver or core-provider does with a registered "
+                            "version, which this check cannot observe")
 
     # Arm: the configdrive-hash interlock guard must fire when the key is added
     # (the obvious "fix" that arms a fleet reimage), stay quiet when it is absent,
@@ -1077,10 +1091,13 @@ def check_readme_child_version(root=None):
     version "this chart renders by default" in its Requirements table, and its
     Install block tells the reader to `helm pull` both blueprints. All prose, so
     nothing tied them to the charts: baremetal-host read 0.6.3 against 0.8.1, and
-    the kubernetes-cluster pin read 0.15.3 against 0.17.4. The chart version IS the
-    served apiVersion and registering one stops the previous being served, so
-    following the Install block as written DOWNGRADED the served apiVersion -- and
-    the paragraph four lines below named 0.17.4 correctly, which is why nobody saw.
+    the kubernetes-cluster pin read 0.15.3 against 0.17.4, four lines above a
+    paragraph that named 0.17.4 correctly -- which is why nobody saw.
+
+    The messages state only what this check reads: a number in the README against
+    a number in Chart.yaml. What Krateo does with a registered version (whether an
+    earlier one stops being served) is NOT observed here and is contested in the
+    maintainer's own records; do not add it back to a message.
 
     Every comparison is against the named chart's Chart.yaml -- the single source --
     and never against the _helpers.tpl fallback or against other prose, so two wrong
@@ -1128,20 +1145,21 @@ def check_readme_child_version(root=None):
         found[key] = m.group(1)
         if m.group(1) != want[chart]:
             out.append(f"{rel}: {what} names {chart} {m.group(1)}, but "
-                       f"charts/{chart}/Chart.yaml ships {want[chart]}. A reader "
-                       f"following it registers a chart the parent does not render "
-                       f"against (the chart version is the served apiVersion, and "
-                       f"registering one stops the previous being served). "
+                       f"charts/{chart}/Chart.yaml ships {want[chart]}: the README "
+                       f"and the chart disagree about which version this documents. "
                        f"Update it with the chart.")
         if key == "served" and m.group(2) != m.group(1).replace(".", "-"):
             out.append(f"{rel}: {what} says {m.group(1)} is served as v{m.group(2)}, "
                        f"which is not that version with dots turned to dashes.")
     if "pull-kc" in found and "served" in found and found["pull-kc"] != found["served"]:
-        out.append(f"{rel}: the Install block pulls kubernetes-cluster "
-                   f"{found['pull-kc']} but the paragraph below it says "
-                   f"{found['served']} is served -- following the block registers "
-                   f"{found['pull-kc']} and stops {found['served']} being served. "
-                   f"Make them name one version.")
+        # Condition only. The serving mechanism (does registering one version stop
+        # the previous being served?) is UNVERIFIED here and contested in the
+        # maintainer's records -- keep every clause below something this check read.
+        out.append(f"{rel}: the Install block pins kubernetes-cluster "
+                   f"{found['pull-kc']} while the paragraph below it names "
+                   f"{found['served']} as the served apiVersion: one document, two "
+                   f"versions, so a reader following it in order cannot be doing what "
+                   f"the paragraph describes. Make them name one version.")
     return out
 
 
