@@ -498,20 +498,33 @@ KRATEO_CORE_VERSION ?= 2.13.158
 # `buildx imagetools inspect --raw | shasum -a 256` (NOT `docker manifest inspect -v`, which
 # returns per-platform manifests -- reading element [0] publishes the amd64 manifest as the
 # image):
-#   oasgen-provider          sha256:aedbad5b0f221785f38002751c85aad51d1ce65d734e03641008b7a0f03c3097
-#   rest-dynamic-controller  sha256:66581ecb2ef2f8472074142c1e1dfa5b46c83825b38aacfe59895c9e506e55ea
+# RE-MEASURED 2026-12-06 for the 1.8.5 bump. 1.8.3's digests are KEPT as the control that the
+# method still reproduces a recorded number -- it did, byte-exact, which is what makes the 1.8.5
+# digests below trustworthy rather than merely fresh:
+#   oasgen-provider          1.8.5  sha256:cecec7f0e809d1719ff8e06b602d364ee4adec3e6c072e8d9e357bf524c24d7c
+#   rest-dynamic-controller  1.8.5  sha256:55d7d97349c6cae787d2704be6cb18d1bb41211e633cf549c8eb2364acf03f2b
+#   oasgen-provider          1.8.3  sha256:aedbad5b0f221785f38002751c85aad51d1ce65d734e03641008b7a0f03c3097  (control, reproduced)
+#   rest-dynamic-controller  1.8.3  sha256:66581ecb2ef2f8472074142c1e1dfa5b46c83825b38aacfe59895c9e506e55ea
 # A TAG IS NOT A PULLABLE VERSION, so the chart was pulled too, with both controls:
-# oasgen-provider 1.8.3 pulled at 25221 bytes, 0.61.0 at 12742 as the positive control, and
-# 99.99.99 failed as the negative. 1.8.3 also satisfies the apiKey-in-header rule above
-# (>= 0.54.1).
-# The chart nearly doubled, so the empty-tag convention was re-checked rather than assumed:
-# 1.8.3 still ships `image.tag: ""` and `rdc.image.tag: ""` with unchanged repositories and
-# appVersion == version, exactly as 0.61.0 does. Keeping both pins explicit stays correct.
+# oasgen-provider 1.8.5 pulled at 25219 bytes, 1.8.3 at 25221 and 0.61.0 at 12742 as positive
+# controls, and 99.99.99 failed as the negative. 1.8.5 also satisfies the apiKey-in-header rule
+# above (>= 0.54.1).
+# The empty-tag convention was re-checked AT 1.8.5 rather than carried over, because the comment
+# this replaces said to re-check it instead of assuming: 1.8.5 ships `image.tag: ""` and
+# `rdc.image.tag: ""` with unchanged repositories and appVersion == version (1.8.5/1.8.5).
+# Keeping both pins explicit stays correct.
+# WHY 1.8.5 AND NOT 1.8.7 (current), Diego's call 2026-12-06: 1.8.4 and 1.8.5 fix things we can
+# read and justify. 1.8.4 fixes a Helm wait that PASSED on 1.8.3 against a resource that was
+# NEVER CREATED -- a false pass, and the exact class this repo spends its time on. 1.8.5 fixes a
+# condition being set and then DISCARDED by the status write, whose own notes say "a feature
+# shipped in 1.8.x did nothing". 1.8.6 and 1.8.7 ship `krateo-release-notes:fallback` bodies, so
+# their deltas are UNDOCUMENTED -- a fallback body means the notes generator failed, NOT that
+# nothing changed. Pinned on evidence, not on recency.
 # NOT YET INSTALLED ON THE LAB: that needs one `heavy.sh` call (a kind cluster is a heavy job
 # for its whole life) and host load1 was 32 against a gate of 8 with all three slots busy.
 # Until that install runs, the lab is still on 0.99.0 and this pin is ahead of it rather than
 # behind -- which is the safe direction.
-KRATEO_OASGEN_VERSION ?= 1.8.3
+KRATEO_OASGEN_VERSION ?= 1.8.5
 # Kept explicit and equal rather than letting the chart default it. The 0.54.1
 # chart ships `rdc.image.tag: ""`, the helm idiom for "use appVersion", so the
 # default would resolve to the same thing -- but silently, and a future chart
@@ -523,7 +536,7 @@ KRATEO_OASGEN_VERSION ?= 1.8.3
 # provider pin that had the same defect and was fixed hours earlier. I corrected one
 # pin and did not audit its neighbour: checks on the value you changed pass by
 # construction, and the damage is in what you inherited.
-KRATEO_RDC_VERSION    ?= 1.8.3
+KRATEO_RDC_VERSION    ?= 1.8.5
 # Both pins VERIFIED ON THE LAB 2026-11-12: provider and all seven generated
 # controllers rolled to 0.61.0, 32 CRs survived uid-for-uid at 32/32 Ready, and the
 # running pod's imageID matched the index digest verified before install.
@@ -1173,9 +1186,12 @@ check-core-provider-upgrade-path:   # pinning core-provider >= 2.13.159 without 
 check-spec-update-path:   # a settable spec field on a kind with no `update` verb is silently unappliable
 # A kind that exposes settable spec fields and declares no `update` action has nothing to
 # call when a user edits one: the edit changes nothing and the CR keeps reading healthy.
-# oasgen 1.8.2 made SpecChangeNoUpdateVerb able to fire. The install pin is now 1.8.3
-# (adopted 2026-12-05), but the LAB still runs 0.99.0 until that install actually runs, so it
-# stays latent there until then -- the pin moving is not the lab moving.
+# oasgen 1.8.2 made SpecChangeNoUpdateVerb able to fire. The install pin is now 1.8.5
+# (2026-12-06; 1.8.3 was adopted 2026-12-05), but the LAB still runs 0.99.0 until that install
+# actually runs, so it stays latent there until then -- the pin moving is not the lab moving.
+# 1.8.5 MATTERS TO THIS CONDITION IN PARTICULAR: it fixes a condition being set and then
+# discarded by the status write. So from 1.8.2 to 1.8.4 this condition could fire and be dropped
+# before anything could read it -- "able to fire" was necessary and NOT sufficient.
 # The allowlist (scripts/spec-field-update-allowlist.yaml) records a reason AND a shape per
 # kind, and goes STALE -- a failure -- when the shape moves. The self-test runs FIRST; the
 # real run is over the repo's own manifests, so the screen cannot be vacuous in CI.
