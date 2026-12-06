@@ -98,7 +98,11 @@ def load_oas(oas_dir):
         try:
             d = yaml.safe_load(open(os.path.join(oas_dir, n), encoding="utf-8"))
             paths = d["paths"]
-            assert isinstance(paths, dict)
+            # Not an `assert`: `python -O` deletes it, and a non-mapping `paths` would then
+            # reach `.items()` below, OUTSIDE this try, as a Traceback with exit 1 -- the code
+            # this screen reserves for findings -- instead of VOID.
+            if not isinstance(paths, dict):
+                raise TypeError("paths is not a mapping (got %s)" % type(paths).__name__)
         except Exception as e:  # noqa: BLE001 - any failure is VOID, never a pass
             void.append("unparseable OAS %s: %s" % (n, e))
             continue
@@ -484,6 +488,28 @@ def self_test():
         rc, txt = go(m, o)
         verdict("unparseable OAS -> VOID exit 2 naming the file", 2,
                 "VOID: unparseable OAS ironic-port.yaml: ", rc, txt, prefix=True)
+
+        # 5b the same control must hold under `python -O`, which deletes asserts. A `paths`
+        # that is a LIST must be the same VOID, with its reason, with and without -O.
+        m, o = fresh("listpaths")
+        open(os.path.join(o, "ironic-port.yaml"), "w").write("paths: [a, b]\n")
+        want = "VOID: unparseable OAS ironic-port.yaml: paths is not a mapping (got list)"
+        rc, txt = go(m, o)
+        verdict("non-mapping paths -> VOID exit 2 with its reason", 2, want, rc, txt)
+        # The child below only calls run(), never self_test(): no recursion.
+        import subprocess
+        launcher = ("import sys\n"
+                    "path, man, oas = sys.argv[1:4]\n"
+                    "ns = {'__name__': 'under_test', '__file__': path}\n"
+                    "exec(compile(open(path, encoding='utf-8').read(), path, 'exec'), ns)\n"
+                    "sys.exit(ns['run'](man, oas, print))\n")
+        seen = []
+        for flags in ([], ["-O"]):
+            r = subprocess.run([sys.executable] + flags + ["-I", "-c", launcher, os.path.abspath(__file__), m, o],
+                               capture_output=True, text=True)
+            seen.append((r.returncode, want in r.stdout.split("\n"), "Traceback" in r.stderr))
+        case("non-mapping paths: same VOID under -O as without", seen[0] == seen[1] == (2, True, False),
+             "plain/-O=%r" % (seen,))
 
         # 6 literal vs shape difference surfaces
         m, o = fresh("shape")
