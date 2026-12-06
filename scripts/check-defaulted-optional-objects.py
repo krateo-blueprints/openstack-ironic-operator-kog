@@ -96,9 +96,10 @@ def has_defaulted_descendant(node, root, depth=0, seen=None):
     if depth > 24:
         return False
     seen = seen or set()
+    # deref() returns a dict on every path, so no isinstance guard is needed here.
+    # One used to sit here; it was unreachable, and a silent `return False` on a
+    # non-dict would have reported "no defaults found" without having looked.
     node = deref(node, root)
-    if not isinstance(node, dict):
-        return False
     props, _ = merged_props(node, root)
     for name, sub in props.items():
         sub_d = deref(sub, root)
@@ -123,9 +124,8 @@ def has_defaulted_descendant(node, root, depth=0, seen=None):
 def walk(node, root, path, parent_required, out, depth=0):
     if depth > 24:
         return
+    # See the note in has_defaulted_descendant: deref() always returns a dict.
     node = deref(node, root)
-    if not isinstance(node, dict):
-        return
     props, req = merged_props(node, root)
     for name, sub in props.items():
         sub_d = deref(sub, root)
