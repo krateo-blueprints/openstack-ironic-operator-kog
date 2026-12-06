@@ -890,6 +890,60 @@ def self_test():
             failures.append("the define being gone did not trip "
                             "check_lifecycle_fallback -- it would verify nothing silently")
 
+    # Arm: the parent README's baremetal-host version (table row AND helm pull line)
+    # must equal the child's Chart.yaml. A wrong number fires; a row or line that is
+    # deleted or reworded past its regex is VOID, which must also fire -- never a pass.
+    with tempfile.TemporaryDirectory() as td:
+        os.makedirs(os.path.join(td, "charts/baremetal-host"))
+        os.makedirs(os.path.join(td, "charts/kubernetes-cluster"))
+        with open(os.path.join(td, "charts/baremetal-host/Chart.yaml"), "w") as fh:
+            fh.write("name: baremetal-host\nversion: 0.8.1\n")
+        rp = os.path.join(td, "charts/kubernetes-cluster/README.md")
+        row = "| `baremetal-host` blueprint | `{}` | the version this chart renders |\n"
+        pull = ("helm pull oci://ghcr.io/krateo-blueprints/charts/baremetal-host "
+                "--version {}\n")
+
+        def readme(rv, pv, rowtxt=None, pulltxt=None):
+            with open(rp, "w") as fh:
+                fh.write("| a | b |\n" + (rowtxt if rowtxt is not None else row.format(rv))
+                         + "\n" + (pulltxt if pulltxt is not None else pull.format(pv)))
+        readme("0.8.1", "0.8.1")
+        cases += 1
+        if check_readme_child_version(td):
+            failures.append("README naming the child's version 0.8.1 tripped "
+                            "check_readme_child_version -- it fires on agreement")
+        readme("0.6.3", "0.8.1")
+        cases += 1
+        if not check_readme_child_version(td):
+            failures.append("a README table row of 0.6.3 against a child at 0.8.1 "
+                            "did not trip check_readme_child_version")
+        readme("0.8.1", "0.6.3")
+        cases += 1
+        if not check_readme_child_version(td):
+            failures.append("a README helm pull line of 0.6.3 against a child at 0.8.1 "
+                            "did not trip check_readme_child_version")
+        readme("0.8.1", "0.8.1", rowtxt="")
+        cases += 1
+        if not check_readme_child_version(td):
+            failures.append("the README table row being deleted did not trip "
+                            "check_readme_child_version -- a missing row must be VOID, not a pass")
+        readme("0.8.1", "0.8.1", rowtxt="| baremetal-host chart | 0.6.3 |\n")
+        cases += 1
+        if not check_readme_child_version(td):
+            failures.append("the README table row being reworded past the regex did not "
+                            "trip check_readme_child_version -- it would verify nothing silently")
+        readme("0.8.1", "0.8.1", rowtxt="| `baremetal-host` child blueprint | `0.8.1` |\n")
+        cases += 1
+        if not check_readme_child_version(td):
+            failures.append("a README row reworded to `baremetal-host` child blueprint did not "
+                            "trip check_readme_child_version -- a near-miss row must be VOID, "
+                            "not matched by a loosened pattern")
+        readme("0.8.1", "0.8.1", pulltxt="")
+        cases += 1
+        if not check_readme_child_version(td):
+            failures.append("the README helm pull line being deleted did not trip "
+                            "check_readme_child_version -- a missing line must be VOID, not a pass")
+
     # Arm: the configdrive-hash interlock guard must fire when the key is added
     # (the obvious "fix" that arms a fleet reimage), stay quiet when it is absent,
     # and fire when EXTRA_KEYS has been reshaped so it can no longer check.
@@ -995,6 +1049,54 @@ def check_lifecycle_fallback(charts, root=None):
                 f"omits the field would render BaremetalHosts at an apiVersion the "
                 f"apiserver does not serve. Bump the fallback with the child chart."]
     return []
+
+
+def check_readme_child_version(root=None):
+    """The parent README must name the child version the child's Chart.yaml declares.
+
+    `charts/kubernetes-cluster/README.md` states, in its Requirements table, the
+    `baremetal-host` blueprint version "this chart renders by default", and tells
+    the reader to `helm pull` that version before installing. Both are prose, so
+    nothing tied them to the child: they read 0.6.3 while the child was 0.8.1 and
+    the (separately screened) fallback was v0-8-1. An operator following the README
+    registers a baremetal-host the parent does not render against, and every
+    BaremetalHost the cluster renders is then refused.
+
+    The comparison is against charts/baremetal-host/Chart.yaml -- the single
+    source -- and NOT against the _helpers.tpl fallback, so two wrong numbers
+    cannot agree with each other. A row or line that cannot be found is a finding,
+    never a pass.
+    """
+    root = root or REPO
+    rel = "charts/kubernetes-cluster/README.md"
+    try:
+        with open(os.path.join(root, "charts/baremetal-host/Chart.yaml")) as fh:
+            want = str(yaml.safe_load(fh)["version"])
+    except (OSError, KeyError, TypeError):
+        return ["charts/baremetal-host/Chart.yaml: no version found, so the "
+                f"{rel} baremetal-host version cannot be checked against anything"]
+    try:
+        with open(os.path.join(root, rel)) as fh:
+            body = fh.read()
+    except OSError:
+        return [f"{rel}: cannot be read -- this check now verifies nothing and must "
+                f"be updated, not deleted"]
+    out = []
+    for what, pat in (
+            ("the Requirements table `baremetal-host` blueprint row",
+             r'^\|\s*`baremetal-host`\s+blueprint\s*\|\s*`([^`]+)`\s*\|'),
+            ("the `helm pull ... charts/baremetal-host --version` line",
+             r'helm pull \S*charts/baremetal-host\s+--version\s+(\S+)')):
+        m = re.search(pat, body, re.M)
+        if not m:
+            out.append(f"{rel}: {what} is gone or reshaped -- this check now verifies "
+                       f"nothing about it and must be updated, not deleted")
+        elif m.group(1) != want:
+            out.append(f"{rel}: {what} names baremetal-host {m.group(1)}, but "
+                       f"charts/baremetal-host/Chart.yaml ships {want}. A reader "
+                       f"following it registers a child the parent does not render "
+                       f"against. Update it with the child chart.")
+    return out
 
 
 def check_configdrive_hash_interlock(root=None):
@@ -1129,6 +1231,7 @@ def main():
               f"(records of running clusters, not examples; CI cannot see them): "
               + ", ".join(os.path.relpath(f, REPO) for f in sorted(skipped_ignored)))
     problems += check_lifecycle_fallback(charts)
+    problems += check_readme_child_version()
     problems += check_configdrive_hash_interlock()
     problems += check_kubeconfig_isolation()
     print(f"  checked {seen} resources across {len(files)} files "
