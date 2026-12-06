@@ -1,7 +1,7 @@
 # openstack-ironic-operator - Ironic + Krateo integration
 .PHONY: help apply-oas apply-restdef deploy-ironic validate-chart \
         kind-up kind-down local-up local-down ironic-up ironic-image ironic-down ironic-forward smoke-test kubeconfig \
-        ironic-backend-direct ironic-backend-local sweep-uncovered-rules check-sweep-selftest check-meta-screen-arms check-release-notes-fallback release-notes-fallback-live
+        ironic-backend-direct ironic-backend-local sweep-uncovered-rules check-sweep-selftest check-chart-selection-selftest test-chart-selection check-meta-screen-arms check-release-notes-fallback release-notes-fallback-live
 
 HELM_NAMESPACE ?= default
 IRONIC_NS ?= openstack
@@ -1355,7 +1355,7 @@ check-release-notes-fallback:
 release-notes-fallback-live:   # networked; VOID (exit 2, NOT a pass) without gh auth
 	python3 -I scripts/check-release-notes-fallback.py
 
-check: check-release-set-selftest check-screen-flags check-go-fmt check-findby-reachability check-upstream-arm-drift check-properties-fixture check-examples check-mapping-sources check-oas-defaults check-path-forms check-schema-warnings-selftest check-blueprints check-restdefinition-shape check-chart-version-moved check-chart-version-form check-chart-renders check-charts-render-something check-release-table check-ingress-docs check-retired-key-instructions check-worker-node-ip check-undeploy-blocked-marker check-publisher-keys check-lab-cd-versions check-bmc-passthrough check-policy-override check-spec-update-path check-publisher-scope-selftest check-transition-gates check-arm7-selftest check-committed-credentials check-condition-flap-watcher-selftest check-capture-watch-stream-selftest check-resync-cadence-selftest check-core-provider-upgrade-path check-findby-resolves check-findby-identifier-in-item check-screens-are-wired check-lab-probe-dryrun check-sweep-selftest check-meta-screen-arms check-release-notes-fallback   # every standing screen
+check: check-release-set-selftest check-screen-flags check-go-fmt check-findby-reachability check-upstream-arm-drift check-properties-fixture check-examples check-mapping-sources check-oas-defaults check-path-forms check-schema-warnings-selftest check-blueprints check-restdefinition-shape check-chart-version-moved check-chart-version-form check-chart-renders check-charts-render-something check-release-table check-ingress-docs check-retired-key-instructions check-worker-node-ip check-undeploy-blocked-marker check-publisher-keys check-lab-cd-versions check-bmc-passthrough check-policy-override check-spec-update-path check-publisher-scope-selftest check-transition-gates check-arm7-selftest check-chart-selection-selftest check-committed-credentials check-condition-flap-watcher-selftest check-capture-watch-stream-selftest check-resync-cadence-selftest check-core-provider-upgrade-path check-findby-resolves check-findby-identifier-in-item check-screens-are-wired check-lab-probe-dryrun check-sweep-selftest check-meta-screen-arms check-release-notes-fallback   # every standing screen
 	@echo "all standing screens passed"
 
 # check-channel-entry-selftest stood here and went on 2026-11-28 with the release-chart
@@ -1519,6 +1519,19 @@ check-arm7-selftest:   # the premise arm's verdict mapping stays correct
 # broke (a flat `inferred` with a climbing `latched` MUST read premise-holds), and
 # case 10 exists because a mutation proved nothing covered a wrong-width header.
 	bash tests/provision-arms/arm7.sh --self-test
+
+check-chart-selection-selftest:   # the transition-selection test's output parser can still see an object and an absence
+# tests/chart-selection/transition-selection.sh renders charts/baremetal-host against a LIVE
+# cluster and asserts which transition it emits per observed provision_state. The live run is
+# `make test-chart-selection KIND_CLUSTER=<name>` and is NOT in `check`. Only its parser self-test
+# is: a parser that returned "" for everything would read every negative cell as a pass.
+	bash tests/chart-selection/transition-selection.sh --self-test
+
+test-chart-selection:   # LIVE: chart transition selection per observed state; needs an explicit KIND_CLUSTER
+# KIND_CLUSTER defaults to the protected lab above, so this target REFUSES unless it was given
+# on the command line, and the script itself refuses that lab by name.
+	@if [ "$(origin KIND_CLUSTER)" != "command line" ]; then echo "REFUSING: pass KIND_CLUSTER=<throwaway cluster> explicitly (the default is the protected lab)"; exit 1; fi
+	KUBECONFIG_FILE=local/kubeconfig.$(KIND_CLUSTER) KUBE_CONTEXT=kind-$(KIND_CLUSTER) bash tests/chart-selection/transition-selection.sh
 
 check-condition-flap-watcher-selftest:   # the Ready-flap instrument can still return FLAP, NO FLAP and VOID
 # hack/watch-condition-flap.py is a TOOL, not a standing screen: it needs a live cluster and
