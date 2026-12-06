@@ -1563,7 +1563,10 @@ def selftest():
         import yaml as _y, glob as _g, os as _o
         _slugs = [_o.path.basename(f)[len("restdefinition-"):-len(".yaml")]
                   for f in sorted(_g.glob("manifests/restdefinition-*.yaml"))]
-        assert _slugs, "no manifests found"
+        # Not an `assert`: `python -O` deletes it, and the invariant below would then run over
+        # ZERO documents and pass vacuously. A raise survives -O and lands in the except below.
+        if not _slugs:
+            raise ValueError("no manifests found")
     except Exception as _e:
         cases.append(("C/E invariant across real documents", False))
         failures.append("could not enumerate manifests (%s) -- VOID, not a pass" % _e)
@@ -1722,6 +1725,33 @@ def selftest():
     cases.append(("negative control: clean doc has no actionable row", not clean_actionable))
     if clean_actionable:
         failures.append("clean document produced actionable rows: %s" % clean_actionable)
+
+    # The empty-corpus control above must hold under `python -O`. Run this file from a directory
+    # with NO manifests, with and without -O: both must report that same control line. (They
+    # exit 1 either way, so the exit code cannot tell them apart; the line is the discriminator.)
+    # Skipped in the child, which is itself a self-test run and would recurse.
+    _nested = os.environ.get("RDSHAPE_NESTED_SELFTEST")
+    _meta = []
+    if not _nested:
+        import shutil, subprocess, tempfile
+        want = "could not enumerate manifests (no manifests found) -- VOID, not a pass"
+        empty = tempfile.mkdtemp(prefix="rdshape-empty-")
+        try:
+            seen = []
+            for flags in ([], ["-O"]):
+                r = subprocess.run([sys.executable] + flags + ["-I", os.path.abspath(__file__), "--self-test"],
+                                   cwd=empty, capture_output=True, text=True,
+                                   env=dict(os.environ, RDSHAPE_NESTED_SELFTEST="1"))
+                seen.append((r.returncode, want in r.stdout, "Traceback" in r.stderr))
+        finally:
+            shutil.rmtree(empty, ignore_errors=True)
+        _ok = seen[0] == seen[1] == (1, True, False)
+        cases.append(("empty manifest corpus: same VOID line under -O as without", _ok))
+        _meta.append(_ok)
+        failures += [] if _ok else ["empty-corpus control differs under -O: plain/-O=%r" % (seen,)]
+    # The guard above must not be able to skip the arm silently. Expressions, not an `if`.
+    cases.append(("the -O arm ran (or this is the nested child)", bool(_nested or _meta)))
+    failures += [] if (_nested or _meta) else ["the -O arm did not run and this is not the nested child"]
 
     for name, ok in cases:
         print("  %-48s %s" % (name, "ok" if ok else "FAIL"))

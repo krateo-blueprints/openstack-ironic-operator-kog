@@ -284,13 +284,18 @@ def self_test():
         F160 = lambda problem: FAIL("2.13.160", problem)
         case("2.13.160, no ack", P("2.13.160"), None, 1, F160(ACK_MISSING))
         m = case("2.13.160, no ack names the intermediate", P("2.13.160"), None, 1, F160(ACK_MISSING))
-        assert "FORWARD RULE" in m and "2.13.157" in m
+        # Not an `assert`: these are the ONLY check that the rule text names the forward rule,
+        # because `want` above is built from the same RULE constant. `python -O` deletes an
+        # assert and the arm would pass having checked nothing.
+        if not ("FORWARD RULE" in m and "2.13.157" in m):
+            fails.append("FAIL text does not name the FORWARD RULE and the 2.13.157 intermediate: " + m)
         case("2.13.160, good ack", P("2.13.160"), good, 0, PASS_ACK("2.13.160"))
         case("2.13.160, ack for other version", P("2.13.160"), dict(good, pinned_version="2.13.159"), 1,
              F160("pinned_version is '2.13.159' but the Makefile pins '2.13.160' "
                   "(an ack for another version is no ack)"))
         m = case("2.13.160, FAIL says irreversible and closes nothing", P("2.13.160"), None, 1, F160(ACK_MISSING))
-        assert "IRREVERSIBLE AND CLOSES NOTHING" in m
+        if "IRREVERSIBLE AND CLOSES NOTHING" not in m:
+            fails.append("FAIL text does not say the step is IRREVERSIBLE AND CLOSES NOTHING: " + m)
         case("two live ReplicaSets", P("2.13.160"), dict(good, replicasets=[{"name": "a", "count": 1}, {"name": "b", "count": 1}]), 1,
              F160("exactly ONE ReplicaSet must have a non-zero count, got 2 (a=1, b=1)"))
         # One live ReplicaSet is not enough: its count must be the Deployment's replicas.
@@ -396,6 +401,42 @@ def self_test():
                            capture_output=True, text=True)
         if r.returncode != 64 or "SELF-TEST" in r.stdout:
             fails.append("a typo beside a valid flag ran a mode: exit %d" % r.returncode)
+        # The two content checks above must hold under `python -O`. Run THIS file with the RULE
+        # text edited so each check has something to catch, with and without -O: both must give
+        # the SAME verdict (exit 1, the named failure, no PASS, no Traceback). Skipped in the
+        # child, which is itself a self-test run and would recurse.
+        _nested = os.environ.get("UPGRADE_PATH_NESTED_SELFTEST")
+        _meta = []
+        if not _nested:
+            launcher = (
+                "import sys\n"
+                "path, old, new = sys.argv[1:4]\n"
+                "src = open(path, encoding='utf-8').read()\n"
+                "if src.count(old) != 1:\n"
+                "    sys.stderr.write('LAUNCHER: anchor matched %d times, not 1\\n' % src.count(old))\n"
+                "    sys.exit(97)\n"
+                "sys.argv = [path, '--self-test']\n"
+                "exec(compile(src.replace(old, new), path, 'exec'), {'__name__': '__main__', '__file__': path})\n")
+            # Anchors are built from pieces so this very text cannot match them a second time.
+            for what, old, new, named in (
+                    ("FORWARD RULE", "FORWARD " + "RULE (core", "FORWARD " + "RULX (core",
+                     "FAIL text does not name the FORWARD RULE"),
+                    ("IRREVERSIBLE", "THIS STEP IS " + "IRREVERSIBLE AND CLOSES NOTHING: every",
+                     "THIS STEP IS " + "REVERSIBLE: every", "FAIL text does not say the step is IRREVERSIBLE")):
+                seen = []
+                for flags in ([], ["-O"]):
+                    r = subprocess.run([sys.executable] + flags + ["-I", "-c", launcher, os.path.abspath(__file__), old, new],
+                                       capture_output=True, text=True,
+                                       env=dict(os.environ, UPGRADE_PATH_NESTED_SELFTEST="1"))
+                    out = r.stdout + r.stderr
+                    seen.append((r.returncode, named in out, "SELF-TEST PASS" in out, "Traceback" in out))
+                ok = seen[0] == seen[1] == (1, True, False, False)
+                print("  %-4s edited RULE (%s) -> same verdict under -O" % ("ok" if ok else "BAD", what))
+                _meta.append(ok)
+                fails += [] if ok else ["edited RULE (%s) differs under -O: plain/-O=%r" % (what, seen)]
+        # The guard above must not be able to skip the arms silently. Expressions, not an `if`,
+        # so this is not another rule that needs its own arm.
+        fails += [] if (_nested or _meta) else ["the -O arms did not run and this is not the nested child"]
         # The real repo, whatever it says.
         c, msg = evaluate(MAKEFILE, ACK)
         print("  real repo: exit %d: %s" % (c, msg.split(". ")[0]))

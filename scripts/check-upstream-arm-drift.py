@@ -239,6 +239,17 @@ if __name__ == "__main__":
         import tempfile, shutil
         fails = 0
         print("SELF-TEST")
+        FIXTURE_BROKEN = "SELF-TEST FIXTURE BROKEN: "
+
+        def _landed(ok, why):
+            """The control on a fixture: the edit an arm depends on really happened.
+
+            Not an `assert`: `python -O` deletes asserts, and the arm would then run on an
+            UNEDITED fixture. Exit 2 is this self-test's own failure code ("SELF-TEST FAILED"
+            below), written to stderr as one named line, never a Traceback."""
+            if not ok:
+                sys.stderr.write(FIXTURE_BROKEN + why + "\n")
+                sys.exit(2)
         src = open(os.path.join(root, ARM), encoding="utf-8").read()
         import contextlib, io
         import re as _re_mod
@@ -358,7 +369,7 @@ if __name__ == "__main__":
         # no drift and no marker must be a PASS by the no-drift line, not the marker line.
         go_ex = '\t\t\tExcludedSpecFields:     []string{"uuid"},\n'
         go_get = '{Action: "get", Method: "GET", Path: "/v1/ports/{uuid}"},'
-        assert src.count(go_ex) == 4 and src.count(go_get) == 1, "resync fixture did not land"
+        _landed(src.count(go_ex) == 4 and src.count(go_get) == 1, "resync fixture did not land")
         go_get_mapped = ('{Action: "get", Method: "GET", Path: "/v1/ports/{uuid}",\n'
                          '\t\t\t\t\tFieldMapping: []FieldMapping{{InPath: "uuid", InCustomResource: "status.uuid"}}},')
         resynced = MARKER.sub("DIVERGENCE NOT DECLARED", src).replace(go_ex, "").replace(go_get, go_get_mapped)
@@ -401,7 +412,7 @@ if __name__ == "__main__":
         ]
         for what, fn in edits:
             nxt = fn(planted)
-            assert nxt != planted, "planted edit did not land: " + what
+            _landed(nxt != planted, "planted edit did not land: " + what)
             planted = nxt
         tmp7 = tree(planted)
         tmps.append(tmp7)
@@ -447,7 +458,7 @@ if __name__ == "__main__":
         ], must_not=[PASS_NODRIFT, FAIL_L1])
         # ARM 3c: a fixture the mapping expects but the file lacks is VOID, with ITS reason.
         nogroups = _re.sub(r'\{"portgroups",\s*&ResourceConfig\{', '{"renamedgroups", &ResourceConfig{', src)
-        assert nogroups != src, "portgroups fixture rename did not land"
+        _landed(nogroups != src, "portgroups fixture rename did not land")
         tmp6 = tree(nogroups)
         tmps.append(tmp6)
         rc, ln = capture(tmp6)
@@ -456,6 +467,49 @@ if __name__ == "__main__":
         ], must_not=[PASS_NODRIFT, FAIL_L1])
         for _t in tmps:
             shutil.rmtree(_t, ignore_errors=True)
+        # The three fixture controls above must hold under `python -O`. Run THIS file with one
+        # control's condition made impossible, with and without -O: both must give the SAME
+        # verdict (exit 2, the named message, no pass line, no Traceback). Skipped in the child,
+        # which is itself a self-test run and would recurse.
+        _nested = os.environ.get("ARM_DRIFT_NESTED_SELFTEST")
+        _start = total[0]
+        if not _nested:
+            import subprocess
+            launcher = (
+                "import sys\n"
+                "path, old, new = sys.argv[1:4]\n"
+                "src = open(path, encoding='utf-8').read()\n"
+                "if src.count(old) != 1:\n"
+                "    sys.stderr.write('LAUNCHER: anchor matched %d times, not 1\\n' % src.count(old))\n"
+                "    sys.exit(97)\n"
+                "sys.argv = [path, '--self-test']\n"
+                "exec(compile(src.replace(old, new), path, 'exec'), {'__name__': '__main__', '__file__': path})\n")
+            # Anchors are built from pieces so this very text cannot match them a second time.
+            for what, old, new, named in (
+                    ("resync", "src.count(go_ex) " + "== 4 and", "src.count(go_ex) " + "== 5 and",
+                     "resync fixture did not land"),
+                    ("planted edit", "_landed(nxt " + "!= planted,", "_landed(nxt " + "== planted,",
+                     "planted edit did not land: "),
+                    ("portgroups rename", "_landed(nogroups " + "!= src,", "_landed(nogroups " + "== src,",
+                     "portgroups fixture rename did not land")):
+                seen = []
+                for flags in ([], ["-O"]):
+                    r = subprocess.run([sys.executable] + flags + ["-I", "-c", launcher, os.path.abspath(__file__), old, new],
+                                       capture_output=True, text=True,
+                                       env=dict(os.environ, ARM_DRIFT_NESTED_SELFTEST="1"))
+                    seen.append((r.returncode, FIXTURE_BROKEN + named in r.stderr,
+                                 "assertions passed" in r.stdout, "Traceback" in r.stderr))
+                ok = seen[0] == seen[1] == (2, True, False, False)
+                print("  %-4s broken %s fixture -> same verdict under -O  plain/-O=%r"
+                      % ("ok" if ok else "BAD", what, seen))
+                total[0] += 1
+                fails |= 0 if ok else 1
+        # The guard above must not be able to skip the arms silently. An expression, not an
+        # `if`, so it is not another rule that needs its own arm.
+        _ran = bool(_nested) or total[0] > _start
+        print("  %-4s the -O arms ran (or this is the nested child)" % ("ok" if _ran else "BAD"))
+        total[0] += 1
+        fails |= 0 if _ran else 1
         if fails:
             print("SELF-TEST FAILED")
             sys.exit(2)

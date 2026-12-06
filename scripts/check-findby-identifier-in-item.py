@@ -80,6 +80,21 @@ class Void(Exception):
     pass
 
 
+FIXTURE_BROKEN = "SELF-TEST FIXTURE BROKEN: "
+
+
+def _fixture_landed(ok, why):
+    """The control on a self-test fixture: the mutation an arm depends on really happened.
+
+    Not an `assert`: `python -O` deletes asserts, and a deleted control lets an arm run on
+    an UNMUTATED tree and report whatever that gives. A raise survives -O. SystemExit, not an
+    exception class: the self-test then ends with a one-line named message and exit 1, never
+    a Traceback.
+    """
+    if not ok:
+        raise SystemExit(FIXTURE_BROKEN + why + " -- the arm below it would be testing nothing")
+
+
 def deref(doc, node, seen=()):
     while isinstance(node, dict) and "$ref" in node:
         ref = node["$ref"]
@@ -420,7 +435,7 @@ def self_test():
     def unmapped_oaspath(t):
         p = os.path.join(t, "manifests", "restdefinition-power.yaml")
         txt = open(p, encoding="utf-8").read()
-        assert txt.count("oasPath: configmap://") == 1, "mutation must land exactly once"
+        _fixture_landed(txt.count("oasPath: configmap://") == 1, "mutation must land exactly once")
         open(p, "w", encoding="utf-8").write(txt.replace("oasPath: configmap://", "oasPath: nope://"))
 
     def two_envelope_arrays(t):
@@ -440,7 +455,7 @@ def self_test():
             if isinstance(d, dict) and d.get("kind") == "RestDefinition":
                 vs = d["spec"]["resource"]["verbsDescription"]
                 fbs = [v for v in vs if v.get("action") == "findby"]
-                assert len(fbs) == 1, "mutation must start from exactly one findby"
+                _fixture_landed(len(fbs) == 1, "mutation must start from exactly one findby")
                 vs.append(copy.deepcopy(fbs[0]))
         yaml.safe_dump_all(docs, open(p, "w", encoding="utf-8"))
 
@@ -456,6 +471,48 @@ def self_test():
         return d
 
     void_arm("jq unavailable -> VOID, not a finding", "cannot run jq", lambda t: None, empty_path)
+
+    # The fixture controls above must hold under `python -O`, which deletes asserts. Run THIS
+    # file with one control's condition made impossible, with and without -O: both must give the
+    # SAME verdict (exit 1, the named message, no PASS, no Traceback). Skipped in the child, which
+    # is itself a self-test run and would recurse.
+    _nested = os.environ.get("FINDBY_ID_NESTED_SELFTEST")
+    _start = len(results)
+    if not _nested:
+        me = os.path.abspath(__file__)
+        launcher = (
+            "import sys\n"
+            "path, old, new = sys.argv[1:4]\n"
+            "src = open(path, encoding='utf-8').read()\n"
+            "if src.count(old) != 1:\n"
+            "    sys.stderr.write('LAUNCHER: anchor matched %d times, not 1\\n' % src.count(old))\n"
+            "    sys.exit(97)\n"
+            "sys.argv = [path, '--self-test']\n"
+            "exec(compile(src.replace(old, new), path, 'exec'), {'__name__': '__main__', '__file__': path})\n")
+        # Anchors are built from pieces so this very text cannot match them a second time.
+        breaks = [
+            ("oasPath fixture", 'configmap://") ' + "== 1, " + '"mutation must land',
+             'configmap://") ' + "== 2, " + '"mutation must land', "mutation must land exactly once"),
+            ("findby fixture", "len(fbs) " + "== 1, " + '"mutation must start',
+             "len(fbs) " + "== 2, " + '"mutation must start', "mutation must start from exactly one findby"),
+        ]
+        env = dict(os.environ, FINDBY_ID_NESTED_SELFTEST="1")
+        for what, old, new, msg in breaks:
+            seen = []
+            for flags in ([], ["-O"]):
+                r = subprocess.run([sys.executable] + flags + ["-I", "-c", launcher, me, old, new],
+                                   capture_output=True, text=True, env=env, timeout=300)
+                out = r.stdout + r.stderr
+                seen.append((r.returncode, FIXTURE_BROKEN + msg in out, "self-test: PASS" in out, "Traceback" in out))
+            ok = seen[0] == seen[1] == (1, True, False, False)
+            print("%s %-52s plain/-O=%s" % ("ok  " if ok else "BAD ", "broken %s -> same verdict under -O" % what, seen))
+            results.append(ok)
+    # The guard above must not be able to skip the arms silently: a run that was not itself the
+    # nested child and added no result is a FAIL. An expression, not an `if`, so it is not
+    # another rule that needs its own arm.
+    _ran = bool(_nested) or len(results) > _start
+    print("%s %-52s" % ("ok  " if _ran else "BAD ", "the -O arms ran (or this is the nested child)"))
+    results.append(_ran)
     print("self-test: %s" % ("PASS" if all(results) else "FAIL"))
     return 0 if all(results) else 1
 
