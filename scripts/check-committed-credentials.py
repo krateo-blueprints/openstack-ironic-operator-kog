@@ -162,9 +162,9 @@ def fixture_skip_lines(relpath, text):
     return frozenset(skip)
 
 
-def tracked_files():
+def tracked_files(root=ROOT):
     out = subprocess.run(
-        ["git", "-C", str(ROOT), "ls-files", "-z"], capture_output=True, text=True
+        ["git", "-C", str(root), "ls-files", "-z"], capture_output=True, text=True
     )
     return [f for f in out.stdout.split("\0") if f]
 
@@ -209,16 +209,20 @@ def findings_in_text(relpath, text, skip=frozenset()):
     return out
 
 
-def accepted_for(relpath, value):
-    for entry in ACCEPTED:
+def accepted_for(relpath, value, accepted=None):
+    for entry in (ACCEPTED if accepted is None else accepted):
         if pathlib.PurePath(relpath).match(entry["glob"]) and value == entry["value"]:
             return entry
     return None
 
 
-def run(list_only=False):
+def run(list_only=False, accepted=None, root=None, files=None):
+    """The last three parameters exist only so the self-test can drive the real flow over a
+    fixture tree; the screen itself calls run() with none of them."""
+    accepted = ACCEPTED if accepted is None else accepted
+    root = ROOT if root is None else pathlib.Path(root)
     # GUARD: an entry with no reason accepts things for no stated cause.
-    for entry in ACCEPTED:
+    for entry in accepted:
         if not entry.get("reason", "").strip():
             print("GUARD: an ACCEPTED entry has an empty reason: %r" % entry.get("glob"))
             return 2
@@ -226,7 +230,7 @@ def run(list_only=False):
             print("GUARD: an ACCEPTED entry has an empty glob or value")
             return 2
 
-    files = tracked_files()
+    files = tracked_files(root) if files is None else files
     if not files:
         print("GUARD: git ls-files returned nothing -- the screen would pass vacuously")
         return 2
@@ -234,7 +238,7 @@ def run(list_only=False):
     findings, used = [], set()
     scanned = 0
     for rel in files:
-        p = ROOT / rel
+        p = root / rel
         if not p.is_file() or not is_text(p):
             continue
         scanned += 1
@@ -251,7 +255,7 @@ def run(list_only=False):
                   "fixtures would fail the screen -- not a pass" % rel)
             return 2
         for lineno, val, kind, line in findings_in_text(rel, text, skip):
-            entry = accepted_for(rel, val)
+            entry = accepted_for(rel, val, accepted)
             if entry:
                 used.add(entry["glob"] + "\0" + entry["value"])
                 if list_only:
@@ -265,7 +269,7 @@ def run(list_only=False):
     print("  scanned %d tracked text files" % scanned)
 
     # A dead exemption is a failure, not a convenience.
-    dead = [e for e in ACCEPTED if (e["glob"] + "\0" + e["value"]) not in used]
+    dead = [e for e in accepted if (e["glob"] + "\0" + e["value"]) not in used]
     if dead and not list_only:
         for e in dead:
             print("  FINDING: ACCEPTED entry matches nothing any more: %s / %r"
@@ -381,7 +385,173 @@ def self_test():
                           "ok" if unbalanced is None else "FAIL"))
     fails += 0 if unbalanced is None else 1
 
-    print("selftest: %d assertions, %d failure(s)" % (len(cases) + 6, fails))
+    # ---- rules that had no arm at all ---------------------------------------------------
+    import tempfile
+    import shutil
+    import io
+    import contextlib
+    n_extra = 0
+
+    def check(name, ok, detail=""):
+        nonlocal fails, n_extra
+        n_extra += 1
+        print("  %-42s %s" % (name[:80], "ok" if ok else "FAIL" + detail))
+        fails += 0 if ok else 1
+
+    # >>> credential-fixtures
+    PROSE_FX = "SSH as `ops` with password `ops`.\n"
+    KEY_FX = "password: realvalue-here\n"
+    # <<< credential-fixtures
+
+    # The table above asserts only THAT a line is flagged. A line flagged by the wrong rule
+    # (a prose pattern firing on a YAML key, say) would still pass it, so pin WHICH rule.
+    got_kinds = [[k for _l, _v, k, _t in findings_in_text(rel, text)]
+                 for _n, rel, text, expect in cases if expect]
+    check("each true positive is caught by the RIGHT rule (prose, key, prose, url, prose)",
+          got_kinds == [["prose"], ["key"], ["prose"], ["url"], ["prose"]],
+          " (got %r)" % (got_kinds,))
+
+    # the self-exemption belongs to THIS file only: markers in any other file skip nothing
+    check("markers in another file skip NOTHING",
+          fixture_skip_lines("docs/X.md", FIXTURE_OPEN + "\n" + PROSE_FX + FIXTURE_CLOSE + "\n")
+          == frozenset())
+    check("markers in THIS file do skip (control for the line above)",
+          fixture_skip_lines(SELF_PATH, FIXTURE_OPEN + "\n" + PROSE_FX + FIXTURE_CLOSE + "\n")
+          == frozenset({1, 2, 3}))
+
+    # a line over 400 characters is not scanned, one under it is
+    check("a 401+ char line is skipped, the same line short is a finding",
+          findings_in_text("docs/X.md", PROSE_FX.rstrip("\n") + " " * 400 + "\n") == []
+          and len(findings_in_text("docs/X.md", PROSE_FX)) == 1)
+    # a line TALKING about a credential store is exempt even with a literal-shaped value
+    check("BENIGN_LINE exempts a line naming existingSecret; the bare line is a finding",
+          findings_in_text("docs/X.md", KEY_FX.rstrip("\n") + "  # see existingSecret\n") == []
+          and len(findings_in_text("docs/X.md", KEY_FX)) == 1)
+
+    tmp = tempfile.mkdtemp(prefix="cc-selftest-")
+    try:
+        # is_text: a NUL in the first block means binary
+        tp = pathlib.Path(tmp)
+        (tp / "bin").write_bytes(b"abc\0def")
+        (tp / "txt").write_bytes(b"abcdef")
+        check("is_text: a file with a NUL byte is not text",
+              is_text(tp / "bin") is False and is_text(tp / "txt") is True
+              and is_text(tp / "absent") is False)
+
+        def tree(name, files):
+            r = tp / name
+            for rel, body in files.items():
+                (r / rel).parent.mkdir(parents=True, exist_ok=True)
+                (r / rel).write_bytes(body if isinstance(body, bytes) else body.encode())
+            return r
+
+        def drive(**kw):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = run(**kw)
+            return rc, buf.getvalue().split("\n")
+
+        def expect(name, got, want_rc, must, absent=(), emit=None):
+            emit = emit or check
+            rc, lines = got
+            if rc != want_rc:
+                emit(name, False, " (wrong exit %d, want %d)" % (rc, want_rc))
+                return
+            miss = [m for m in must if m not in lines]
+            if miss:
+                emit(name, False, " (right exit, WRONG reason: missing line %r)" % miss[0])
+                return
+            extra = [m for m in absent if m in lines]
+            if extra:
+                emit(name, False, " (right exit, WRONG reason: unexpected line %r)" % extra[0])
+                return
+            emit(name, True)
+
+        good = {"entry": {"glob": "g", "value": "v", "reason": "because"}}["entry"]
+        clean = tree("clean", {"docs/X.md": "nothing to see\n"})
+        dirty = tree("dirty", {"docs/X.md": PROSE_FX})
+
+        expect("run: an ACCEPTED entry with an empty reason -> GUARD, exit 2",
+               drive(accepted=[dict(good, reason="  ")], root=clean, files=["docs/X.md"]), 2,
+               ["GUARD: an ACCEPTED entry has an empty reason: 'g'"])
+        expect("run: an ACCEPTED entry with an empty value -> GUARD, exit 2",
+               drive(accepted=[dict(good, value="")], root=clean, files=["docs/X.md"]), 2,
+               ["GUARD: an ACCEPTED entry has an empty glob or value"])
+        expect("run: an ACCEPTED entry with an empty glob -> GUARD, exit 2",
+               drive(accepted=[dict(good, glob="")], root=clean, files=["docs/X.md"]), 2,
+               ["GUARD: an ACCEPTED entry has an empty glob or value"])
+        expect("run: no tracked files -> GUARD, exit 2 (never a vacuous pass)",
+               drive(accepted=[], root=clean, files=[]), 2,
+               ["GUARD: git ls-files returned nothing -- the screen would pass vacuously"])
+        expect("run: tracked paths that do not exist -> 0 scanned -> GUARD, exit 2",
+               drive(accepted=[], root=clean, files=["docs/missing.md"]), 2,
+               ["GUARD: 0 text files scanned out of 1 tracked -- not a pass"])
+        expect("run: only a binary file -> 0 scanned -> GUARD, exit 2",
+               drive(accepted=[], root=tp, files=["bin"]), 2,
+               ["GUARD: 0 text files scanned out of 1 tracked -- not a pass"])
+
+        selfbody = (FIXTURE_OPEN + "\n" + FIXTURE_CLOSE + "\n")
+        expect("run: this screen with UNBALANCED markers -> GUARD, exit 2",
+               drive(accepted=[], files=[SELF_PATH],
+                     root=tree("unbal", {SELF_PATH: FIXTURE_OPEN + "\n"})), 2,
+               ["GUARD: %s has unbalanced credential-fixture markers -- not a pass"
+                % SELF_PATH])
+        expect("run: this screen with NO markers -> GUARD, exit 2",
+               drive(accepted=[], files=[SELF_PATH],
+                     root=tree("nomark", {SELF_PATH: "x = 1\n"})), 2,
+               ["GUARD: %s has no credential-fixture markers; its own self-test fixtures "
+                "would fail the screen -- not a pass" % SELF_PATH])
+        expect("run: this screen with balanced markers -> PASS (control for the two above)",
+               drive(accepted=[], files=[SELF_PATH],
+                     root=tree("bal", {SELF_PATH: selfbody})), 0,
+               ["PASS -- no unaccepted plaintext credential value in any tracked file."])
+
+        expect("run: a credential in a tracked file -> FAIL, located by file, line and rule",
+               drive(accepted=[], root=dirty, files=["docs/X.md"]), 1,
+               ["  scanned 1 tracked text files",
+                "  FINDING: docs/X.md:1 [prose] committed credential value",
+                "FAIL -- 1 plaintext credential value(s) in tracked files."])
+        expect("run: a clean tree -> PASS",
+               drive(accepted=[], root=clean, files=["docs/X.md"]), 0,
+               ["  scanned 1 tracked text files",
+                "PASS -- no unaccepted plaintext credential value in any tracked file."],
+               absent=["FAIL -- 1 plaintext credential value(s) in tracked files."])
+
+        acc = {"glob": "docs/X.md", "value": "ops", "reason": "fixture"}
+        expect("run: an accepted finding does not fail the run, and the entry counts as used",
+               drive(accepted=[acc], root=dirty, files=["docs/X.md"]), 0,
+               ["PASS -- no unaccepted plaintext credential value in any tracked file."],
+               absent=["FAIL -- 1 plaintext credential value(s) in tracked files."])
+        expect("run --list: an accepted finding is listed by file, line and rule",
+               drive(list_only=True, accepted=[acc], root=dirty, files=["docs/X.md"]), 0,
+               ["  accepted docs/X.md:1 [prose]"])
+        expect("run: an accepted finding is NOT listed without --list",
+               drive(accepted=[acc], root=dirty, files=["docs/X.md"]), 0, [],
+               absent=["  accepted docs/X.md:1 [prose]"])
+
+        dead = {"glob": "nomatch.md", "value": "zzz", "reason": "stale"}
+        expect("run: a DEAD exemption fails the run, naming it",
+               drive(accepted=[dead], root=clean, files=["docs/X.md"]), 1,
+               ["  FINDING: ACCEPTED entry matches nothing any more: nomatch.md / 'zzz'",
+                "FAIL -- a dead exemption would silently accept whatever replaces it."])
+        expect("run --list: a dead exemption is not reported (listing, not gating)",
+               drive(list_only=True, accepted=[dead], root=clean, files=["docs/X.md"]), 0, [],
+               absent=["FAIL -- a dead exemption would silently accept whatever replaces it."])
+
+        # the expect() helper itself must report its three failures distinctly
+        sink = []
+        put = lambda n, ok, d="": sink.append((n, ok, d))
+        expect("p", (1, ["x"]), 0, [], emit=put)
+        expect("p", (1, ["x"]), 1, ["y"], emit=put)
+        expect("p", (1, ["x"]), 1, [], absent=["x"], emit=put)
+        check("expect() reports wrong-exit, missing-line and unexpected-line distinctly",
+              sink == [("p", False, " (wrong exit 1, want 0)"),
+                       ("p", False, " (right exit, WRONG reason: missing line 'y')"),
+                       ("p", False, " (right exit, WRONG reason: unexpected line 'x')")])
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    print("selftest: %d assertions, %d failure(s)" % (len(cases) + 6 + n_extra, fails))
     if fails:
         return 1
     print("  -> the screen fires on a password in prose, in YAML and in a URL, and stays")

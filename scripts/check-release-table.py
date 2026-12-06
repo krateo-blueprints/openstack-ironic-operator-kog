@@ -62,10 +62,12 @@ def table_versions(text):
     return out
 
 
-def chart_versions():
-    """chart -> version, for charts that declare themselves published."""
+def chart_versions(repo=REPO):
+    """chart -> version, for charts that declare themselves published.
+
+    `repo` is a parameter only so the self-test can point it at a fixture tree."""
     out = {}
-    for path in sorted(glob.glob(os.path.join(REPO, "charts/*/Chart.yaml"))):
+    for path in sorted(glob.glob(os.path.join(repo, "charts/*/Chart.yaml"))):
         text = open(path).read()
         published = re.search(r'["\']?%s["\']?\s*:\s*["\']?true["\']?'
                               % re.escape(PUBLISH_ANNOTATION), text)
@@ -108,12 +110,13 @@ def compare(table, charts):
     return findings
 
 
-def run():
+def run(doc=DOC, repo=REPO):
+    """`doc` and `repo` are parameters only so the self-test can drive the real flow."""
     try:
-        text = open(DOC).read()
+        text = open(doc).read()
     except OSError as e:
         raise Void("cannot read docs/release.md (%s)" % e)
-    table, charts = table_versions(text), chart_versions()
+    table, charts = table_versions(text), chart_versions(repo)
     findings = compare(table, charts)
 
     print("checked %d table row(s) against %d published chart(s)"
@@ -160,18 +163,139 @@ def selftest():
     case("a table row for no published chart -> FINDING", len(f) == 2)
 
     # VOID arms: an absence must not read as a pass
-    for name, bad in (("no heading", "# x\n\nnothing here\n"),
-                      ("heading but no rows", "## " + HEADING + "\n\nprose only\n")):
+    # Each VOID arm asserts the EXACT reason, not merely that a Void was raised: with the
+    # heading check disabled the "no heading" input still raised a Void (the zero-rows one),
+    # so an `except Void` arm could not tell the two apart.
+    def void_is(name, fn, want):
         try:
-            table_versions(bad)
-            case("VOID: %s" % name, False)
-        except Void:
-            case("VOID: %s" % name, True)
+            fn()
+            case("VOID: %s (no Void raised)" % name, False)
+        except Void as e:
+            if str(e) == want:
+                case("VOID: %s" % name, True)
+            else:
+                case("VOID: %s (right exit, WRONG reason: %s)" % (name, e), False)
+
+    void_is("no heading", lambda: table_versions("# x\n\nnothing here\n"),
+            "docs/release.md has no '## %s' section, so there is no table to "
+            "check. If it was renamed, this screen is now checking nothing" % HEADING)
+    void_is("heading but no rows",
+            lambda: table_versions("## " + HEADING + "\n\nprose only\n"),
+            "the '%s' table parsed to ZERO rows. An empty table trivially "
+            "agrees with everything" % HEADING)
+    void_is("a chart listed twice",
+            lambda: table_versions("## " + HEADING +
+                                   "\n\n| `a` | `1.0.0` |\n| `a` | `2.0.0` |\n"),
+            "chart 'a' appears twice in the table, so it cannot be compared "
+            "against one version")
+
+    # compare(): whole findings, so each rule is pinned by its own message
+    MISSING = ("published chart is MISSING from the table, so a reader "
+               "cannot see what the next tag will publish for it")
+    GHOST = ("table lists a chart that is not a published chart here. "
+             "Either it was unpublished and the row outlived it, or the "
+             "name is wrong")
+    case("a table row for no published chart -> BOTH findings, exact",
+         compare({"ghost": "1.0.0"}, {"a": "1.0.0"})
+         == [("a", "-", "1.0.0", MISSING), ("ghost", "1.0.0", "-", GHOST)])
+    case("a version mismatch -> exact finding",
+         compare({"a": "1.0.0"}, {"a": "1.0.1"})
+         == [("a", "1.0.0", "1.0.1",
+              "table says 1.0.0, Chart.yaml says 1.0.1. The chart is the source of truth")])
+
+    # chart_versions() and run() against a fixture tree (they read the filesystem)
+    import tempfile
+    import shutil
+    import io
+    import contextlib
+    tmp = tempfile.mkdtemp(prefix="rt-selftest-")
     try:
-        table_versions("## " + HEADING + "\n\n| `a` | `1.0.0` |\n| `a` | `2.0.0` |\n")
-        case("VOID: a chart listed twice", False)
-    except Void:
-        case("VOID: a chart listed twice", True)
+        def tree(name, charts, doc_text):
+            root = os.path.join(tmp, name)
+            for cname, body in charts.items():
+                os.makedirs(os.path.join(root, "charts", cname))
+                with open(os.path.join(root, "charts", cname, "Chart.yaml"), "w") as fh:
+                    fh.write(body)
+            os.makedirs(os.path.join(root, "docs"))
+            with open(os.path.join(root, "docs", "release.md"), "w") as fh:
+                fh.write(doc_text)
+            return root
+
+        PUB = 'annotations:\n  "krateo.io/publish": "true"\n'
+        r1 = tree("one", {"a": "name: a\nappVersion: 7.7.7\nversion: 1.0.0\n" + PUB,
+                          "b": "name: b\nversion: 2.0.0\n"}, "")
+        try:
+            read = chart_versions(r1)
+        except Void as e:
+            read = "VOID: %s" % e
+        case("chart_versions: published chart read, unpublished one excluded, "
+             "appVersion not mistaken for version", read == {"a": "1.0.0"})
+        r2 = tree("two", {"a": "name: a\n" + PUB}, "")
+        void_is("a published chart with no `version:`", lambda: chart_versions(r2),
+                "charts/a/Chart.yaml declares no `version:`, so the table "
+                "cannot be compared against it")
+        r3 = tree("three", {"a": "name: a\nversion: 1.0.0\n"}, "")
+        void_is("no published chart at all", lambda: chart_versions(r3),
+                "no chart declares `krateo.io/publish: true`, so this screen compared "
+                "the table against an empty set")
+
+        def drive(root, doc_text=None):
+            """run() against `root`; -> (rc, stdout lines)."""
+            d = os.path.join(root, "docs", "release.md")
+            if doc_text is not None:
+                with open(d, "w") as fh:
+                    fh.write(doc_text)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                try:
+                    rc = run(d, root)
+                except Void as e:
+                    return -1, ["VOID: %s" % e]
+            return rc, buf.getvalue().split("\n")
+
+        def drive_case(name, got, want_rc, must, emit=case):
+            rc, lines = got
+            if rc != want_rc:
+                emit("%s (wrong exit %d, want %d)" % (name, rc, want_rc), False)
+                return
+            lacking = [m for m in must if m not in lines]
+            if lacking:
+                emit("%s (right exit, WRONG reason: missing line %r)" % (name, lacking[0]),
+                     False)
+                return
+            emit(name, True)
+
+        head = "## " + HEADING + "\n\n| `a` | `%s` |\n"
+        drive_case("run: table agrees -> PASS",
+                   drive(r1, head % "1.0.0"), 0,
+                   ["checked 1 table row(s) against 1 published chart(s)",
+                    "PASS -- the table matches every published chart."])
+        drive_case("run: table disagrees -> FAIL, with the finding printed",
+                   drive(r1, head % "1.0.1"), 1,
+                   ["ACTIONABLE (1):",
+                    "  %-24s table says 1.0.1, Chart.yaml says 1.0.0. The chart is the "
+                    "source of truth" % "a",
+                    "FAIL -- docs/release.md disagrees with the charts."])
+        # The helper's two failure messages must be distinguishable, and must FAIL: a helper
+        # that cannot report is the same as no arm. Driven with deliberately wrong wants.
+        sink = []
+        drive_case("probe", (1, ["x"]), 0, [], emit=lambda n, ok: sink.append((n, ok)))
+        drive_case("probe", (1, ["x"]), 1, ["y"], emit=lambda n, ok: sink.append((n, ok)))
+        drive_case("probe", (1, ["x"]), 1, ["x"], emit=lambda n, ok: sink.append((n, ok)))
+        case("drive_case reports wrong-exit, wrong-reason and pass as three distinct results",
+             sink == [("probe (wrong exit 1, want 0)", False),
+                      ("probe (right exit, WRONG reason: missing line 'y')", False),
+                      ("probe", True)])
+        try:
+            run(os.path.join(tmp, "no-such-file.md"), r1)
+            case("run: unreadable doc -> VOID (no Void raised)", False)
+        except Void as e:
+            case("run: unreadable doc -> VOID" if str(e).startswith(
+                "cannot read docs/release.md (") else
+                 "run: unreadable doc (right exit, WRONG reason: %s)" % e,
+                 str(e).startswith("cannot read docs/release.md ("))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
     # DISCRIMINATOR: compare must be able to return a finding at all. Three arms above
     # expect "clean"; without this they would pass against a compare() that never
