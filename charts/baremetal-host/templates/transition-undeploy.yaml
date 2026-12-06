@@ -82,6 +82,30 @@ spec:
     namespace: {{ include "baremetal-host.nodeNamespace" . }}
   node_id: {{ .Values.nodeName | quote }}
   target: deleted
+{{- else if and (or .Values.undeploy $autoRedeploy) (not $state) }}
+{{/* A MARKER, never a predicate (see v0.6.1 above): a ConfigMap drives no
+     transition, so this cannot fire an undeploy. It only makes the silence
+     VISIBLE when an explicit undeploy cannot be acted on because the
+     provisionState lookup came back empty. Same shape as deploy-blocked. */}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ printf "%s-undeploy-blocked" .Release.Name | trunc 63 | trimSuffix "-" }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: baremetal-host
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    baremetal.ogen.krateo.io/undeploy-blocked: "true"
+data:
+  reason: |
+    Undeploy NOT fired for node {{ .Values.nodeName }}: spec.undeploy was set (or a
+    configDrive change asked for a redeploy) but the provisionState lookup of the
+    BaremetalNode returned EMPTY, so the chart cannot tell the node is in a state
+    that can be undeployed. The node stays powered and provisioned meanwhile.
+    Most likely cause: the BaremetalNode CR does not exist yet, or its status has
+    not been published, on the render that produced this release. Re-reconcile
+    once the node reports a provision_state.
+    This marker disappears on its own when the lookup resolves.
 {{- end }}
 {{- end }}
 {{- end }}
