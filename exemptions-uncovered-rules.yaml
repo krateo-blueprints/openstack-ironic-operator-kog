@@ -1,0 +1,34 @@
+# Exemption registry for scripts/sweep-uncovered-rules.py.
+#
+# Each entry names a screen rule that is GENUINELY UNREACHABLE by a self-test arm, and
+# the REASON. The reason is mandatory; an entry without one is itself a finding.
+#
+# THE PROPERTY THAT MATTERS MOST: an exemption that outlives its reason is how a
+# registry starts suppressing a real defect. So the sweep reports as a FINDING
+#   * an exemption whose rule is now COVERED by an arm (delete it), and
+#   * an exemption that matches no rule any more (the code moved or was removed).
+#
+# Entry shape (match by CONDITION TEXT, not line number, so edits elsewhere do not
+# detach it; `function` is optional and narrows the match):
+#
+#   exemptions:
+#     - screen: check-example.py
+#       condition: "ts.tzinfo is None"
+#       function: parse            # optional
+#       reason: "why no arm can reach it"
+#
+# POPULATED EMPTY ON PURPOSE. Two in-flight PRs change which rules are covered, and
+# real entries written now would be judged against the wrong baseline. Fill this in
+# after they land, from a real sweep run.
+#
+# KNOWN REAL CANDIDATES (from commit d26c02a, NOT live entries -- confirm each against
+# a sweep before adding):
+#   - check-core-provider-upgrade-path.py: `ts.tzinfo is None` -- DEAD CODE; the regex
+#     above it requires Z or +HH:MM, so tzinfo is always set.
+#   - check-blueprint-metadata.py: `len(tgz) != 1` -- helm package always yields one
+#     archive.
+#   - check-blueprint-metadata.py: `raw_sources` not a list -- helm rejects a string
+#     `sources:` first.
+#   - check-blueprint-metadata.py: the `--online` branches -- need a real https server.
+#   - check-blueprint-metadata.py: the non-dict node guard -- schema_paths raises first.
+exemptions: []
