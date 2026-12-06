@@ -52,6 +52,7 @@ except ImportError:
 
 # Config keys ONLY findby reads. `headers` is excluded deliberately: every verb carries
 # the API-version header, so its presence says nothing about findby.
+REPO_ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 FINDBY_ONLY_SUBSTANTIVE = ("queries", "responseTransform")
 FINDBY_ONLY_MINOR = ("identifiersMatchPolicy",)
 
@@ -201,22 +202,23 @@ def audit(root="."):
     return files, rows, voids
 
 
-def report(root="."):
+def report(root=".", accepted=None, out=print):
+    accepted = ACCEPTED if accepted is None else accepted
     files, rows, voids = audit(root)
 
     if not files:
-        print("VOID: no manifests/restdefinition-*.yaml found under %r." % root)
-        print("VOID: a clean run over zero documents is not a pass.")
+        out("VOID: no manifests/restdefinition-*.yaml found under %r." % root)
+        out("VOID: a clean run over zero documents is not a pass.")
         return 2
     if voids:
-        print("VOID -- %d document(s) could not be classified. Not a pass, not a failure:" % len(voids))
+        out("VOID -- %d document(s) could not be classified. Not a pass, not a failure:" % len(voids))
         for f, why in voids:
-            print("  %s\n    %s" % (os.path.relpath(f, root), why))
+            out("  %s\n    %s" % (os.path.relpath(f, root), why))
         return 2
 
-    accepted_hits = {id(a): 0 for a in ACCEPTED}
+    accepted_hits = {id(a): 0 for a in accepted}
     findings = []
-    print("  %d document(s) with a findby:" % len(rows))
+    out("  %d document(s) with a findby:" % len(rows))
     for f, kind, reachable, why, dead_sub, dead_min in rows:
         rel = os.path.relpath(f, root)
         state = "REACHABLE" if reachable else "unreachable"
@@ -229,43 +231,43 @@ def report(root="."):
             extra = "findby-only config (LIVE): " + keys
         else:
             extra = "dead: " + keys
-        print("    %-22s %-11s %s" % (kind, state, extra))
+        out("    %-22s %-11s %s" % (kind, state, extra))
         if reachable or not dead_sub:
             continue
-        acc = next((a for a in ACCEPTED
+        acc = next((a for a in accepted
                     if a["kind"] == kind and tuple(sorted(a["dead"])) == tuple(sorted(dead_sub))), None)
         if acc:
             accepted_hits[id(acc)] += 1
             continue
         findings.append((rel, kind, dead_sub, why))
 
-    dead_entries = [a for a in ACCEPTED if accepted_hits[id(a)] == 0]
+    dead_entries = [a for a in accepted if accepted_hits[id(a)] == 0]
     if dead_entries:
-        print()
-        print("SCREEN BROKEN -- %d accepted entr(ies) matched NOTHING:" % len(dead_entries))
+        out("")
+        out("SCREEN BROKEN -- %d accepted entr(ies) matched NOTHING:" % len(dead_entries))
         for a in dead_entries:
-            print("  %s / %s" % (a["kind"], ",".join(a["dead"])))
-        print("  An exemption that matches nothing silently accepts whatever replaces it.")
-        print("  Either the kind was renamed, the config moved, or the finding is fixed")
-        print("  and the entry should be deleted. Refusing to report a pass.")
+            out("  %s / %s" % (a["kind"], ",".join(a["dead"])))
+        out("  An exemption that matches nothing silently accepts whatever replaces it.")
+        out("  Either the kind was renamed, the config moved, or the finding is fixed")
+        out("  and the entry should be deleted. Refusing to report a pass.")
         return 2
 
     if findings:
-        print()
-        print("FAIL -- %d findby verb(s) can never fire, carrying config only findby reads:" % len(findings))
+        out("")
+        out("FAIL -- %d findby verb(s) can never fire, carrying config only findby reads:" % len(findings))
         for rel, kind, dead, why in findings:
-            print("  %s (%s)" % (rel, kind))
-            print("    dead config: %s" % ", ".join(dead))
-            print("    why unreachable: %s" % why)
-        print()
-        print("  Either remove the dead config, or remove/retarget the get so findby can")
-        print("  fire, or add an ACCEPTED entry here stating why it is kept deliberately.")
+            out("  %s (%s)" % (rel, kind))
+            out("    dead config: %s" % ", ".join(dead))
+            out("    why unreachable: %s" % why)
+        out("")
+        out("  Either remove the dead config, or remove/retarget the get so findby can")
+        out("  fire, or add an ACCEPTED entry here stating why it is kept deliberately.")
         return 1
 
-    print()
-    print("PASS -- every findby either can fire, or carries no findby-only config, or is")
-    print("        an accepted deliberate keep. %d accepted entr(ies), all matched."
-          % len(ACCEPTED))
+    out("")
+    out("PASS -- every findby either can fire, or carries no findby-only config, or is")
+    out("        an accepted deliberate keep. %d accepted entr(ies), all matched."
+          % len(accepted))
     return 0
 
 
@@ -331,7 +333,8 @@ SELFTEST = {
              "fieldMapping": [{"inPath": "uuid", "inCustomResource": "spec.name"}],
              "requestFieldMapping": [{"inPath": "uuid", "inCustomResource": "spec.name"}]},
         ]}}}, 1),
-    # BOTH fields, CONFLICTING sources -> precedence unmeasured -> VOID, never a guess
+    # BOTH fields, CONFLICTING sources -> the CURRENT field wins (measured precedence),
+    # and the conflict is surfaced as a NOTE rather than guessed at or turned into a VOID
     "both_fields_conflicting": ({
         "spec": {"resource": {"kind": "Widget", "identifiers": ["name"], "verbsDescription": [
             {"action": "findby", "method": "GET", "path": "/v1/widgets",
@@ -347,6 +350,251 @@ SELFTEST = {
              "queries": [{"name": "deep", "value": "true"}]},
             {"action": "get", "method": "GET", "path": "/v1/widgets/{mystery}"},
         ]}}}, 2),
+}
+
+
+def _flag_arms(arm, summary_re):
+    """The mode-flag rules had NO arm: `check-screen-flags.py` reads this file's SOURCE, and
+    measured 2026-12-06 it stays green when `if _unknown:` is mutated to
+    `if False and (_unknown):` -- the text of the guard is still there. So the behaviour is
+    run here, in a child process. CSCREEN_ST_NESTED stops the child that runs the
+    self-test from spawning children of its own."""
+    import re
+    import subprocess
+    if os.environ.get("CSCREEN_ST_NESTED"):
+        return
+    me = os.path.abspath(__file__)
+    env = dict(os.environ, CSCREEN_ST_NESTED="1")
+
+    def run_child(args):
+        r = subprocess.run([sys.executable, "-I", me] + args, capture_output=True, text=True, env=env)
+        return r.returncode, r.stdout.split("\n"), r.stderr.split("\n")
+
+    for bad in ("--bogus", "--selftset"):
+        rc, out, err = run_child([bad])
+        want = "refusing unrecognised argument(s): " + bad
+        if rc == 64 and want in err:
+            arm("flag: %s is refused, rc 64" % bad, True)
+        elif rc == 64:
+            arm("flag: %s is refused, rc 64" % bad, False,
+                "right exit, wrong reason: no line %r in stderr %r" % (want, err))
+        else:
+            arm("flag: %s is refused, rc 64" % bad, False,
+                "wrong exit: rc=%s (a typo must not run the other mode)" % rc)
+    for spelling in ("--self-test", "--selftest"):
+        rc, out, err = run_child([spelling])
+        ran = [l for l in out if re.match(summary_re, l)]
+        if rc == 0 and len(ran) == 1:
+            arm("flag: %s runs the self-test" % spelling, True)
+        elif rc == 0:
+            arm("flag: %s runs the self-test" % spelling, False,
+                "right exit, wrong reason: no self-test summary line in %r" % ([l for l in out if l][-2:],))
+        else:
+            arm("flag: %s runs the self-test" % spelling, False, "wrong exit: rc=%s" % rc)
+
+
+def _widget(verbs, identifiers=("name",)):
+    return {"spec": {"resource": {"kind": "Widget", "identifiers": list(identifiers),
+                                  "verbsDescription": verbs}}}
+
+
+FB_Q = {"action": "findby", "method": "GET", "path": "/v1/widgets",
+        "queries": [{"name": "deep", "value": "true"}]}
+
+
+def _get(path, **kw):
+    return dict({"action": "get", "method": "GET", "path": path}, **kw)
+
+
+def extra_arms(base):
+    """Rules that had no arm at all (found by mutating each `if` to `if False and (...)`),
+    and exact-text arms for the verdicts report() prints. The old arms drove audit()
+    directly and compared an exit-shaped integer, so report() -- every VOID, FAIL, PASS and
+    exemption rule -- was never run by the self-test."""
+    fails = 0
+    n = [0]
+
+    def arm(name, cond, detail=""):
+        nonlocal fails
+        n[0] += 1
+        if not cond:
+            fails += 1
+        print("  %s %-34s %s" % ("ok   " if cond else "FAIL ", name, "" if cond else detail))
+
+    def mk(tag, doc, raw=None):
+        root = os.path.join(base, "x-" + tag)
+        os.makedirs(os.path.join(root, "manifests"), exist_ok=True)
+        with open(os.path.join(root, "manifests", "restdefinition-w.yaml"), "w",
+                  encoding="utf-8") as fh:
+            if raw is not None:
+                fh.write(raw)
+            else:
+                yaml.safe_dump(doc, fh)
+        return root
+
+    def rep_(root, accepted):
+        buf = []
+        rc = report(root, accepted, buf.append)
+        return rc, "\n".join(buf).split("\n")
+
+    def verdict(name, want_rc, rc, lines, want, whole=True):
+        """want: list of lines that must ALL be present (exact). A right exit with the
+        wrong text is reported apart from a wrong exit."""
+        missing = [w for w in want if w not in lines]
+        if rc == want_rc and not missing:
+            arm(name, True)
+        elif rc == want_rc:
+            arm(name, False, "right exit (rc=%s), wrong reason: missing %r in %r" % (rc, missing, lines))
+        else:
+            arm(name, False, "wrong exit: rc=%s want %s" % (rc, want_rc))
+
+    # --- audit(): exact row contents for rules with no arm
+    f = lambda root: os.path.join(root, "manifests", "restdefinition-w.yaml")  # noqa: E731
+
+    r = mk("ident", _widget([FB_Q, _get("/v1/widgets/{name}")]))
+    _, rows, voids = audit(r)
+    arm("identifier route (step 3)",
+        voids == [] and rows == [(f(r), "Widget", False,
+        "{name}: identifier 'name', so a mandatory spec field of the same name (step 3)",
+        ("queries",), ())], "%r %r" % (rows, voids))
+
+    r = mk("nofb", _widget([_get("/v1/widgets/{name}")]))
+    arm("no findby -> no row, no void", audit(r)[1:] == ([], []), "%r" % (audit(r)[1:],))
+
+    r = mk("noip", _widget([FB_Q, _get("/v1/widgets/{uuid}", requestFieldMapping=[
+        {"inCustomResource": "spec.aaa"}, {"inCustomResource": "spec.bbb"},
+        {"inPath": "uuid", "inCustomResource": "status.uuid"}])]))
+    _, rows, voids = audit(r)
+    arm("mapping with no inPath is skipped",
+        voids == [] and len(rows) == 1 and rows[0][3] ==
+        "{uuid}: mapping -> status.uuid (absent until a create publishes it)" and rows[0][2] is True,
+        "%r %r" % (rows, voids))
+
+    r = mk("conflict", _widget([FB_Q, _get("/v1/widgets/{uuid}",
+        fieldMapping=[{"inPath": "uuid", "inCustomResource": "spec.name"}],
+        requestFieldMapping=[{"inPath": "uuid", "inCustomResource": "status.uuid"}])]))
+    _, rows, voids = audit(r)
+    arm("conflicting fields -> NOTE, current field wins",
+        voids == [] and rows[0][2] is False and rows[0][3] ==
+        "{uuid}: mapping -> spec.name (step 5, resolves at reconcile 1); NOTE {uuid}: declared on "
+        "BOTH fields (requestFieldMapping=status.uuid, fieldMapping=spec.name); the current field "
+        "wins per builder.go:192-193, and declaring both is almost certainly unintended",
+        "%r" % (rows,))
+    r = mk("agree", _widget([FB_Q, _get("/v1/widgets/{uuid}",
+        fieldMapping=[{"inPath": "uuid", "inCustomResource": "spec.name"}],
+        requestFieldMapping=[{"inPath": "uuid", "inCustomResource": "spec.name"}])]))
+    _, rows, voids = audit(r)
+    arm("agreeing fields -> no NOTE", voids == [] and "NOTE" not in rows[0][3], "%r" % (rows,))
+
+    r = mk("noparam", _widget([FB_Q, _get("/v1/widgets")]))
+    _, rows, voids = audit(r)
+    arm("get path with no {param} -> VOID",
+        rows == [] and [v[1] for v in voids] ==
+        ["the get's path '/v1/widgets' declares no {param}; cannot classify"], "%r" % (voids,))
+
+    r = mk("oddsrc", _widget([FB_Q, _get("/v1/widgets/{uuid}", requestFieldMapping=[
+        {"inPath": "uuid", "inCustomResource": "metadata.name"}])]))
+    _, rows, voids = audit(r)
+    arm("mapping from neither spec nor status -> VOID",
+        rows == [] and [v[1] for v in voids] ==
+        ["cannot classify every get param: {uuid}: mapping -> metadata.name, which is neither "
+         "spec.* nor status.*"], "%r" % (voids,))
+
+    r = mk("unparse", None, raw="a: [unclosed\n")
+    _, rows, voids = audit(r)
+    arm("unparseable manifest -> VOID",
+        rows == [] and len(voids) == 1 and voids[0][1].startswith("does not parse: "), "%r" % (voids,))
+
+    # --- report(): every verdict, exact lines
+    unreach = _widget([FB_Q, _get("/v1/widgets/{uuid}", requestFieldMapping=[
+        {"inPath": "uuid", "inCustomResource": "spec.name"}])])
+    why = "{uuid}: mapping -> spec.name (step 5, resolves at reconcile 1)"
+    r = mk("rep-fail", unreach)
+    rc, ln = rep_(r, [])
+    verdict("report: dead findby config -> FAIL, rc 1", 1, rc, ln, [
+        "    Widget                 unreachable dead: queries",
+        "FAIL -- 1 findby verb(s) can never fire, carrying config only findby reads:",
+        "  manifests/restdefinition-w.yaml (Widget)",
+        "    dead config: queries",
+        "    why unreachable: " + why])
+    arm("report: FAIL never also says PASS", not any(l.startswith("PASS") for l in ln))
+
+    ok_acc = [{"kind": "Widget", "dead": ("queries",), "reason": "r"}]
+    rc, ln = rep_(r, ok_acc)
+    verdict("report: an ACCEPTED entry waives it -> PASS, rc 0", 0, rc, ln, [
+        "PASS -- every findby either can fire, or carries no findby-only config, or is",
+        "        an accepted deliberate keep. 1 accepted entr(ies), all matched."])
+    arm("report: waived finding prints no FAIL", not any(l.startswith("FAIL") for l in ln))
+
+    rc, ln = rep_(r, [{"kind": "Widget", "dead": ("responseTransform",), "reason": "r"}])
+    verdict("report: exemption for DIFFERENT dead keys matches nothing -> SCREEN BROKEN rc 2", 2, rc, ln,
+            ["SCREEN BROKEN -- 1 accepted entr(ies) matched NOTHING:", "  Widget / responseTransform"])
+    # ALONE, so first-match order cannot hide a kind clause that stopped being compared.
+    rc, ln = rep_(r, [{"kind": "Other", "dead": ("queries",), "reason": "r"}])
+    verdict("report: exemption for another KIND matches nothing -> rc 2", 2, rc, ln,
+            ["SCREEN BROKEN -- 1 accepted entr(ies) matched NOTHING:", "  Other / queries"])
+    arm("report: a wrong-kind exemption does not waive the finding", not any(
+        l.startswith("PASS") for l in ln))
+    rc, ln = rep_(r, ok_acc + [{"kind": "Other", "dead": ("queries",), "reason": "r"}])
+    verdict("report: one matched + one unmatched entry -> rc 2, names only the unmatched", 2, rc, ln,
+            ["SCREEN BROKEN -- 1 accepted entr(ies) matched NOTHING:", "  Other / queries"])
+    arm("report: the matched entry is not listed as dead", "  Widget / queries" not in ln)
+
+    r = mk("rep-live", _widget([FB_Q, _get("/v1/widgets/{uuid}", requestFieldMapping=[
+        {"inPath": "uuid", "inCustomResource": "status.uuid"}])]))
+    rc, ln = rep_(r, [])
+    verdict("report: reachable findby -> rc 0, row says LIVE", 0, rc, ln, [
+        "    Widget                 REACHABLE   findby-only config (LIVE): queries",
+        "PASS -- every findby either can fire, or carries no findby-only config, or is"])
+
+    r = mk("rep-nocfg", _widget([{"action": "findby", "method": "GET", "path": "/v1/widgets"},
+                                 _get("/v1/widgets/{uuid}", requestFieldMapping=[
+                                     {"inPath": "uuid", "inCustomResource": "spec.name"}])]))
+    rc, ln = rep_(r, [])
+    verdict("report: nothing dies -> row says no findby-only config", 0, rc, ln,
+            ["    Widget                 unreachable no findby-only config"])
+
+    r = mk("rep-minor", _widget([{"action": "findby", "method": "GET", "path": "/v1/widgets",
+                                  "identifiersMatchPolicy": "all"},
+                                 _get("/v1/widgets/{uuid}", requestFieldMapping=[
+                                     {"inPath": "uuid", "inCustomResource": "spec.name"}])]))
+    rc, ln = rep_(r, [])
+    verdict("report: only the MINOR key is dead -> shown, not a finding", 0, rc, ln,
+            ["    Widget                 unreachable dead: identifiersMatchPolicy"])
+
+    root = os.path.join(base, "x-empty")
+    os.makedirs(os.path.join(root, "manifests"), exist_ok=True)
+    rc, ln = rep_(root, [])
+    verdict("report: no manifests -> VOID, rc 2", 2, rc, ln, [
+        "VOID: no manifests/restdefinition-*.yaml found under %r." % root,
+        "VOID: a clean run over zero documents is not a pass."])
+
+    r = mk("rep-void", _widget([FB_Q, _get("/v1/widgets/{mystery}")]))
+    rc, ln = rep_(r, [])
+    verdict("report: an unclassifiable document -> VOID, rc 2", 2, rc, ln, [
+        "VOID -- 1 document(s) could not be classified. Not a pass, not a failure:",
+        "    cannot classify every get param: {mystery}: no mapping and not an identifier, so "
+        "whether spec carries 'mystery' depends on the OAS *Create* schema, which this screen "
+        "does not read"])
+    arm("report: a VOID run never prints PASS", not any(l.startswith("PASS") for l in ln))
+
+    _flag_arms(arm, r"^SELF-TEST: (\d+)/\1 assertions passed$")
+    print("  (%d extra arms)" % n[0])
+    return fails, n[0]
+
+
+_SPEC5 = "{uuid}: mapping -> spec.name (step 5, resolves at reconcile 1)"
+_STAT = "{uuid}: mapping -> status.uuid (absent until a create publishes it)"
+WHY_PREFIX = {
+    "unreachable_with_dead_config": _SPEC5,
+    "reachable_via_status": _STAT,
+    "unreachable_but_nothing_dies": _SPEC5,
+    "no_get_verb": "no get verb at all, so findby is the only observe path",
+    "unreachable_via_current_fieldMapping": _SPEC5,
+    "reachable_via_current_status": _STAT,
+    "both_fields_agreeing": _SPEC5,
+    "both_fields_conflicting": _SPEC5 + "; NOTE {uuid}: declared on BOTH fields",
+    "unclassifiable_param": "cannot classify every get param: {mystery}: no mapping and not an identifier",
 }
 
 
@@ -374,13 +622,24 @@ def self_test():
             for f, kind, reachable, why, dead_sub, dead_min in rows:
                 if not reachable and dead_sub:
                     got = 1
-        mark = "ok   " if got == want else "FAIL "
-        if got != want:
+        # THE REASON, not just the exit: an arm that compared only `got` passed when the
+        # fixture reached its verdict by an unrelated route. Pinned to the START of the
+        # row's explanation (or the VOID text), exactly.
+        reason = (voids[0][1] if voids else (rows[0][3] if rows else ""))
+        reason_ok = reason.startswith(WHY_PREFIX[name])
+        mark = "ok   " if (got == want and reason_ok) else "FAIL "
+        if got != want or not reason_ok:
             fails = 1
-        print("  %s %-34s expected %d, got %d" % (mark, name, want, got))
+        note = ""
+        if got == want and not reason_ok:
+            note = "  -- right exit, wrong reason: %r does not start with %r" % (reason, WHY_PREFIX[name])
+        print("  %s %-34s expected %d, got %d%s" % (mark, name, want, got, note))
+
+    ef, en = extra_arms(base)
+    fails += ef
 
     # the real tree must classify cleanly -- no VOIDs
-    files, rows, voids = audit(".")
+    files, rows, voids = audit(REPO_ROOT)
     ok = files and not voids
     print("  %s %-34s %d doc(s), %d void(s)"
           % ("ok   " if ok else "FAIL ", "the real tree classifies", len(rows), len(voids)))
@@ -397,7 +656,8 @@ def self_test():
     if fails:
         print("SELF-TEST FAILED")
         return 2
-    print("SELF-TEST: %d/%d assertions passed" % (len(SELFTEST) + 2, len(SELFTEST) + 2))
+    total = len(SELFTEST) + en + 2
+    print("SELF-TEST: %d/%d assertions passed" % (total, total))
     return 0
 
 
