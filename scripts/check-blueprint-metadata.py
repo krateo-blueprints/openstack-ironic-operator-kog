@@ -381,7 +381,8 @@ def self_test():
     try:
         DROP = object()  # a chart_extra value meaning "remove this key"
 
-        def build(label, chart_extra=None, schema=None, cd=None, drop_schema=False):
+        def build(label, chart_extra=None, schema=None, cd=None, drop_schema=False,
+                  cd_file="compositiondefinition.yaml"):
             name = "probe-" + label
             d = os.path.join(root, "charts", name)
             os.makedirs(os.path.join(d, "templates"), exist_ok=True)
@@ -410,15 +411,20 @@ def self_test():
                                              "description": "The a."}},
                     }, fh)
             if cd is not False:
-                with open(os.path.join(d, "compositiondefinition.yaml"), "w") as fh:
-                    yaml.safe_dump(cd or {
-                        "apiVersion": "core.krateo.io/v1alpha1",
-                        "kind": "CompositionDefinition",
-                        "metadata": {"name": name, "namespace": "krateo-system"},
-                        "spec": {"chart": {
-                            "url": f"oci://ghcr.io/krateo-blueprints/charts/{name}",
-                            "version": "1.0.0"}},
-                    }, fh)
+                doc = cd or {
+                    "apiVersion": "core.krateo.io/v1alpha1",
+                    "kind": "CompositionDefinition",
+                    "metadata": {"name": name, "namespace": "krateo-system"},
+                    "spec": {"chart": {
+                        "url": f"oci://ghcr.io/krateo-blueprints/charts/{name}",
+                        "version": "1.0.0"}},
+                }
+                with open(os.path.join(d, cd_file), "w") as fh:
+                    # a LIST is written as several YAML documents (the count rule)
+                    if isinstance(doc, list):
+                        yaml.safe_dump_all(doc, fh)
+                    else:
+                        yaml.safe_dump(doc, fh)
             return name
 
         # Each case carries `want`: the WHOLE text of every problem the fixture is meant to
@@ -467,6 +473,22 @@ def self_test():
             f"{rl(n)}: Chart.yaml has no `krateo.io/source-repo` annotation. The Marketplace "
             f"only adds a card for a live-index chart whose newest version carries it, so "
             f"without it the card waits on a catalog release nobody here controls"]))
+        # PRESENT BUT WRONG is a different state from absent and from correct, and the one
+        # the rule exists for: the fixtures above could express only the other two, so the
+        # `!= SOURCE_REPO` branch had no arm (measured by mutation, 2026-12-06).
+        n = build("wrongsrc", chart_extra={"annotations": {
+            "krateo.io/source-repo": "wrong/repo",
+            "krateo.io/category": "compute", "krateo.io/maturity": "beta"}})
+        cases.append(("a krateo.io/source-repo that is PRESENT BUT WRONG is caught", n, [
+            f"{rl(n)}: krateo.io/source-repo is 'wrong/repo', expected {SOURCE_REPO!r}"]))
+        # category and maturity are each required on their own; dropping one must name that one.
+        for ann in ("category", "maturity"):
+            keep = {"krateo.io/source-repo": SOURCE_REPO, "krateo.io/category": "compute",
+                    "krateo.io/maturity": "beta"}
+            del keep["krateo.io/" + ann]
+            n = build("no" + ann, chart_extra={"annotations": keep})
+            cases.append((f"a missing krateo.io/{ann} is caught", n, [
+                f"{rl(n)}: Chart.yaml has no `krateo.io/{ann}` annotation"]))
         # 10 -- the index gate's `sources:` rule. Two ways to fail it (absent, wrong), and
         # the spellings the gate FORGIVES must pass: a check stricter than the gate would
         # fail a release the gate admits, and one looser would pass what it refuses.
@@ -486,6 +508,35 @@ def self_test():
                       build("casesources", chart_extra={"sources": [
                           "https://docs.openstack.org/ironic/latest/",
                           "https://GitHub.com/" + SOURCE_REPO.upper() + "/"]}), []))
+        # the CompositionDefinition COUNT rule: zero and two both fail, each naming its count
+        cdok = {"apiVersion": "core.krateo.io/v1alpha1", "kind": "CompositionDefinition",
+                "metadata": {"name": "x"},
+                "spec": {"chart": {"url": "oci://ghcr.io/krateo-blueprints/charts/probe-cdnone",
+                                   "version": "1.0.0"}}}
+        n = build("cdnone", cd={"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "x"}})
+        cases.append(("a compositiondefinition.yaml holding NO CompositionDefinition is caught", n, [
+            f"{rl(n)}: expected exactly one CompositionDefinition, found 0"]))
+        n = build("cdtwo", cd=[dict(cdok), dict(cdok)])
+        cases.append(("a compositiondefinition.yaml holding TWO CompositionDefinitions is caught", n, [
+            f"{rl(n)}: expected exactly one CompositionDefinition, found 2"]))
+        # the `.yml` spelling is read too: a drifting version there must be reported, which
+        # it cannot be if only `.yaml` is looked for (a clean chart would not show it)
+        n = build("cdyml", cd_file="compositiondefinition.yml", cd=dict(cdok, spec={"chart": {
+            "url": "oci://ghcr.io/krateo-blueprints/charts/probe-cdyml", "version": "0.9.0"}}))
+        cases.append(("a compositiondefinition.YML is read, and its drift caught", n, [
+            f"{rl(n)}: compositiondefinition.yaml pins version '0.9.0' but "
+            f"Chart.yaml is '1.0.0' -- the chart version IS the served "
+            f"apiVersion, so these cannot differ"]))
+        # its url must name THIS chart
+        n = build("cdurl", cd=dict(cdok, spec={"chart": {
+            "url": "oci://ghcr.io/krateo-blueprints/charts/some-sibling", "version": "1.0.0"}}))
+        cases.append(("a CD chart url that names another chart is caught", n, [
+            f"{rl(n)}: compositiondefinition.yaml chart url "
+            f"'oci://ghcr.io/krateo-blueprints/charts/some-sibling' does not name this chart"]))
+        # a chart directory with no Chart.yaml at all is reported, not skipped
+        os.makedirs(os.path.join(root, "charts", "probe-nochart"))
+        cases.append(("a chart directory with no Chart.yaml is caught", "probe-nochart", [
+            "charts/probe-nochart: no Chart.yaml"]))
         n = build("drift", cd={
             "apiVersion": "core.krateo.io/v1alpha1",
             "kind": "CompositionDefinition",
@@ -497,8 +548,43 @@ def self_test():
             f"{rl(n)}: compositiondefinition.yaml pins version '0.9.0' but "
             f"Chart.yaml is '1.0.0' -- the chart version IS the served "
             f"apiVersion, so these cannot differ"]))
+        # schema nodes UNDER an array's `items` are part of the form too: each walker
+        # (documentation, additionalProperties, defaults) descends into them separately
+        def doc(**kw):
+            return dict({"title": "T", "description": "d"}, **kw)
+        n = build("arritems", schema={"type": "object", "properties": {"list": doc(
+            type="array", items=doc(type="object", properties={"x": {"type": "string"}}))}})
+        cases.append(("an undocumented property UNDER array items is caught", n, [nodoc(n, 1, "list[].x")]))
+        n = build("arrap", schema={"type": "object", "properties": {"list": doc(
+            type="array", items=doc(type="object", additionalProperties=False,
+                                    properties={"x": doc(type="string")}))}})
+        cases.append(("additionalProperties:false beside properties UNDER array items is caught", n, [
+            f"{rl(n)}: values.schema.json sets additionalProperties:false "
+            f"alongside properties at `list[]`. The API server forbids that "
+            f"combination in a CRD and crdgen copies this node through, so "
+            f"the generated CRD will not register and the published version "
+            f"becomes uninstallable. Remove additionalProperties there."]))
+        for label_, sch, path_, parent_ in (
+                ("a top-level array", {"list": doc(type="array", items=doc(
+                    type="object", properties={"c": doc(type="boolean", default=False)}))},
+                 "list[].c", "list[]"),
+                ("a nested array", {"outer": doc(type="object", properties={"inner": doc(
+                    type="array", items=doc(type="object", properties={
+                        "c": doc(type="boolean", default=False)}))})},
+                 "outer.inner[].c", "outer.inner[]")):
+            n = build("arrdef" + path_.split(".")[0].strip("[]c"), schema={"type": "object", "properties": sch})
+            cases.append((f"a default under an optional object inside {label_} is caught", n, [
+                f"{rl(n)}: `{path_}` has a schema default under the optional object "
+                f"`{parent_}`. crdgen gives that parent `default: {{}}`, the API server "
+                f"materialises the stanza, and it is NOT reversible -- put the default in "
+                f"values.yaml instead"]))
         n = build("nodocs", schema={"type": "object", "properties": {"a": {"type": "string"}}})
         cases.append(("an undocumented property is caught", n, [nodoc(n, 1, "a")]))
+        # the list is truncated at 6 with a count of the rest
+        n = build("manydocs", schema={"type": "object", "properties": {
+            k: {"type": "string"} for k in "abcdefg"}})
+        cases.append(("seven undocumented properties list six and count the rest", n, [
+            nodoc(n, 7, "a, b, c, d, e, f (+1 more)")]))
         n = build("titleonly", schema={
             "type": "object", "properties": {"a": {"type": "string", "title": "A"}}})
         cases.append(("a title with no description is caught", n, [nodoc(n, 1, "a")]))

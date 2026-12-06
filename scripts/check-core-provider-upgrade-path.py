@@ -299,6 +299,23 @@ def self_test():
         case("one live ReplicaSet, but not at the Deployment's replica count", P("2.13.160"),
              dict(good, replicasets=[{"name": "a", "count": 1}, {"name": "b", "count": 0}]), 1,
              F160("the one live ReplicaSet has count 1 but the Deployment has 2 replicas"))
+        # the two list-shaped fields, malformed: each has its own message
+        case("replicasets is not a list of {name, count}", P("2.13.160"), dict(good, replicasets="x"), 1,
+             F160("replicasets must be a list of {name, count}, got 'x'"))
+        case("pods is not a non-empty list of {name, image_id}", P("2.13.160"), dict(good, pods="x"), 1,
+             F160("pods must be a non-empty list of {name, image_id}, got 'x'"))
+        # an ack that is not YAML at all. The parser's own detail is part of the message, so
+        # the expectation is built from the same parser rather than typed.
+        _bad = "pinned_version: [unclosed\n"
+        _ap = mk("ack.yaml", _bad)  # same path the case reads, so the parser names the same file
+        try:
+            with open(_ap, encoding="utf-8") as _f:
+                yaml.safe_load(_f)
+            raise AssertionError("fixture is valid YAML; the arm would test nothing")
+        except yaml.YAMLError as _e:
+            _yerr = _e
+        case("2.13.160, ack is not YAML", P("2.13.160"), _bad, 1,
+             F160("scripts/core-provider-upgrade-ack.yaml is unreadable or not YAML: %s" % _yerr))
         case("generation != observedGeneration", P("2.13.160"), dict(good, observed_generation=6), 1,
              F160("generation and observed_generation must be equal integers, got 7 and 6"))
         case("updated_replicas lags", P("2.13.160"), dict(good, updated_replicas=1), 1, F160(CNT % ([2, 1, 2, 2],)))
@@ -343,6 +360,13 @@ def self_test():
              VOID("KRATEO_CORE_VERSION assigned 2 times (lines 1, 2); which one ships is not determinable"))
         case("commented-out pin only", "# KRATEO_CORE_VERSION ?= 2.13.158\n", None, 2,
              VOID("no KRATEO_CORE_VERSION assignment found in {mf}"))
+        # A Makefile that cannot be read is VOID with the OS error named, never a pass.
+        gone = os.path.join(d, "no-such-Makefile")
+        c, msg = evaluate(gone, ACK)
+        want = VOID("cannot read %s: [Errno 2] No such file or directory: %r" % (gone, gone))
+        print("  %-4s unreadable Makefile -> exit %d" % ("ok" if (c, msg) == (2, want) else "BAD", c))
+        if (c, msg) != (2, want):
+            fails.append("unreadable Makefile: want exit 2 %r, got %d %r" % (want, c, msg))
         # Plant an impossible value in a copy of the REAL Makefile: proves the file read is live.
         with open(MAKEFILE, encoding="utf-8") as f:
             real = f.read()

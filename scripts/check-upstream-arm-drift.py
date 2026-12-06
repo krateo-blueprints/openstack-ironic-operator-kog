@@ -241,6 +241,10 @@ if __name__ == "__main__":
         print("SELF-TEST")
         src = open(os.path.join(root, ARM), encoding="utf-8").read()
         import contextlib, io
+        import re as _re_mod
+
+        def _re_m(pattern, line):
+            return _re_mod.search(pattern, line) is not None
         total = [0]
 
         def capture(r):
@@ -254,13 +258,14 @@ if __name__ == "__main__":
                 rc = report(r)
             return rc, [ln.strip() for ln in buf.getvalue().splitlines()]
 
-        def arm(label, got, want, lines, must, must_not=()):
+        def arm(label, got, want, lines, must, must_not=(), must_re=()):
             """got/want: exit codes. must: WHOLE lines (stripped) that must be present;
             must_not: whole lines that must be absent. Reports a wrong exit code and a
             right exit with the wrong reason as two distinct failures."""
             total[0] += 1
             missing = [m for m in must if m.strip() not in lines]
             present = [m for m in must_not if m.strip() in lines]
+            missing += ["/%s/" % r for r in must_re if not any(_re_m(r, ln_) for ln_ in lines)]
             if got != want:
                 print("  FAIL  %s: wanted exit %d, got %d" % (label, want, got))
                 print("        output: %s" % " | ".join(lines)[:300])
@@ -408,8 +413,12 @@ if __name__ == "__main__":
             row("allocations", "ids", ["nm"], mf_al["ids"]),
             row("ports", "mapping on get /v1/ports/{uuid}", {"uuid": "spec.name"}, mf_po["verbs"][("get", "/v1/ports/{uuid}")]),
             row("ports", "verb delete /v1/ports/{id}", "present", "ABSENT from manifest"),
+            # the renamed fixture verb leaves the manifest's own delete unmodelled: reported
+            # as a NOTE (subset modelling), never as a contradiction
+            ("%-16s %s" % ("ports", "verb delete /v1/ports/{uuid} present in manifest, not modelled")).strip(),
             FAIL_L1, FAIL_L2,
-        ], must_not=[VOID_HEAD, PASS_NODRIFT])
+        ], must_re=[r"^\d+ verb\(s\) present in a manifest but not modelled \(subset, not drift\):$"],
+            must_not=[VOID_HEAD, PASS_NODRIFT])
 
         # ARM 3: VOID CONTROL -- the Go literals gone -> must be VOID, not a pass
         tmp4 = tree("package x\n// nothing here\n")
@@ -421,6 +430,13 @@ if __name__ == "__main__":
             "parser is wrong; a 'no drift' result from a parser that matched nothing is "
             "meaningless." % ARM,
         ], must_not=[PASS_NODRIFT, FAIL_L1])
+        # ARM 3a: the arm file itself is absent -> VOID naming it.
+        tmp8 = tree(src)
+        os.remove(os.path.join(tmp8, ARM))
+        tmps.append(tmp8)
+        rc, ln = capture(tmp8)
+        fails |= arm("VOID CONTROL: the arm file is missing -> VOID", rc, 2, ln, [
+            VOID_HEAD, "%s does not exist" % ARM], must_not=[PASS_NODRIFT, FAIL_L1])
         # ARM 3b: a fixture naming a manifest that is not there is VOID too, with ITS reason.
         gone = "manifests/restdefinition-port.yaml"
         tmp5 = tree(src, drop=(gone,))

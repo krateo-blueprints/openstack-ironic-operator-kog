@@ -285,6 +285,18 @@ def self_test():
                    "FAIL: BAD ROW: key=alpha secret column must be yes or no, got 'maybe'",
                    "FAIL: UNDECLARED WRITE: key=alpha written by publish-a.sh is not in the contract"],
                   ["DUPLICATE", "VOID"], tpl, doc(good.replace("- | yes", "- | maybe")))
+    # the two other ways a row is malformed. Each drops the row, so alpha is then also an
+    # undeclared write -- stated, not hidden: exact equality would fail without it.
+    short = "| `alpha` | `publish-a.sh` | - |"
+    bad += expect("row with too few columns", 1,
+                  [head(3, 2, 3), "FAIL: BAD ROW: 3 columns, need 5: " + short,
+                   "FAIL: UNDECLARED WRITE: key=alpha written by publish-a.sh is not in the contract"],
+                  ["DUPLICATE", "VOID"], tpl, doc(good.replace(R_ALPHA, short + "\n")))
+    unticked = "| alpha | `publish-a.sh` | - | yes | once |"
+    bad += expect("key cell that is not backticked", 1,
+                  [head(3, 2, 3), "FAIL: BAD ROW: key cell is not a backticked key: " + unticked,
+                   "FAIL: UNDECLARED WRITE: key=alpha written by publish-a.sh is not in the contract"],
+                  ["DUPLICATE", "VOID"], tpl, doc(good.replace(R_ALPHA, unticked + "\n")))
     bad += expect("comments are neither writes nor reads", 0, [head(3, 2, 4), PASS],
                   ["commented_write", "commented_read"], tpl, doc(good))
     decoy = ("| Key | Writer | Blade reader | Secret | Writes |\n|-|-|-|-|-|\n"
