@@ -233,7 +233,13 @@ def self_test():
                 f.write(text)
             return p
 
-        def case(label, pin_line, ack, code, needle, absent=None):
+        # `want` is the WHOLE verdict line, with "{mf}" standing for the fixture Makefile's
+        # path. This used to be a substring needle ("mid-roll", "no ack", "PASS"), which
+        # said the screen rejected the fixture and that some word appeared, but not that the
+        # fixture produced ONE finding or the finding it is named for: a second problem
+        # riding along, or the verdict head changing, stayed green. Exact equality fails
+        # both, and the arm reports "right exit, wrong reason" apart from a wrong exit.
+        def case(label, pin_line, ack, code, want, absent=None):
             mf = mk("Makefile", pin_line)
             ap = os.path.join(d, "ack.yaml")
             if os.path.exists(ap):
@@ -241,50 +247,133 @@ def self_test():
             if ack is not None:
                 mk("ack.yaml", yaml.safe_dump(ack) if isinstance(ack, dict) else ack)
             c, msg = evaluate(mf, ap)
-            ok = c == code and needle in msg and (absent is None or absent not in msg)
-            print("  %-4s %s -> exit %d" % ("ok" if ok else "BAD", label, c))
-            if not ok:
-                fails.append("%s: want exit %d containing %r, got %d: %s" % (label, code, needle, c, msg))
+            want = want.replace("{mf}", mf)
+            if c != code:
+                why = "wrong exit: wanted %d, got %d" % (code, c)
+            elif msg != want:
+                why = "right exit, wrong reason"
+            elif absent is not None and absent in msg:
+                why = "right exit, wrong reason: %r present" % absent
+            else:
+                why = None
+            print("  %-4s %s -> exit %d" % ("ok" if why is None else "BAD", label, c))
+            if why:
+                fails.append("%s: %s\n      want: %s\n      got:  %s" % (label, why, want, msg))
             return msg
 
         P = lambda v: "KRATEO_CORE_VERSION ?= %s\n" % v
-        case("2.13.160, no ack", P("2.13.160"), None, 1, "does not exist")
-        m = case("2.13.160, no ack names the intermediate", P("2.13.160"), None, 1, "2.13.157")
-        assert "FORWARD RULE" in m
-        case("2.13.160, good ack", P("2.13.160"), good, 0, "PASS")
-        case("2.13.160, ack for other version", P("2.13.160"), dict(good, pinned_version="2.13.159"), 1, "no ack")
-        m = case("2.13.160, FAIL says irreversible and closes nothing", P("2.13.160"), None, 1, "IRREVERSIBLE AND CLOSES NOTHING")
-        case("two live ReplicaSets", P("2.13.160"), dict(good, replicasets=[{"name": "a", "count": 1}, {"name": "b", "count": 1}]), 1, "exactly ONE")
-        case("generation != observedGeneration", P("2.13.160"), dict(good, observed_generation=6), 1, "observed_generation")
-        case("updated_replicas lags", P("2.13.160"), dict(good, updated_replicas=1), 1, "mid-roll")
-        case("available_replicas lags", P("2.13.160"), dict(good, available_replicas=1), 1, "mid-roll")
-        case("one pod on a different digest", P("2.13.160"), dict(good, pods=pod2("registry.example/core-provider@" + D2)), 1, "!= expected_image_digest")
-        case("pod imageID is a tag, not a digest", P("2.13.160"), dict(good, pods=pod2("registry.example/core-provider:2.13.158")), 1, "does not end in @sha256")
-        case("fewer pods listed than replicas", P("2.13.160"), dict(good, pods=good["pods"][:1]), 1, "not a sample")
-        case("duplicate pod names", P("2.13.160"), dict(good, pods=[good["pods"][0], good["pods"][0]]), 1, "not unique")
-        case("malformed expected digest", P("2.13.160"), dict(good, expected_image_digest="sha256:abc"), 1, "expected_image_digest must be")
-        case("rollout status nonzero", P("2.13.160"), dict(good, rollout_status_exit=1), 1, "rollout_status_exit")
-        case("observed the cdc, not core-provider", P("2.13.160"), dict(good, deployment="composition-dynamic-controller"), 1, "CORE-PROVIDER")
-        case("no kube_context", P("2.13.160"), dict(good, kube_context=""), 1, "kube_context")
-        case("date only, no time of day", P("2.13.160"), dict(good, observed_at="2026-12-05"), 1, "time of day")
-        case("2.13.160, ack intermediate 2.13.156", P("2.13.160"), dict(good, intermediate_version="2.13.156"), 1, "intermediate_version")
-        case("2.13.160, ack observed tomorrow", P("2.13.160"), dict(good, observed_at=tomorrow), 1, "future")
-        case("2.13.160, ack empty", P("2.13.160"), "", 1, "not a mapping")
-        case("2.13.159, good ack for 160 only", P("2.13.159"), good, 1, "no ack")
-        case("2.13.158", P("2.13.158"), None, 0, "valid v1.27.0 intermediate")
-        case("2.13.157", P("2.13.157"), None, 0, "valid v1.27.0 intermediate")
-        case("2.13.65", P("2.13.65"), None, 0, "predates")
-        case("pin missing", "FOO ?= 1\n", None, 2, "no KRATEO_CORE_VERSION", absent="FAIL")
-        case("pin garbage", P("$(OTHER)"), None, 2, "not a literal", absent="FAIL")
-        case("pin duplicated", P("2.13.158") + P("2.13.160"), None, 2, "assigned 2 times")
-        case("commented-out pin only", "# KRATEO_CORE_VERSION ?= 2.13.158\n", None, 2, "no KRATEO_CORE_VERSION")
+
+        def FAIL(raw, problem):
+            return ("FAIL: KRATEO_CORE_VERSION=%s is >= 2.13.159 (provider-runtime v1.28.0, renamed "
+                    "finalizer) and the repo records no valid rollout of the v1.27.0 intermediate: "
+                    "%s. %s" % (raw, problem, RULE))
+
+        def PASS_ACK(raw):
+            return ("PASS: KRATEO_CORE_VERSION=%s, with an acknowledgement of the rolled-out "
+                    "intermediate in scripts/core-provider-upgrade-ack.yaml." % raw)
+
+        def PASS_PIN(raw, kind):
+            return "PASS: KRATEO_CORE_VERSION=%s %s; no upgrade-path acknowledgement needed." % (raw, kind)
+
+        def VOID(why):
+            return "VOID: could not determine the core-provider pin: %s. This is NOT a pass." % why
+
+        CNT = ("replicas, updated_replicas, ready_replicas and available_replicas must all be the "
+               "same positive integer (mid-roll otherwise), got %r")
+        ACK_MISSING = "scripts/core-provider-upgrade-ack.yaml does not exist"
+        F160 = lambda problem: FAIL("2.13.160", problem)
+        case("2.13.160, no ack", P("2.13.160"), None, 1, F160(ACK_MISSING))
+        m = case("2.13.160, no ack names the intermediate", P("2.13.160"), None, 1, F160(ACK_MISSING))
+        assert "FORWARD RULE" in m and "2.13.157" in m
+        case("2.13.160, good ack", P("2.13.160"), good, 0, PASS_ACK("2.13.160"))
+        case("2.13.160, ack for other version", P("2.13.160"), dict(good, pinned_version="2.13.159"), 1,
+             F160("pinned_version is '2.13.159' but the Makefile pins '2.13.160' "
+                  "(an ack for another version is no ack)"))
+        m = case("2.13.160, FAIL says irreversible and closes nothing", P("2.13.160"), None, 1, F160(ACK_MISSING))
+        assert "IRREVERSIBLE AND CLOSES NOTHING" in m
+        case("two live ReplicaSets", P("2.13.160"), dict(good, replicasets=[{"name": "a", "count": 1}, {"name": "b", "count": 1}]), 1,
+             F160("exactly ONE ReplicaSet must have a non-zero count, got 2 (a=1, b=1)"))
+        # One live ReplicaSet is not enough: its count must be the Deployment's replicas.
+        # Without this arm that comparison is unexercised (every other fixture either has
+        # two live sets or a count that matches).
+        case("one live ReplicaSet, but not at the Deployment's replica count", P("2.13.160"),
+             dict(good, replicasets=[{"name": "a", "count": 1}, {"name": "b", "count": 0}]), 1,
+             F160("the one live ReplicaSet has count 1 but the Deployment has 2 replicas"))
+        # the two list-shaped fields, malformed: each has its own message
+        case("replicasets is not a list of {name, count}", P("2.13.160"), dict(good, replicasets="x"), 1,
+             F160("replicasets must be a list of {name, count}, got 'x'"))
+        case("pods is not a non-empty list of {name, image_id}", P("2.13.160"), dict(good, pods="x"), 1,
+             F160("pods must be a non-empty list of {name, image_id}, got 'x'"))
+        # an ack that is not YAML at all. The parser's own detail is part of the message, so
+        # the expectation is built from the same parser rather than typed.
+        _bad = "pinned_version: [unclosed\n"
+        _ap = mk("ack.yaml", _bad)  # same path the case reads, so the parser names the same file
+        try:
+            with open(_ap, encoding="utf-8") as _f:
+                yaml.safe_load(_f)
+            raise AssertionError("fixture is valid YAML; the arm would test nothing")
+        except yaml.YAMLError as _e:
+            _yerr = _e
+        case("2.13.160, ack is not YAML", P("2.13.160"), _bad, 1,
+             F160("scripts/core-provider-upgrade-ack.yaml is unreadable or not YAML: %s" % _yerr))
+        case("generation != observedGeneration", P("2.13.160"), dict(good, observed_generation=6), 1,
+             F160("generation and observed_generation must be equal integers, got 7 and 6"))
+        case("updated_replicas lags", P("2.13.160"), dict(good, updated_replicas=1), 1, F160(CNT % ([2, 1, 2, 2],)))
+        case("available_replicas lags", P("2.13.160"), dict(good, available_replicas=1), 1, F160(CNT % ([2, 2, 2, 1],)))
+        case("one pod on a different digest", P("2.13.160"), dict(good, pods=pod2("registry.example/core-provider@" + D2)), 1,
+             F160("pod core-provider-6d9f-bbbbb image_id digest %s != expected_image_digest %s" % (D2, D1)))
+        case("pod imageID is a tag, not a digest", P("2.13.160"), dict(good, pods=pod2("registry.example/core-provider:2.13.158")), 1,
+             F160("pod core-provider-6d9f-bbbbb image_id 'registry.example/core-provider:2.13.158' "
+                  "does not end in @sha256:<64 hex>"))
+        case("fewer pods listed than replicas", P("2.13.160"), dict(good, pods=good["pods"][:1]), 1,
+             F160("pods lists 1 pods but the Deployment has 2 replicas (per pod, not a sample)"))
+        case("duplicate pod names", P("2.13.160"), dict(good, pods=[good["pods"][0], good["pods"][0]]), 1,
+             F160("pod names are not unique"))
+        case("malformed expected digest", P("2.13.160"), dict(good, expected_image_digest="sha256:abc"), 1,
+             F160("expected_image_digest must be sha256:<64 hex>, got 'sha256:abc'"))
+        case("rollout status nonzero", P("2.13.160"), dict(good, rollout_status_exit=1), 1,
+             F160("rollout_status_exit must be the integer 0 (kubectl rollout status --timeout=0s), got 1"))
+        case("observed the cdc, not core-provider", P("2.13.160"), dict(good, deployment="composition-dynamic-controller"), 1,
+             F160("deployment must be the CORE-PROVIDER Deployment (name containing 'core-provider'), "
+                  "got 'composition-dynamic-controller'"))
+        case("no kube_context", P("2.13.160"), dict(good, kube_context=""), 1,
+             F160("kube_context must name the explicit --context the reads used"))
+        case("date only, no time of day", P("2.13.160"), dict(good, observed_at="2026-12-05"), 1,
+             F160("observed_at must be an RFC3339 timestamp with a time of day, got '2026-12-05'"))
+        case("2.13.160, ack intermediate 2.13.156", P("2.13.160"), dict(good, intermediate_version="2.13.156"), 1,
+             F160("intermediate_version is '2.13.156', must be 2.13.157 or 2.13.158"))
+        case("2.13.160, ack observed tomorrow", P("2.13.160"), dict(good, observed_at=tomorrow), 1,
+             F160("observed_at %s is in the future" % tomorrow))
+        case("2.13.160, ack empty", P("2.13.160"), "", 1, F160("scripts/core-provider-upgrade-ack.yaml is not a mapping"))
+        case("2.13.159, good ack for 160 only", P("2.13.159"), good, 1,
+             FAIL("2.13.159", "pinned_version is '2.13.160' but the Makefile pins '2.13.159' "
+                              "(an ack for another version is no ack)"))
+        case("2.13.158", P("2.13.158"), None, 0, PASS_PIN("2.13.158", "valid v1.27.0 intermediate"))
+        case("2.13.157", P("2.13.157"), None, 0, PASS_PIN("2.13.157", "valid v1.27.0 intermediate"))
+        case("2.13.65", P("2.13.65"), None, 0, PASS_PIN("2.13.65", "predates the finalizer rename"))
+        case("pin missing", "FOO ?= 1\n", None, 2,
+             VOID("no KRATEO_CORE_VERSION assignment found in {mf}"), absent="FAIL")
+        case("pin garbage", P("$(OTHER)"), None, 2,
+             VOID("KRATEO_CORE_VERSION value '$(OTHER)' (line 1) is not a literal MAJOR.MINOR.PATCH"),
+             absent="FAIL")
+        case("pin duplicated", P("2.13.158") + P("2.13.160"), None, 2,
+             VOID("KRATEO_CORE_VERSION assigned 2 times (lines 1, 2); which one ships is not determinable"))
+        case("commented-out pin only", "# KRATEO_CORE_VERSION ?= 2.13.158\n", None, 2,
+             VOID("no KRATEO_CORE_VERSION assignment found in {mf}"))
+        # A Makefile that cannot be read is VOID with the OS error named, never a pass.
+        gone = os.path.join(d, "no-such-Makefile")
+        c, msg = evaluate(gone, ACK)
+        want = VOID("cannot read %s: [Errno 2] No such file or directory: %r" % (gone, gone))
+        print("  %-4s unreadable Makefile -> exit %d" % ("ok" if (c, msg) == (2, want) else "BAD", c))
+        if (c, msg) != (2, want):
+            fails.append("unreadable Makefile: want exit 2 %r, got %d %r" % (want, c, msg))
         # Plant an impossible value in a copy of the REAL Makefile: proves the file read is live.
         with open(MAKEFILE, encoding="utf-8") as f:
             real = f.read()
         planted = re.sub(r"(?m)^KRATEO_CORE_VERSION\s*\?=.*$", "KRATEO_CORE_VERSION ?= 2.13.999", real, count=1)
         pm = mk("Makefile.planted", planted)
         c, msg = evaluate(pm, os.path.join(d, "none.yaml"))
-        ok = c == 1 and "2.13.999" in msg
+        ok = c == 1 and msg == FAIL("2.13.999", ACK_MISSING)
         print("  %-4s planted 2.13.999 in a copy of the real Makefile -> exit %d" % ("ok" if ok else "BAD", c))
         if not ok:
             fails.append("planted value not read: %s" % msg)

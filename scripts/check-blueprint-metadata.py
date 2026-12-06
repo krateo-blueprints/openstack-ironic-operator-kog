@@ -381,7 +381,8 @@ def self_test():
     try:
         DROP = object()  # a chart_extra value meaning "remove this key"
 
-        def build(label, chart_extra=None, schema=None, cd=None, drop_schema=False):
+        def build(label, chart_extra=None, schema=None, cd=None, drop_schema=False,
+                  cd_file="compositiondefinition.yaml"):
             name = "probe-" + label
             d = os.path.join(root, "charts", name)
             os.makedirs(os.path.join(d, "templates"), exist_ok=True)
@@ -410,94 +411,229 @@ def self_test():
                                              "description": "The a."}},
                     }, fh)
             if cd is not False:
-                with open(os.path.join(d, "compositiondefinition.yaml"), "w") as fh:
-                    yaml.safe_dump(cd or {
-                        "apiVersion": "core.krateo.io/v1alpha1",
-                        "kind": "CompositionDefinition",
-                        "metadata": {"name": name, "namespace": "krateo-system"},
-                        "spec": {"chart": {
-                            "url": f"oci://ghcr.io/krateo-blueprints/charts/{name}",
-                            "version": "1.0.0"}},
-                    }, fh)
+                doc = cd or {
+                    "apiVersion": "core.krateo.io/v1alpha1",
+                    "kind": "CompositionDefinition",
+                    "metadata": {"name": name, "namespace": "krateo-system"},
+                    "spec": {"chart": {
+                        "url": f"oci://ghcr.io/krateo-blueprints/charts/{name}",
+                        "version": "1.0.0"}},
+                }
+                with open(os.path.join(d, cd_file), "w") as fh:
+                    # a LIST is written as several YAML documents (the count rule)
+                    if isinstance(doc, list):
+                        yaml.safe_dump_all(doc, fh)
+                    else:
+                        yaml.safe_dump(doc, fh)
             return name
+
+        # Each case carries `want`: the WHOLE text of every problem the fixture is meant to
+        # raise, or [] for a blueprint that must be clean. A boolean ("some problem") proves
+        # the screen REJECTS the fixture, never that it rejected it for the rule the label
+        # names: this screen has ~18 distinct problems, and a fixture that tripped a
+        # different one (or a second one) would stay green. The comparison below is exact
+        # list equality, so an EXTRA problem fails too, and it reports "right outcome, wrong
+        # reason" separately from "no problem raised" / "problem on a clean chart".
+        def rl(n):
+            return "charts/" + n
+
+        def nodoc(n, count, shown):
+            return (f"{rl(n)}: {count} schema path(s) lack title+description, so the "
+                    f"Marketplace form shows a bare key with no help: {shown}")
+
+        def srcs(n, found):
+            return (f"{rl(n)}: Chart.yaml `sources:` does not list https://github.com/{SOURCE_REPO}. "
+                    f"The index gate requires the building repository there for every chart it "
+                    f"indexes, and release-oci runs it before anything is pushed, so this one "
+                    f"chart fails the whole release (found: {found})")
 
         # The control: a correct blueprint must produce NO problem. Without it a
         # check that fired on everything would look like a working screen.
-        cases.append(("a correct blueprint passes", build("ok"), False))
+        cases.append(("a correct blueprint passes", build("ok"), []))
 
-        cases.append(("a missing values.schema.json is caught",
-                      build("noschema", drop_schema=True), True))
-        cases.append(("a missing compositiondefinition.yaml is caught",
-                      build("nocd", cd=False), True))
-        cases.append(("a non-https icon is caught",
-                      build("httpicon", chart_extra={"icon": "http://example.invalid/i.svg"}), True))
-        cases.append(("a github /blob/ icon is caught -- it passes the real gate",
-                      build("blobicon", chart_extra={
-                          "icon": "https://github.com/o/r/blob/main/i.svg"}), True))
-        cases.append(("a missing krateo.io/source-repo is caught",
-                      build("nosrc", chart_extra={"annotations": {
-                          "krateo.io/category": "compute",
-                          "krateo.io/maturity": "beta"}}), True))
+        n = build("noschema", drop_schema=True)
+        cases.append(("a missing values.schema.json is caught", n, [
+            f"{rl(n)}: packaged chart has no values.schema.json -- the blueprints "
+            f"channel gate rejects it (publish to `operators` instead, or add one)"]))
+        n = build("nocd", cd=False)
+        cases.append(("a missing compositiondefinition.yaml is caught", n, [
+            f"{rl(n)}: packaged chart has no compositiondefinition.yaml -- the gate "
+            f"inspects the .tgz, so a copy beside the chart does not count"]))
+        n = build("httpicon", chart_extra={"icon": "http://example.invalid/i.svg"})
+        cases.append(("a non-https icon is caught", n, [
+            f"{rl(n)}: icon must be an absolute https URL, got 'http://example.invalid/i.svg'"]))
+        n = build("blobicon", chart_extra={"icon": "https://github.com/o/r/blob/main/i.svg"})
+        cases.append(("a github /blob/ icon is caught -- it passes the real gate", n, [
+            f"{rl(n)}: icon is a github /blob/ URL, which serves an HTML page rather than "
+            f"the image -- it passes the gate and renders a blank card: "
+            f"https://github.com/o/r/blob/main/i.svg"]))
+        n = build("nosrc", chart_extra={"annotations": {
+            "krateo.io/category": "compute", "krateo.io/maturity": "beta"}})
+        cases.append(("a missing krateo.io/source-repo is caught", n, [
+            f"{rl(n)}: Chart.yaml has no `krateo.io/source-repo` annotation. The Marketplace "
+            f"only adds a card for a live-index chart whose newest version carries it, so "
+            f"without it the card waits on a catalog release nobody here controls"]))
+        # PRESENT BUT WRONG is a different state from absent and from correct, and the one
+        # the rule exists for: the fixtures above could express only the other two, so the
+        # `!= SOURCE_REPO` branch had no arm (measured by mutation, 2026-12-06).
+        n = build("wrongsrc", chart_extra={"annotations": {
+            "krateo.io/source-repo": "wrong/repo",
+            "krateo.io/category": "compute", "krateo.io/maturity": "beta"}})
+        cases.append(("a krateo.io/source-repo that is PRESENT BUT WRONG is caught", n, [
+            f"{rl(n)}: krateo.io/source-repo is 'wrong/repo', expected {SOURCE_REPO!r}"]))
+        # category and maturity are each required on their own; dropping one must name that one.
+        for ann in ("category", "maturity"):
+            keep = {"krateo.io/source-repo": SOURCE_REPO, "krateo.io/category": "compute",
+                    "krateo.io/maturity": "beta"}
+            del keep["krateo.io/" + ann]
+            n = build("no" + ann, chart_extra={"annotations": keep})
+            cases.append((f"a missing krateo.io/{ann} is caught", n, [
+                f"{rl(n)}: Chart.yaml has no `krateo.io/{ann}` annotation"]))
         # 10 -- the index gate's `sources:` rule. Two ways to fail it (absent, wrong), and
         # the spellings the gate FORGIVES must pass: a check stricter than the gate would
         # fail a release the gate admits, and one looser would pass what it refuses.
-        cases.append(("a chart with NO sources is caught",
-                      build("nosources", chart_extra={"sources": DROP}), True))
-        cases.append(("a chart whose sources name ANOTHER repository is caught",
-                      build("wrongsources", chart_extra={"sources": [
-                          "https://github.com/someone-else/other-repo",
-                          "https://docs.openstack.org/ironic/latest/"]}), True))
-        cases.append(("a sources entry that only CONTAINS the URL is caught (whole-entry match)",
-                      build("substrsources", chart_extra={"sources": [
-                          "https://github.com/" + SOURCE_REPO + "-fork"]}), True))
+        n = build("nosources", chart_extra={"sources": DROP})
+        cases.append(("a chart with NO sources is caught", n, [srcs(n, "no sources")]))
+        n = build("wrongsources", chart_extra={"sources": [
+            "https://github.com/someone-else/other-repo",
+            "https://docs.openstack.org/ironic/latest/"]})
+        cases.append(("a chart whose sources name ANOTHER repository is caught", n, [
+            srcs(n, "['https://docs.openstack.org/ironic/latest', "
+                    "'https://github.com/someone-else/other-repo']")]))
+        n = build("substrsources", chart_extra={"sources": [
+            "https://github.com/" + SOURCE_REPO + "-fork"]})
+        cases.append(("a sources entry that only CONTAINS the URL is caught (whole-entry match)", n, [
+            srcs(n, "['https://github.com/" + SOURCE_REPO.lower() + "-fork']")]))
         cases.append(("sources spelled with different case and a trailing slash is accepted",
                       build("casesources", chart_extra={"sources": [
                           "https://docs.openstack.org/ironic/latest/",
-                          "https://GitHub.com/" + SOURCE_REPO.upper() + "/"]}), False))
-        cases.append(("a CD version that drifts from Chart.yaml is caught",
-                      build("drift", cd={
-                          "apiVersion": "core.krateo.io/v1alpha1",
-                          "kind": "CompositionDefinition",
-                          "metadata": {"name": "probe-drift"},
-                          "spec": {"chart": {
-                              "url": "oci://ghcr.io/krateo-blueprints/charts/probe-drift",
-                              "version": "0.9.0"}}}), True))
-        cases.append(("an undocumented property is caught", build("nodocs", schema={
-            "type": "object", "properties": {"a": {"type": "string"}}}), True))
-        cases.append(("a title with no description is caught", build("titleonly", schema={
-            "type": "object",
-            "properties": {"a": {"type": "string", "title": "A"}}}), True))
-        cases.append(("NESTED additionalProperties:false beside properties is caught",
-                      build("apnested", schema={
+                          "https://GitHub.com/" + SOURCE_REPO.upper() + "/"]}), []))
+        # the CompositionDefinition COUNT rule: zero and two both fail, each naming its count
+        cdok = {"apiVersion": "core.krateo.io/v1alpha1", "kind": "CompositionDefinition",
+                "metadata": {"name": "x"},
+                "spec": {"chart": {"url": "oci://ghcr.io/krateo-blueprints/charts/probe-cdnone",
+                                   "version": "1.0.0"}}}
+        n = build("cdnone", cd={"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "x"}})
+        cases.append(("a compositiondefinition.yaml holding NO CompositionDefinition is caught", n, [
+            f"{rl(n)}: expected exactly one CompositionDefinition, found 0"]))
+        n = build("cdtwo", cd=[dict(cdok), dict(cdok)])
+        cases.append(("a compositiondefinition.yaml holding TWO CompositionDefinitions is caught", n, [
+            f"{rl(n)}: expected exactly one CompositionDefinition, found 2"]))
+        # the `.yml` spelling is read too: a drifting version there must be reported, which
+        # it cannot be if only `.yaml` is looked for (a clean chart would not show it)
+        n = build("cdyml", cd_file="compositiondefinition.yml", cd=dict(cdok, spec={"chart": {
+            "url": "oci://ghcr.io/krateo-blueprints/charts/probe-cdyml", "version": "0.9.0"}}))
+        cases.append(("a compositiondefinition.YML is read, and its drift caught", n, [
+            f"{rl(n)}: compositiondefinition.yaml pins version '0.9.0' but "
+            f"Chart.yaml is '1.0.0' -- the chart version IS the served "
+            f"apiVersion, so these cannot differ"]))
+        # its url must name THIS chart
+        n = build("cdurl", cd=dict(cdok, spec={"chart": {
+            "url": "oci://ghcr.io/krateo-blueprints/charts/some-sibling", "version": "1.0.0"}}))
+        cases.append(("a CD chart url that names another chart is caught", n, [
+            f"{rl(n)}: compositiondefinition.yaml chart url "
+            f"'oci://ghcr.io/krateo-blueprints/charts/some-sibling' does not name this chart"]))
+        # a chart directory with no Chart.yaml at all is reported, not skipped
+        os.makedirs(os.path.join(root, "charts", "probe-nochart"))
+        cases.append(("a chart directory with no Chart.yaml is caught", "probe-nochart", [
+            "charts/probe-nochart: no Chart.yaml"]))
+        n = build("drift", cd={
+            "apiVersion": "core.krateo.io/v1alpha1",
+            "kind": "CompositionDefinition",
+            "metadata": {"name": "probe-drift"},
+            "spec": {"chart": {
+                "url": "oci://ghcr.io/krateo-blueprints/charts/probe-drift",
+                "version": "0.9.0"}}})
+        cases.append(("a CD version that drifts from Chart.yaml is caught", n, [
+            f"{rl(n)}: compositiondefinition.yaml pins version '0.9.0' but "
+            f"Chart.yaml is '1.0.0' -- the chart version IS the served "
+            f"apiVersion, so these cannot differ"]))
+        # schema nodes UNDER an array's `items` are part of the form too: each walker
+        # (documentation, additionalProperties, defaults) descends into them separately
+        def doc(**kw):
+            return dict({"title": "T", "description": "d"}, **kw)
+        n = build("arritems", schema={"type": "object", "properties": {"list": doc(
+            type="array", items=doc(type="object", properties={"x": {"type": "string"}}))}})
+        cases.append(("an undocumented property UNDER array items is caught", n, [nodoc(n, 1, "list[].x")]))
+        n = build("arrap", schema={"type": "object", "properties": {"list": doc(
+            type="array", items=doc(type="object", additionalProperties=False,
+                                    properties={"x": doc(type="string")}))}})
+        cases.append(("additionalProperties:false beside properties UNDER array items is caught", n, [
+            f"{rl(n)}: values.schema.json sets additionalProperties:false "
+            f"alongside properties at `list[]`. The API server forbids that "
+            f"combination in a CRD and crdgen copies this node through, so "
+            f"the generated CRD will not register and the published version "
+            f"becomes uninstallable. Remove additionalProperties there."]))
+        for label_, sch, path_, parent_ in (
+                ("a top-level array", {"list": doc(type="array", items=doc(
+                    type="object", properties={"c": doc(type="boolean", default=False)}))},
+                 "list[].c", "list[]"),
+                ("a nested array", {"outer": doc(type="object", properties={"inner": doc(
+                    type="array", items=doc(type="object", properties={
+                        "c": doc(type="boolean", default=False)}))})},
+                 "outer.inner[].c", "outer.inner[]")):
+            n = build("arrdef" + path_.split(".")[0].strip("[]c"), schema={"type": "object", "properties": sch})
+            cases.append((f"a default under an optional object inside {label_} is caught", n, [
+                f"{rl(n)}: `{path_}` has a schema default under the optional object "
+                f"`{parent_}`. crdgen gives that parent `default: {{}}`, the API server "
+                f"materialises the stanza, and it is NOT reversible -- put the default in "
+                f"values.yaml instead"]))
+        n = build("nodocs", schema={"type": "object", "properties": {"a": {"type": "string"}}})
+        cases.append(("an undocumented property is caught", n, [nodoc(n, 1, "a")]))
+        # the list is truncated at 6 with a count of the rest
+        n = build("manydocs", schema={"type": "object", "properties": {
+            k: {"type": "string"} for k in "abcdefg"}})
+        cases.append(("seven undocumented properties list six and count the rest", n, [
+            nodoc(n, 7, "a, b, c, d, e, f (+1 more)")]))
+        n = build("titleonly", schema={
+            "type": "object", "properties": {"a": {"type": "string", "title": "A"}}})
+        cases.append(("a title with no description is caught", n, [nodoc(n, 1, "a")]))
+        n = build("apnested", schema={
             "type": "object",
             "properties": {"nodeAccess": {
                 "type": "object", "title": "t", "description": "d",
                 "additionalProperties": False,
                 "properties": {"password": {"type": "string", "title": "t", "description": "d"}}}},
-        }), True))
+        })
+        cases.append(("NESTED additionalProperties:false beside properties is caught", n, [
+            f"{rl(n)}: values.schema.json sets additionalProperties:false "
+            f"alongside properties at `nodeAccess`. The API server forbids that "
+            f"combination in a CRD and crdgen copies this node through, so "
+            f"the generated CRD will not register and the published version "
+            f"becomes uninstallable. Remove additionalProperties there."]))
         cases.append(("a nested object WITHOUT additionalProperties is accepted",
                       build("apnestedok", schema={
             "type": "object",
             "properties": {"nodeAccess": {
                 "type": "object", "title": "t", "description": "d",
                 "properties": {"password": {"type": "string", "title": "t", "description": "d"}}}},
-        }), False))
-        cases.append(("additionalProperties:false is caught", build("apfalse", schema={
+        }), []))
+        n = build("apfalse", schema={
             "type": "object", "additionalProperties": False,
-            "properties": {"a": {"type": "string", "title": "A", "description": "d"}}}), True))
-        cases.append(("a default under an optional object is caught", build("nested", schema={
+            "properties": {"a": {"type": "string", "title": "A", "description": "d"}}})
+        cases.append(("additionalProperties:false is caught", n, [
+            f"{rl(n)}: values.schema.json root sets additionalProperties:false. helm "
+            f"injects `global` and chart-inspector runs a real dry-run install, so this "
+            f"surfaces as an opaque HTTP 500 rather than a validation message "
+            f"(core-provider#325)"]))
+        n = build("nested", schema={
             "type": "object",
             "properties": {"p": {
                 "type": "object", "title": "P", "description": "d",
                 "properties": {"c": {"type": "boolean", "default": False,
-                                     "title": "C", "description": "d"}}}}}), True))
+                                     "title": "C", "description": "d"}}}}})
+        cases.append(("a default under an optional object is caught", n, [
+            f"{rl(n)}: `p.c` has a schema default under the optional object "
+            f"`p`. crdgen gives that parent `default: {{}}`, the API server "
+            f"materialises the stanza, and it is NOT reversible -- put the default in "
+            f"values.yaml instead"]))
         # The discriminating arm: the SAME default one level up is allowed, so
         # the check tests the shape with the irreversible consequence and not
         # merely the presence of the word "default".
         cases.append(("a top-level default is allowed", build("toplevel", schema={
             "type": "object",
             "properties": {"c": {"type": "boolean", "default": False,
-                                 "title": "C", "description": "d"}}}), False))
+                                 "title": "C", "description": "d"}}}), []))
         # ... and a default under a REQUIRED nested property is allowed too: the
         # parent then has `required`, so crdgen adds no `default: {}`.
         cases.append(("a default under a required property is allowed", build("req", schema={
@@ -506,15 +642,25 @@ def self_test():
                 "type": "object", "title": "P", "description": "d",
                 "required": ["c"],
                 "properties": {"c": {"type": "boolean", "default": False,
-                                     "title": "C", "description": "d"}}}}}), False))
+                                     "title": "C", "description": "d"}}}}}), []))
 
         failures = []
-        for label, name, should_fail in cases:
+        for label, name, want in cases:
             found = check_chart(root, name, online=False)
-            if bool(found) != should_fail:
-                failures.append(
-                    f"{label}: expected {'a problem' if should_fail else 'no problem'}, "
-                    f"got {found or 'none'}")
+            if found == want:
+                continue
+            if not want:
+                failures.append(f"{label}: expected a clean chart, got {found}")
+            elif not found:
+                failures.append(f"{label}: expected {want}, no problem was raised")
+            elif all(w in found for w in want):
+                failures.append(f"{label}: right outcome, wrong reason: the wanted "
+                                f"problem(s) are present but so are EXTRA ones: "
+                                f"{[f for f in found if f not in want]}")
+            else:
+                missing = [w for w in want if w not in found]
+                failures.append(f"{label}: right outcome (a problem), wrong reason: "
+                                f"missing {missing[0]!r}; got {found}")
         # A chart `helm package` REFUSES must be REPORTED, and this arm asserts
         # the MESSAGE, not merely "some problem". Why it cannot be a boolean arm
         # like the others: if the packaging error goes unreported, `names` is
