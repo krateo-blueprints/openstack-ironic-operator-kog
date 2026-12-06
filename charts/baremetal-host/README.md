@@ -48,10 +48,16 @@ kubectl apply -f compositiondefinition.yaml     # ships inside the chart
 `core-provider` reads the chart's `values.schema.json`, generates the
 `BaremetalHost` CRD from it, and starts a controller **for this chart version**.
 The chart version *is* the served apiVersion: `0.8.1` is served as
-`composition.krateo.io/v0-8-1`. Registering a new version stops the previous one
-being served, so anything that renders `BaremetalHost` resources at a pinned
-apiVersion — the `kubernetes-cluster` blueprint does — has to move in the same
-step.
+`composition.krateo.io/v0-8-1`. Registering a new version does not unserve the old
+ones: every chart version stays served, and storage moves to a permissive internal
+`vacuum` version. An old version is instead removed from the CRD once nothing
+references it any more (no other CompositionDefinition, no composition still labelled
+with it, no instance left unaccounted for). On core-provider 2.13.85 and later a short grace
+period applies first; at the version this blueprint pins (2.13.65) there is none, so
+removal can happen on the first reconcile after a version becomes eligible. Anything that renders
+`BaremetalHost` resources at a pinned apiVersion — the `kubernetes-cluster` blueprint
+does — then fails with `no matches for kind ... in version ...` once that version is
+removed, so move it to the new version before then (#226).
 
 Then one host:
 

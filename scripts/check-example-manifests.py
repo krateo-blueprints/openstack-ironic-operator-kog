@@ -905,13 +905,23 @@ def self_test():
             "pull-bh": "helm pull oci://ghcr.io/krateo-blueprints/charts/baremetal-host --version 0.8.1\n",
             "pull-kc": "helm pull oci://ghcr.io/krateo-blueprints/charts/kubernetes-cluster --version 0.17.4\n",
             "served": ("The chart version *is* the served apiVersion: `0.17.4` is served as\n"
-                       "`composition.krateo.io/v0-17-4`, and registering stops the previous.\n"),
+                       "`composition.krateo.io/v0-17-4`, and old versions are removed later.\n"),
         }
 
-        def readme(**over):
+        bhp = os.path.join(td, "charts/baremetal-host/README.md")
+        bh_ok = ("The chart version *is* the served apiVersion: `0.8.1` is served as\n"
+                 "`composition.krateo.io/v0-8-1`. Old versions are removed later.\n")
+
+        def readme(bh=bh_ok, **over):
             parts = dict(parts_ok, **over)
             with open(rp, "w") as fh:
                 fh.write("".join(parts[k] + "\n" for k in ("row", "pull-bh", "pull-kc", "served")))
+            if bh is None:
+                if os.path.exists(bhp):
+                    os.remove(bhp)
+            else:
+                with open(bhp, "w") as fh:
+                    fh.write(bh)
 
         def readme_arm(label, must_fire, expect=None, **over):
             nonlocal cases
@@ -955,6 +965,44 @@ def self_test():
         readme_arm("served paragraph with an empty apiVersion (VOID, not a dash finding)",
                    True, expect="gone or reshaped",
                    served=parts_ok["served"].replace("0-17-4", ""))
+        # baremetal-host's own README paragraph, checked against its own Chart.yaml.
+        readme_arm("baremetal-host README paragraph agreeing with its chart (control)", False,
+                   bh=bh_ok)
+        readme_arm("baremetal-host README paragraph naming 0.6.3 against a chart at 0.8.1",
+                   True, expect="charts/baremetal-host/Chart.yaml ships 0.8.1",
+                   bh=bh_ok.replace("0.8.1", "0.6.3").replace("v0-8-1", "v0-6-3"))
+        readme_arm("baremetal-host README apiVersion not its version dashed", True,
+                   expect="dots turned to dashes", bh=bh_ok.replace("v0-8-1", "v0-8-2"))
+        readme_arm("baremetal-host README paragraph deleted (VOID)", True,
+                   expect="gone or reshaped", bh="")
+        readme_arm("baremetal-host README paragraph reshaped past the regex (VOID)", True,
+                   expect="gone or reshaped", bh=bh_ok.replace("*is*", "is"))
+        scoped = ("On core-provider 2.13.85 and later a short grace\n"
+                  "period applies first; at the pinned version there is none.\n")
+        readme_arm("scoped grace claim naming its version (control)", False,
+                   served=parts_ok["served"] + scoped, bh=bh_ok + scoped)
+        uncond = "Old versions are removed after a grace period.\n"
+        stale = ("After a grace period applies first; at the pinned version (2.13.65)\n"
+                 "there is none.\n")
+        for lbl, txt in (("scoping clause cut, only the pinned 2.13.65 left", stale),
+                         ("naming only 2.13.84, just below the floor",
+                          scoped.replace("2.13.85", "2.13.84")),
+                         ("naming 2.13.9 (below 2.13.85 numerically, above as a string)",
+                          scoped.replace("2.13.85", "2.13.9"))):
+            readme_arm(f"kubernetes-cluster README, grace {lbl}", True,
+                       expect="without naming a core-provider version",
+                       served=parts_ok["served"] + txt)
+            readme_arm(f"baremetal-host README, grace {lbl}", True,
+                       expect="without naming a core-provider version", bh=bh_ok + txt)
+        readme_arm("grace naming a version above the floor (2.14.0) passes", False,
+                   served=parts_ok["served"] + scoped.replace("2.13.85", "2.14.0"))
+        readme_arm("kubernetes-cluster README with an unconditional grace claim", True,
+                   expect="without naming a core-provider version",
+                   served=parts_ok["served"] + uncond)
+        readme_arm("baremetal-host README with an unconditional grace claim", True,
+                   expect="without naming a core-provider version", bh=bh_ok + uncond)
+        readme_arm("baremetal-host README file absent (VOID, not a pass)", True,
+                   expect="cannot be read", bh=None)
         # The self-contradiction itself: pin and paragraph disagree. It must be
         # reported as a contradiction, not only as a mismatch -- assert the message.
         readme(**{"pull-kc": parts_ok["pull-kc"].replace("0.17.4", "0.15.3")})
@@ -1095,9 +1143,9 @@ def check_readme_child_version(root=None):
     paragraph that named 0.17.4 correctly -- which is why nobody saw.
 
     The messages state only what this check reads: a number in the README against
-    a number in Chart.yaml. What Krateo does with a registered version (whether an
-    earlier one stops being served) is NOT observed here and is contested in the
-    maintainer's own records; do not add it back to a message.
+    a number in Chart.yaml. What Krateo does with a registered version is NOT
+    observed here (see #226 for what the core-provider source does); do not add a
+    claim about it to a message.
 
     Every comparison is against the named chart's Chart.yaml -- the single source --
     and never against the _helpers.tpl fallback or against other prose, so two wrong
@@ -1151,15 +1199,80 @@ def check_readme_child_version(root=None):
         if key == "served" and m.group(2) != m.group(1).replace(".", "-"):
             out.append(f"{rel}: {what} says {m.group(1)} is served as v{m.group(2)}, "
                        f"which is not that version with dots turned to dashes.")
+    out += _grace_findings(rel, body)
     if "pull-kc" in found and "served" in found and found["pull-kc"] != found["served"]:
         # Condition only. The serving mechanism (does registering one version stop
-        # the previous being served?) is UNVERIFIED here and contested in the
-        # maintainer's records -- keep every clause below something this check read.
+        # the previous being served?) is not observed here (#226) -- keep every
+        # clause below something this check read.
         out.append(f"{rel}: the Install block pins kubernetes-cluster "
                    f"{found['pull-kc']} while the paragraph below it names "
                    f"{found['served']} as the served apiVersion: one document, two "
                    f"versions, so a reader following it in order cannot be doing what "
                    f"the paragraph describes. Make them name one version.")
+    out += _readme_served_paragraph(root, "baremetal-host", want["baremetal-host"])
+    return out
+
+
+GRACE_FROM = (2, 13, 85)   # first core-provider release with the removal grace window
+
+
+def _grace_findings(rel, body):
+    """A "grace" claim in the served-apiVersion paragraph must name the version it holds from.
+
+    The grace window exists only from core-provider 2.13.85; both READMEs pin an
+    older core-provider in their Requirements table, so an unconditional "after a
+    grace period" contradicts the same file. Each sentence of the paragraph that
+    says "grace" must name a core-provider version >= GRACE_FROM, compared as integer
+    tuples (as strings 2.13.9 would sort above 2.13.85). Naming only an older
+    version, such as the pinned 2.13.65 where there is NO grace, is the same
+    contradiction and is a finding too. Needs the paragraph to exist;
+    its absence is reported by the caller, not here.
+    """
+    m = re.search(r'chart version \*is\* the served apiVersion:.*?(?:\n\s*\n|\Z)', body, re.S)
+    if not m:
+        return []
+    para = " ".join(m.group(0).split())
+    return [f"{rel}: the served-apiVersion paragraph mentions a grace period without "
+            f"naming a core-provider version >= {'.'.join(map(str, GRACE_FROM))}, the "
+            f"version it applies from ({sent.strip()[:80]!r}...): "
+            f"the Requirements table pins an older core-provider, so an unconditional "
+            f"grace claim contradicts the same file."
+            for sent in re.split(r'(?<=\.)\s+', para)
+            if re.search(r'grace', sent, re.I) and not any(
+                tuple(int(n) for n in v) >= GRACE_FROM
+                for v in re.findall(r'(\d+)\.(\d+)\.(\d+)', sent))]
+
+
+def _readme_served_paragraph(root, chart, want):
+    """`charts/<chart>/README.md`'s own "served apiVersion" paragraph vs its Chart.yaml.
+
+    check_readme_child_version first covered only kubernetes-cluster's README, which
+    is how baremetal-host's copy of the paragraph went unchecked. Same rules: value
+    equals Chart.yaml, apiVersion is that value with dots turned to dashes, and a
+    missing or reshaped paragraph is a finding, never a pass.
+    """
+    rel = f"charts/{chart}/README.md"
+    try:
+        with open(os.path.join(root, rel)) as fh:
+            body = fh.read()
+    except OSError:
+        return [f"{rel}: cannot be read -- this check now verifies nothing and must "
+                f"be updated, not deleted"]
+    what = "the \"chart version is the served apiVersion\" paragraph"
+    m = re.search(r'chart version \*is\* the served apiVersion:\s+`([^`]+)`\s+is served as'
+                  r'\s+`composition\.krateo\.io/v([0-9-]+)`', body, re.M)
+    if not m:
+        return [f"{rel}: {what} is gone or reshaped -- this check now verifies "
+                f"nothing about it and must be updated, not deleted"]
+    out = _grace_findings(rel, body)
+    if m.group(1) != want:
+        out.append(f"{rel}: {what} names {chart} {m.group(1)}, but "
+                   f"charts/{chart}/Chart.yaml ships {want}: the README "
+                   f"and the chart disagree about which version this documents. "
+                   f"Update it with the chart.")
+    if m.group(2) != m.group(1).replace(".", "-"):
+        out.append(f"{rel}: {what} says {m.group(1)} is served as v{m.group(2)}, "
+                   f"which is not that version with dots turned to dashes.")
     return out
 
 

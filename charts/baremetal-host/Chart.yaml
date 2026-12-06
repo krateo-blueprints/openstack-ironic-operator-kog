@@ -4,9 +4,9 @@ description: Register, inspect, provision and release a physical server through 
 type: application
 
 # The chart version IS the served composition apiVersion: X.Y.Z is served as
-# composition.krateo.io/vX-Y-Z (dots to dashes). Registering a new version stops the previous one
-# being served, so the kubernetes-cluster blueprint's `lifecycleApiVersion` has to
-# move in the same step -- `make check-examples` fails the build if it does not.
+# composition.krateo.io/vX-Y-Z (dots to dashes). Registering a new version does not unserve
+# the old ones; an old version is removed from the CRD once nothing references it (#226), so
+# the kubernetes-cluster blueprint's `lifecycleApiVersion` has to move to the new version -- `make check-examples` fails the build if it does not.
 # 0.8.0: `ownerProjectId` renders spec.owner, so the node's Ironic `owner` is declared
 # desired state instead of a hand-set value. Adds `owner` to the BaremetalNode CRD, which
 # is why this is a version and not a patch.
