@@ -982,11 +982,25 @@ def self_test():
         readme_arm("scoped grace claim naming its version (control)", False,
                    served=parts_ok["served"] + scoped, bh=bh_ok + scoped)
         uncond = "Old versions are removed after a grace period.\n"
+        stale = ("After a grace period applies first; at the pinned version (2.13.65)\n"
+                 "there is none.\n")
+        for lbl, txt in (("scoping clause cut, only the pinned 2.13.65 left", stale),
+                         ("grace naming only 2.13.84, just below the floor",
+                          scoped.replace("2.13.85", "2.13.84")),
+                         ("grace naming 2.13.9 (below 2.13.85 numerically, above as a string)",
+                          scoped.replace("2.13.85", "2.13.9"))):
+            readme_arm(f"kubernetes-cluster README, grace {lbl}", True,
+                       expect="without naming a core-provider version",
+                       served=parts_ok["served"] + txt)
+            readme_arm(f"baremetal-host README, grace {lbl}", True,
+                       expect="without naming a core-provider version", bh=bh_ok + txt)
+        readme_arm("grace naming a version above the floor (2.14.0) passes", False,
+                   served=parts_ok["served"] + scoped.replace("2.13.85", "2.14.0"))
         readme_arm("kubernetes-cluster README with an unconditional grace claim", True,
-                   expect="without naming the core-provider version",
+                   expect="without naming a core-provider version",
                    served=parts_ok["served"] + uncond)
         readme_arm("baremetal-host README with an unconditional grace claim", True,
-                   expect="without naming the core-provider version", bh=bh_ok + uncond)
+                   expect="without naming a core-provider version", bh=bh_ok + uncond)
         readme_arm("baremetal-host README file absent (VOID, not a pass)", True,
                    expect="cannot be read", bh=None)
         # The self-contradiction itself: pin and paragraph disagree. It must be
@@ -1199,13 +1213,19 @@ def check_readme_child_version(root=None):
     return out
 
 
+GRACE_FROM = (2, 13, 85)   # first core-provider release with the removal grace window
+
+
 def _grace_findings(rel, body):
     """A "grace" claim in the served-apiVersion paragraph must name the version it holds from.
 
     The grace window exists only from core-provider 2.13.85; both READMEs pin an
     older core-provider in their Requirements table, so an unconditional "after a
     grace period" contradicts the same file. Each sentence of the paragraph that
-    says "grace" must carry a x.y.z version number. Needs the paragraph to exist;
+    says "grace" must name a core-provider version >= GRACE_FROM, compared as integer
+    tuples (as strings 2.13.9 would sort above 2.13.85). Naming only an older
+    version, such as the pinned 2.13.65 where there is NO grace, is the same
+    contradiction and is a finding too. Needs the paragraph to exist;
     its absence is reported by the caller, not here.
     """
     m = re.search(r'chart version \*is\* the served apiVersion:.*?(?:\n\s*\n|\Z)', body, re.S)
@@ -1213,11 +1233,14 @@ def _grace_findings(rel, body):
         return []
     para = " ".join(m.group(0).split())
     return [f"{rel}: the served-apiVersion paragraph mentions a grace period without "
-            f"naming the core-provider version it applies from ({sent.strip()[:80]!r}...): "
+            f"naming a core-provider version >= {'.'.join(map(str, GRACE_FROM))}, the "
+            f"version it applies from ({sent.strip()[:80]!r}...): "
             f"the Requirements table pins an older core-provider, so an unconditional "
             f"grace claim contradicts the same file."
             for sent in re.split(r'(?<=\.)\s+', para)
-            if re.search(r'grace', sent, re.I) and not re.search(r'\d+\.\d+\.\d+', sent)]
+            if re.search(r'grace', sent, re.I) and not any(
+                tuple(int(n) for n in v) >= GRACE_FROM
+                for v in re.findall(r'(\d+)\.(\d+)\.(\d+)', sent))]
 
 
 def _readme_served_paragraph(root, chart, want):
