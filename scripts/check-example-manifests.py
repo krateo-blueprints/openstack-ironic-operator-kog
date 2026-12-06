@@ -977,6 +977,16 @@ def self_test():
                    expect="gone or reshaped", bh="")
         readme_arm("baremetal-host README paragraph reshaped past the regex (VOID)", True,
                    expect="gone or reshaped", bh=bh_ok.replace("*is*", "is"))
+        scoped = ("On core-provider 2.13.85 and later a short grace\n"
+                  "period applies first; at the pinned version there is none.\n")
+        readme_arm("scoped grace claim naming its version (control)", False,
+                   served=parts_ok["served"] + scoped, bh=bh_ok + scoped)
+        uncond = "Old versions are removed after a grace period.\n"
+        readme_arm("kubernetes-cluster README with an unconditional grace claim", True,
+                   expect="without naming the core-provider version",
+                   served=parts_ok["served"] + uncond)
+        readme_arm("baremetal-host README with an unconditional grace claim", True,
+                   expect="without naming the core-provider version", bh=bh_ok + uncond)
         readme_arm("baremetal-host README file absent (VOID, not a pass)", True,
                    expect="cannot be read", bh=None)
         # The self-contradiction itself: pin and paragraph disagree. It must be
@@ -1175,6 +1185,7 @@ def check_readme_child_version(root=None):
         if key == "served" and m.group(2) != m.group(1).replace(".", "-"):
             out.append(f"{rel}: {what} says {m.group(1)} is served as v{m.group(2)}, "
                        f"which is not that version with dots turned to dashes.")
+    out += _grace_findings(rel, body)
     if "pull-kc" in found and "served" in found and found["pull-kc"] != found["served"]:
         # Condition only. The serving mechanism (does registering one version stop
         # the previous being served?) is not observed here (#226) -- keep every
@@ -1186,6 +1197,27 @@ def check_readme_child_version(root=None):
                    f"the paragraph describes. Make them name one version.")
     out += _readme_served_paragraph(root, "baremetal-host", want["baremetal-host"])
     return out
+
+
+def _grace_findings(rel, body):
+    """A "grace" claim in the served-apiVersion paragraph must name the version it holds from.
+
+    The grace window exists only from core-provider 2.13.85; both READMEs pin an
+    older core-provider in their Requirements table, so an unconditional "after a
+    grace period" contradicts the same file. Each sentence of the paragraph that
+    says "grace" must carry a x.y.z version number. Needs the paragraph to exist;
+    its absence is reported by the caller, not here.
+    """
+    m = re.search(r'chart version \*is\* the served apiVersion:.*?(?:\n\s*\n|\Z)', body, re.S)
+    if not m:
+        return []
+    para = " ".join(m.group(0).split())
+    return [f"{rel}: the served-apiVersion paragraph mentions a grace period without "
+            f"naming the core-provider version it applies from ({sent.strip()[:80]!r}...): "
+            f"the Requirements table pins an older core-provider, so an unconditional "
+            f"grace claim contradicts the same file."
+            for sent in re.split(r'(?<=\.)\s+', para)
+            if re.search(r'grace', sent, re.I) and not re.search(r'\d+\.\d+\.\d+', sent)]
 
 
 def _readme_served_paragraph(root, chart, want):
@@ -1209,7 +1241,7 @@ def _readme_served_paragraph(root, chart, want):
     if not m:
         return [f"{rel}: {what} is gone or reshaped -- this check now verifies "
                 f"nothing about it and must be updated, not deleted"]
-    out = []
+    out = _grace_findings(rel, body)
     if m.group(1) != want:
         out.append(f"{rel}: {what} names {chart} {m.group(1)}, but "
                    f"charts/{chart}/Chart.yaml ships {want}: the README "

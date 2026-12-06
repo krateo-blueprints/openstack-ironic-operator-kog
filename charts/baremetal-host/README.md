@@ -52,7 +52,9 @@ The chart version *is* the served apiVersion: `0.8.1` is served as
 ones: every chart version stays served, and storage moves to a permissive internal
 `vacuum` version. An old version is instead removed from the CRD once nothing
 references it any more (no other CompositionDefinition, no composition still labelled
-with it, no instance left unaccounted for) after a grace period. Anything that renders
+with it, no instance left unaccounted for). On core-provider 2.13.85 and later a short grace
+period applies first; at the version this blueprint pins (2.13.65) there is none, so
+removal can happen on the first reconcile after a version becomes eligible. Anything that renders
 `BaremetalHost` resources at a pinned apiVersion — the `kubernetes-cluster` blueprint
 does — then fails with `no matches for kind ... in version ...` once that version is
 removed, so move it to the new version before then (#226).
