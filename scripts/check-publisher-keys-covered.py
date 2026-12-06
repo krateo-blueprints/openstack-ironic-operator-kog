@@ -196,90 +196,129 @@ def self_test():
 
     n = [0]
 
+    # `must` is the WHOLE output of the run, line for line, in order. It used to be
+    # substrings of the joined text, which pinned a message's first words ("DEAD ENTRY:
+    # key=omega is declared but no publisher writes it") and nothing after them, and could
+    # not see a second finding riding along, a missing summary line, or a finding on the
+    # wrong key. Exact list equality fails all three. A case therefore states the
+    # complete set of findings its fixture is supposed to raise.
     def expect(name, code, must, must_not, t, d):
         got, lines = run(t, d)
         text = "\n".join(lines)
         n[0] += 1
-        errs = [] if got == code else ["exit %d != %d" % (got, code)]
-        for s in must:
+        errs = [] if got == code else ["wrong exit: %d != %d" % (got, code)]
+        if got == code:
+            # the exit code is right; only now ask whether it is right FOR THIS REASON
             n[0] += 1
-            if s not in text:
-                errs.append("missing %r" % s)
-        for s in must_not:
+            missing = [m for m in must if m not in lines]
+            extra = [l for l in lines if l not in must]
+            if missing:
+                errs.append("right exit, wrong reason: missing line %r" % missing[0])
+            if extra:
+                errs.append("right exit, wrong reason: unexpected line %r" % extra[0])
+            if not missing and not extra and lines != must:
+                errs.append("right exit, wrong reason: lines are the wanted set in the wrong order")
+        for s_ in must_not:
             n[0] += 1
-            if s in text:
-                errs.append("unexpected %r" % s)
+            if s_ in text:
+                errs.append("unexpected %r" % s_)
         if errs:
             print("SELF-TEST FAIL %s: %s\n%s" % (name, "; ".join(errs), text))
             return 1
         return 0
 
+    def head(w, r, d):
+        return "keys found: template writes=%d reads=%d, contract declares=%d" % (w, r, d)
+
+    PASS = "PASS: the contract and the publishers agree in both directions"
+    UW_GAMMA = "FAIL: UNDECLARED WRITE: key=gamma written by publish-b.sh is not in the contract"
+    DEAD_OMEGA = ("FAIL: DEAD ENTRY: key=omega is declared but no publisher writes it and no "
+                  "reader reads it")
+    NO_TABLE = ("VOID: the contract section has no key table rows -- no reading was taken, "
+                "this is not a pass")
+
     bad = 0
-    bad += expect("agree", 0, ["keys found: template writes=3 reads=2, contract declares=4",
-                               "PASS:"], ["FAIL", "VOID"], tpl, doc(good))
+    bad += expect("agree", 0, [head(3, 2, 4), PASS], ["FAIL", "VOID"], tpl, doc(good))
     bad += expect("undeclared write", 1,
-                  ["UNDECLARED WRITE: key=gamma written by publish-b.sh"],
+                  [head(3, 2, 3), UW_GAMMA],
                   ["DEAD ENTRY", "UNDECLARED READ", "MISMATCH", "VOID"], tpl,
                   doc(good.replace(R_GAMMA, "")))
     bad += expect("undeclared read", 1,
-                  ["UNDECLARED READ: key=delta read by resolve-node-extra.sh"],
+                  [head(3, 2, 3),
+                   "FAIL: UNDECLARED READ: key=delta read by resolve-node-extra.sh is not in "
+                   "the contract"],
                   ["UNDECLARED WRITE", "DEAD ENTRY", "MISMATCH"], tpl,
                   doc(good.replace(R_DELTA, "")))
     bad += expect("dead entry", 1,
-                  ["DEAD ENTRY: key=omega is declared but no publisher writes it"],
+                  [head(3, 2, 5), DEAD_OMEGA],
                   ["UNDECLARED", "MISMATCH"], tpl,
                   doc(good + "| `omega` | `publish-a.sh` | - | no | once |\n"))
     bad += expect("writer mismatch", 1,
-                  ["WRITER MISMATCH: key=gamma contract says publish-a.sh, "
+                  [head(3, 2, 4),
+                   "FAIL: WRITER MISMATCH: key=gamma contract says publish-a.sh, "
                    "template says publish-b.sh"],
                   ["DEAD ENTRY", "READER MISMATCH", "UNDECLARED"], tpl,
                   doc(good.replace(R_GAMMA, R_GAMMA.replace("publish-b", "publish-a"))))
     bad += expect("reader declared but not in code", 1,
-                  ["READER MISMATCH: key=alpha contract says resolve-node-extra.sh, "
+                  [head(3, 2, 4),
+                   "FAIL: READER MISMATCH: key=alpha contract says resolve-node-extra.sh, "
                    "template says None"],
                   ["WRITER MISMATCH", "DEAD ENTRY"], tpl,
                   doc(good.replace(R_ALPHA, R_ALPHA.replace("- | yes", "`resolve-node-extra.sh` | yes"))))
     bad += expect("reader in code but not declared", 1,
-                  ["READER MISMATCH: key=beta contract says None, "
+                  [head(3, 2, 4),
+                   "FAIL: READER MISMATCH: key=beta contract says None, "
                    "template says resolve-node-extra.sh"],
                   ["WRITER MISMATCH", "DEAD ENTRY", "UNDECLARED"], tpl,
                   doc(good.replace(R_BETA, R_BETA.replace("`resolve-node-extra.sh`", "-"))))
+    # TWO findings from one fixture: both must appear, and nothing else (no MISMATCH).
     bad += expect("both directions at once", 1,
-                  ["UNDECLARED WRITE: key=gamma", "DEAD ENTRY: key=omega"],
+                  [head(3, 2, 4), UW_GAMMA, DEAD_OMEGA],
                   ["MISMATCH"], tpl,
                   doc(good.replace(R_GAMMA, "| `omega` | `publish-b.sh` | - | no | once |\n")))
     bad += expect("duplicate key", 1,
-                  ["DUPLICATE KEY: alpha is declared more than once"],
+                  [head(3, 2, 5), "FAIL: DUPLICATE KEY: alpha is declared more than once"],
                   ["DEAD ENTRY", "BAD ROW"], tpl, doc(good + R_ALPHA))
+    # the malformed row is dropped, so alpha then also reads as an undeclared write
     bad += expect("bad secret cell", 1,
-                  ["BAD ROW: key=alpha secret column must be yes or no"],
+                  [head(3, 2, 3),
+                   "FAIL: BAD ROW: key=alpha secret column must be yes or no, got 'maybe'",
+                   "FAIL: UNDECLARED WRITE: key=alpha written by publish-a.sh is not in the contract"],
                   ["DUPLICATE", "VOID"], tpl, doc(good.replace("- | yes", "- | maybe")))
-    bad += expect("comments are neither writes nor reads", 0, ["writes=3 reads=2"],
+    bad += expect("comments are neither writes nor reads", 0, [head(3, 2, 4), PASS],
                   ["commented_write", "commented_read"], tpl, doc(good))
     decoy = ("| Key | Writer | Blade reader | Secret | Writes |\n|-|-|-|-|-|\n"
              "| `zzz` | - | - | no | x |\n\n")
-    bad += expect("decoy table outside the section is ignored", 0, ["declares=4"], ["zzz"],
-                  tpl, decoy + doc(good))
+    bad += expect("decoy table outside the section is ignored", 0, [head(3, 2, 4), PASS],
+                  ["zzz"], tpl, decoy + doc(good))
     bad += expect("table under a #### sub-heading inside the section is found", 0,
-                  ["declares=4"], ["VOID"], tpl,
+                  [head(3, 2, 4), PASS], ["VOID"], tpl,
                   "#### the publisher/receiver contract\n\nprose\n\n#### The key table\n\n"
                   + hdr + good)
     bad += expect("void: table only after a ### heading ended the section", 2,
-                  ["VOID: the contract section has no key table"], ["FAIL", "PASS"], tpl,
+                  [NO_TABLE], ["FAIL", "PASS"], tpl,
                   "#### the publisher/receiver contract\n\n### Next\n\n" + hdr + good)
-    bad += expect("void: empty template", 2, ["VOID: no /extra/<key> write"],
+    bad += expect("void: empty template", 2,
+                  ["VOID: no /extra/<key> write found in the template -- no reading was "
+                   "taken, this is not a pass"],
                   ["FAIL", "PASS"], "", doc(good))
-    bad += expect("void: writes but no reader", 2, ["VOID: no resolve-node-extra.sh <key> read"],
+    bad += expect("void: writes but no reader", 2,
+                  ["VOID: no resolve-node-extra.sh <key> read found in the template -- no "
+                   "reading was taken, this is not a pass"],
                   ["FAIL", "PASS"], tpl.replace("resolve-node-extra.sh", "x.sh"), doc(good))
-    bad += expect("void: no heading", 2, ["VOID: the contract heading"],
+    bad += expect("void: no heading", 2,
+                  ["VOID: the contract heading containing 'the publisher/receiver contract' "
+                   "was found 0 times, need exactly 1 -- no reading was taken, this is not a pass"],
                   ["FAIL", "PASS"], tpl, "#### Something else\n" + hdr + good)
-    bad += expect("void: two headings", 2, ["found 2 times"], ["FAIL", "PASS"], tpl,
-                  doc(good) + doc(good))
+    bad += expect("void: two headings", 2,
+                  ["VOID: the contract heading containing 'the publisher/receiver contract' "
+                   "was found 2 times, need exactly 1 -- no reading was taken, this is not a pass"],
+                  ["FAIL", "PASS"], tpl, doc(good) + doc(good))
     bad += expect("void: heading but no table", 2,
-                  ["VOID: the contract section has no key table"], ["FAIL", "PASS"], tpl,
+                  [NO_TABLE], ["FAIL", "PASS"], tpl,
                   "#### the publisher/receiver contract\n\nprose only\n")
     bad += expect("void: table only inside a code fence", 2,
-                  ["VOID: the contract section has no key table"], ["FAIL", "PASS"], tpl,
+                  [NO_TABLE], ["FAIL", "PASS"], tpl,
                   "#### the publisher/receiver contract\n```\n" + hdr + good + "```\n")
     if bad:
         print("self-test: %d case(s) FAILED (%d assertions made)" % (bad, n[0]))

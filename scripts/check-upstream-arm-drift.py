@@ -240,54 +240,209 @@ if __name__ == "__main__":
         fails = 0
         print("SELF-TEST")
         src = open(os.path.join(root, ARM), encoding="utf-8").read()
+        import contextlib, io
+        total = [0]
+
+        def capture(r):
+            """-> (rc, stripped output lines). Arms assert the TEXT report() printed, not
+            only its exit code: the exit code is shared by every reason to fail (1 is
+            'undeclared drift' but is also what a crash or a different rule would give),
+            so an exit-code arm proves the screen REJECTS, never that it rejected for the
+            reason the arm names."""
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = report(r)
+            return rc, [ln.strip() for ln in buf.getvalue().splitlines()]
+
+        def arm(label, got, want, lines, must, must_not=()):
+            """got/want: exit codes. must: WHOLE lines (stripped) that must be present;
+            must_not: whole lines that must be absent. Reports a wrong exit code and a
+            right exit with the wrong reason as two distinct failures."""
+            total[0] += 1
+            missing = [m for m in must if m.strip() not in lines]
+            present = [m for m in must_not if m.strip() in lines]
+            if got != want:
+                print("  FAIL  %s: wanted exit %d, got %d" % (label, want, got))
+                print("        output: %s" % " | ".join(lines)[:300])
+                return 1
+            if missing:
+                print("  FAIL  %s: right exit, wrong reason: missing line %r" % (label, missing[0][:100]))
+                print("        output: %s" % " | ".join(lines)[:300])
+                return 1
+            if present:
+                print("  FAIL  %s: right exit, wrong reason: unexpected line %r" % (label, present[0][:100]))
+                return 1
+            print("  ok    %s" % label)
+            return 0
+
+        # Lines the report emits, quoted whole. The contradiction COUNT is taken from
+        # audit() rather than typed: the real tree legitimately changes when the fixtures
+        # are resynced, and this screen must not fail on that.
+        def contra(n):
+            return "%d CONTRADICTION(s) -- a fixture value that disagrees with what ships:" % n
+
+        COMPARED = "compared %d fixture(s) against their manifests" % len(FIXTURE_TO_MANIFEST)
+        FAIL_L1 = "FAIL -- the fixtures have drifted from the manifests and NOTHING in the"
+        FAIL_L2 = "file says so. This arm's whole claim is that it carries the real"
+        PASS_NODRIFT = "PASS -- no contradiction between the fixtures and the manifests."
+        VOID_HEAD = "VOID -- cannot compare. Not a pass, not a failure:"
+
+        def tree(arm_text, manifest_xform=None, drop=()):
+            tmpd = tempfile.mkdtemp()
+            os.makedirs(os.path.join(tmpd, os.path.dirname(ARM)), exist_ok=True)
+            os.makedirs(os.path.join(tmpd, "manifests"), exist_ok=True)
+            for _n, _mp in FIXTURE_TO_MANIFEST.items():
+                if _mp in drop:
+                    continue
+                _txt = open(os.path.join(root, _mp), encoding="utf-8").read()
+                if manifest_xform:
+                    _txt = manifest_xform(_txt)
+                open(os.path.join(tmpd, _mp), "w", encoding="utf-8").write(_txt)
+            open(os.path.join(tmpd, ARM), "w", encoding="utf-8").write(arm_text)
+            return tmpd
+
+        tmps = []
         # ARM 1: the real tree, which HAS drift and HAS a dated marker -> PASS
         t, d, v, _n = audit(root)
-        ok = (not v) and d and MARKER.findall(t)
-        print("  %s real tree: %d divergence(s), marker present -> PASS"
-              % ("ok   " if ok else "FAIL ", len(d or [])))
-        fails |= 0 if ok else 1
+        n_real = len(d or [])
+        marks = MARKER.findall(t)
+        rc, ln = capture(root)
+        ok = (not v) and d and marks
+        fails |= arm("real tree: drift + dated marker -> PASS", rc if ok else -1, 0, ln, [
+            COMPARED,
+            "dated divergence marker(s) in the file: %s" % ", ".join(marks),
+            contra(n_real),
+            "PASS -- divergence is declared with a dated marker (%s), so the fixtures are" % marks[0],
+            "an explicitly historical shape rather than a stale copy.",
+        ], must_not=[PASS_NODRIFT, FAIL_L1, VOID_HEAD]) if marks else 1
         # ARM 2: POSITIVE CONTROL -- same drift, marker STRIPPED -> must FAIL
-        tmp = tempfile.mkdtemp()
-        os.makedirs(os.path.join(tmp, os.path.dirname(ARM)), exist_ok=True)
-        os.makedirs(os.path.join(tmp, "manifests"), exist_ok=True)
-        for n, mp in FIXTURE_TO_MANIFEST.items():
-            shutil.copy(os.path.join(root, mp), os.path.join(tmp, mp))
         stripped = MARKER.sub("DIVERGENCE NOT DECLARED", src)
-        open(os.path.join(tmp, ARM), "w", encoding="utf-8").write(stripped)
-        rc = report(tmp)
-        print("  %s POSITIVE CONTROL: marker stripped -> expected 1, got %d"
-              % ("ok   " if rc == 1 else "FAIL ", rc))
-        fails |= 0 if rc == 1 else 1
+        tmp = tree(stripped)
+        tmps.append(tmp)
+        rc, ln = capture(tmp)
+        fails |= arm("POSITIVE CONTROL: marker stripped -> FAIL for undeclared drift", rc, 1, ln, [
+            COMPARED,
+            "dated divergence marker(s) in the file: NONE",
+            contra(n_real),
+            FAIL_L1, FAIL_L2,
+        ], must_not=[VOID_HEAD, PASS_NODRIFT])
         # ARM 2b: THE FIELD-NAME ARM. The same manifests with every `fieldMapping` key
         # renamed back to the deprecated `requestFieldMapping` must yield the IDENTICAL
-        # contradiction count. If it does not, this screen is measuring the field name
+        # contradiction report. If it does not, this screen is measuring the field name
         # rather than the mapping -- which is exactly the bug this arm was added for.
+        # Compared as WHOLE OUTPUT, not as a count: a count is equal when one fabricated
+        # contradiction replaces one real one.
         import re as _re
-        tmp2 = tempfile.mkdtemp()
-        os.makedirs(os.path.join(tmp2, os.path.dirname(ARM)), exist_ok=True)
-        os.makedirs(os.path.join(tmp2, "manifests"), exist_ok=True)
-        open(os.path.join(tmp2, ARM), "w", encoding="utf-8").write(src)
-        for _n, _mp in FIXTURE_TO_MANIFEST.items():
-            _txt = open(os.path.join(root, _mp), encoding="utf-8").read()
-            _txt = _re.sub(r"^(\s*)fieldMapping:(\s*)$", r"\1requestFieldMapping:\2",
-                           _txt, flags=_re.M)
-            open(os.path.join(tmp2, _mp), "w", encoding="utf-8").write(_txt)
-        _t2, _d2, _v2, _n2 = audit(tmp2)
-        _tr, _dr, _vr, _nr = audit(root)
-        same = (not _v2) and (not _vr) and len(_d2 or []) == len(_dr or [])
-        print("  %s field-name arm: deprecated-key copy gives %d contradiction(s), "
-              "current gives %d" % ("ok   " if same else "FAIL ", len(_d2 or []), len(_dr or [])))
+        tmp2 = tree(src, manifest_xform=lambda _t: _re.sub(
+            r"^(\s*)fieldMapping:(\s*)$", r"\1requestFieldMapping:\2", _t, flags=_re.M))
+        tmps.append(tmp2)
+        rc_r, ln_r = capture(root)
+        rc_2, ln_2 = capture(tmp2)
+        total[0] += 1
+        same = ln_r == ln_2 and ln_2 and rc_r == rc_2
+        print("  %s field-name arm: deprecated-key copy gives the identical report "
+              "(%d contradiction(s), %d line(s))" % ("ok   " if same else "FAIL ", n_real, len(ln_2)))
+        if not same:
+            print("        real:       %s" % " | ".join(ln_r)[:300])
+            print("        deprecated: %s" % " | ".join(ln_2)[:300])
         fails |= 0 if same else 1
+        # ARM 2c: the CLEAN branch. Nothing above reaches "no contradiction": every other
+        # arm has drift, so a screen that always reported drift would still pass them all.
+        # Resync a COPY of the Go fixtures to the manifests (drop the four excluded-field
+        # lists, give the ports GET the mapping the manifest has) and strip the marker:
+        # no drift and no marker must be a PASS by the no-drift line, not the marker line.
+        go_ex = '\t\t\tExcludedSpecFields:     []string{"uuid"},\n'
+        go_get = '{Action: "get", Method: "GET", Path: "/v1/ports/{uuid}"},'
+        assert src.count(go_ex) == 4 and src.count(go_get) == 1, "resync fixture did not land"
+        go_get_mapped = ('{Action: "get", Method: "GET", Path: "/v1/ports/{uuid}",\n'
+                         '\t\t\t\t\tFieldMapping: []FieldMapping{{InPath: "uuid", InCustomResource: "status.uuid"}}},')
+        resynced = MARKER.sub("DIVERGENCE NOT DECLARED", src).replace(go_ex, "").replace(go_get, go_get_mapped)
+        tmp3 = tree(resynced)
+        tmps.append(tmp3)
+        rc, ln = capture(tmp3)
+        fails |= arm("CLEAN CONTROL: fixtures resynced, no marker -> PASS by the no-drift line", rc, 0, ln, [
+            COMPARED, "dated divergence marker(s) in the file: NONE", PASS_NODRIFT,
+        ], must_not=[FAIL_L1, VOID_HEAD] + [l for l in ln if "CONTRADICTION" in l])
+
+        # ARM 2d: PLANTED DRIFT, one of each KIND the screen compares, into the CLEAN copy,
+        # asserted row by row. The real tree's contradiction count cannot be pinned (it
+        # changes when the fixtures are resynced, and taking it from audit() makes the arm
+        # agree with whatever the code under test computes), so the count AND the rows are
+        # fixed here by construction: exactly five edits, exactly five rows, each naming
+        # the fixture and field it came from. A comparison that skipped `status`, `ids`,
+        # the verb-presence test or the mapping test would still FAIL the marker-stripped
+        # control above (the real tree has other drift); only this arm sees which one.
+        def row(name, field, fxv, mfv):
+            return ("%-16s %-34s fixture=%-26r manifest=%r" % (name, field, fxv, mfv)).strip()
+        mf_pg = parse_manifest(os.path.join(root, FIXTURE_TO_MANIFEST["portgroups"]))
+        mf_al = parse_manifest(os.path.join(root, FIXTURE_TO_MANIFEST["allocations"]))
+        mf_po = parse_manifest(os.path.join(root, FIXTURE_TO_MANIFEST["ports"]))
+        planted = resynced
+        edits = [
+            # (description, edit)
+            ("ports: re-add excludedSpecFields",
+             lambda t: t.replace('{"ports", &ResourceConfig{\n', '{"ports", &ResourceConfig{\n' + go_ex)),
+            ("portgroups: narrow additionalStatusFields",
+             lambda t: _re.sub(r'(\{"portgroups", &ResourceConfig\{.*?AdditionalStatusFields:\s*\[\]string\{)[^}]*\}',
+                                r'\1"uuid"}', t, count=1, flags=_re.S)),
+            ("allocations: change identifiers",
+             lambda t: _re.sub(r'(\{"allocations", &ResourceConfig\{.*?Identifiers:\s*\[\]string\{)"name"',
+                                r'\1"nm"', t, count=1, flags=_re.S)),
+            ("ports get: map uuid to another field",
+             lambda t: t.replace(go_get_mapped, go_get_mapped.replace("status.uuid", "spec.name"))),
+            ("ports delete: path names a verb the manifest lacks",
+             lambda t: t.replace('{Action: "delete", Method: "DELETE", Path: "/v1/ports/{uuid}"',
+                                 '{Action: "delete", Method: "DELETE", Path: "/v1/ports/{id}"')),
+        ]
+        for what, fn in edits:
+            nxt = fn(planted)
+            assert nxt != planted, "planted edit did not land: " + what
+            planted = nxt
+        tmp7 = tree(planted)
+        tmps.append(tmp7)
+        rc, ln = capture(tmp7)
+        fails |= arm("PLANTED DRIFT: one edit per compared kind -> FAIL with exactly those rows", rc, 1, ln, [
+            contra(5),
+            row("ports", "excluded", ["uuid"], None),
+            row("portgroups", "status", ["uuid"], mf_pg["status"]),
+            row("allocations", "ids", ["nm"], mf_al["ids"]),
+            row("ports", "mapping on get /v1/ports/{uuid}", {"uuid": "spec.name"}, mf_po["verbs"][("get", "/v1/ports/{uuid}")]),
+            row("ports", "verb delete /v1/ports/{id}", "present", "ABSENT from manifest"),
+            FAIL_L1, FAIL_L2,
+        ], must_not=[VOID_HEAD, PASS_NODRIFT])
 
         # ARM 3: VOID CONTROL -- the Go literals gone -> must be VOID, not a pass
-        open(os.path.join(tmp, ARM), "w", encoding="utf-8").write("package x\n// nothing here\n")
-        rc = report(tmp)
-        print("  %s VOID CONTROL: no parseable fixtures -> expected 2, got %d"
-              % ("ok   " if rc == 2 else "FAIL ", rc))
-        fails |= 0 if rc == 2 else 1
+        tmp4 = tree("package x\n// nothing here\n")
+        tmps.append(tmp4)
+        rc, ln = capture(tmp4)
+        fails |= arm("VOID CONTROL: no parseable fixtures -> VOID", rc, 2, ln, [
+            VOID_HEAD,
+            "parsed ZERO fixtures out of %s. Either the Go literals were restructured or the "
+            "parser is wrong; a 'no drift' result from a parser that matched nothing is "
+            "meaningless." % ARM,
+        ], must_not=[PASS_NODRIFT, FAIL_L1])
+        # ARM 3b: a fixture naming a manifest that is not there is VOID too, with ITS reason.
+        gone = "manifests/restdefinition-port.yaml"
+        tmp5 = tree(src, drop=(gone,))
+        tmps.append(tmp5)
+        rc, ln = capture(tmp5)
+        fails |= arm("VOID CONTROL: a fixture's manifest is missing -> VOID", rc, 2, ln, [
+            VOID_HEAD, "fixture 'ports' names %s, which does not exist" % gone,
+        ], must_not=[PASS_NODRIFT, FAIL_L1])
+        # ARM 3c: a fixture the mapping expects but the file lacks is VOID, with ITS reason.
+        nogroups = _re.sub(r'\{"portgroups",\s*&ResourceConfig\{', '{"renamedgroups", &ResourceConfig{', src)
+        assert nogroups != src, "portgroups fixture rename did not land"
+        tmp6 = tree(nogroups)
+        tmps.append(tmp6)
+        rc, ln = capture(tmp6)
+        fails |= arm("VOID CONTROL: an expected fixture is absent from the file -> VOID", rc, 2, ln, [
+            VOID_HEAD, "fixtures present in the mapping but not found in the file: portgroups",
+        ], must_not=[PASS_NODRIFT, FAIL_L1])
+        for _t in tmps:
+            shutil.rmtree(_t, ignore_errors=True)
         if fails:
             print("SELF-TEST FAILED")
             sys.exit(2)
-        print("SELF-TEST: 4/4 assertions passed")
+        print("SELF-TEST: %d/%d assertions passed" % (total[0], total[0]))
         sys.exit(0)
     sys.exit(report(root))
