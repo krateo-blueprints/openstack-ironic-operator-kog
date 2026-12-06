@@ -32,6 +32,30 @@ now COVERED, or that no longer matches any rule, is a FINDING. That is the point
 the file: an exemption that outlives its reason is how a registry starts suppressing
 a real defect.
 
+THE RATCHET (baseline-uncovered-rules.yaml). 322 survivors across 30 screens is a backlog,
+not a regression, and a nightly that is red until the backlog reaches zero is one nobody
+opens. So by default the run fails on survivors ABOVE a per-screen baseline, not on all of
+them. Per screen, never a single total: a total lets a new survivor in one screen hide
+behind a fix in another. The baseline can only SHRINK, enforced three ways:
+  * above baseline, any screen -> RATCHET-EXCEEDED, naming screen, baseline and actual;
+  * below baseline -> RATCHET-SLACK, also a FAILURE (exit 1), and the run prints the whole
+    lowered file as a BASELINE-PROPOSAL. It is not auto-lowered (CI has read-only
+    contents and could not persist it) and it is not a pass: unrecorded slack is room
+    for a later regression to refill unseen, so a fix must be written down;
+  * a commit that RAISES a number fails its own check: `--check-baseline-history` walks
+    every committed version of the file and rejects any per-screen rise (a screen first
+    appearing after the first version must be 0). `--self-test` (in `make check`) runs it
+    on this repo. A shallow clone sees fewer versions and says so.
+THE BASELINE IS ENVIRONMENT-DEPENDENT AND IS BOUND TO ONE. Survivor counts differ between
+machines (mutant W23 survived in GitHub CI and was killed on macOS: filesystem enumeration
+order, see 9c6a322). The file records the `environment` that measured it; the driver
+computes its own (`github-actions` when GITHUB_ACTIONS=true, else `local`) and on a
+mismatch refuses to compare: VOID (exit 2), not a pass, not a fail. So the file is
+produced by CI (the BASELINE-PROPOSAL in the nightly log, with `commit` and `run` noted)
+and judged by CI. Run locally, use `--no-baseline` to get every survivor as a finding.
+VOID OUTRANKS THE RATCHET: a screen that could not be measured is reported VOID, never as
+AT-BASELINE.
+
 OPERATES ON COPIES. Each worker gets its own copy of the tracked tree (plus
 untracked-not-ignored files); the working tree is never written. Copies are removed
 in a `finally`.
@@ -53,6 +77,7 @@ import ast
 import glob
 import os
 import queue
+import re
 import shutil
 import subprocess
 import sys
@@ -63,6 +88,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 DEFAULT_PATTERN = "scripts/check-*.py"
 DEFAULT_EXEMPTIONS = "exemptions-uncovered-rules.yaml"
+DEFAULT_BASELINE = "baseline-uncovered-rules.yaml"
+BASELINE_KEYS = {"environment", "commit", "run", "survivors"}
 ENTRY_KEYS = {"screen", "condition", "function", "reason"}
 
 
@@ -214,7 +241,144 @@ def load_exemptions(path):
     return entries, problems
 
 
-def sweep(root, patterns, exemptions_path, jobs, only, tfactor, out, mutate=None):
+def current_environment():
+    """The environment this run measures in. Counts are only comparable within one."""
+    return "github-actions" if os.environ.get("GITHUB_ACTIONS") == "true" else "local"
+
+
+def parse_baseline(text):
+    """-> dict. Raises ValueError, with the reason, on anything malformed."""
+    import yaml
+    try:
+        doc = yaml.safe_load(text)
+    except yaml.YAMLError as e:
+        raise ValueError("not parseable: %s" % e)
+    if not isinstance(doc, dict) or set(doc) != BASELINE_KEYS:
+        raise ValueError("must be a mapping with exactly the keys %s"
+                         % ", ".join(sorted(BASELINE_KEYS)))
+    env, commit, surv = doc["environment"], doc["commit"], doc["survivors"]
+    if not isinstance(env, str) or not env.strip():
+        raise ValueError("`environment` must be a non-empty string")
+    if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{7,40}", commit):
+        raise ValueError("`commit` must be a 7-40 character lowercase hex string")
+    if not isinstance(surv, dict) or not surv:
+        raise ValueError("`survivors` must be a non-empty mapping of screen -> count")
+    for k, v in surv.items():
+        if not isinstance(k, str) or isinstance(v, bool) or not isinstance(v, int) or v < 0:
+            raise ValueError("`survivors` entry %r: %r is not a non-negative integer" % (k, v))
+    return doc
+
+
+def load_baseline(path):
+    with open(path) as fh:
+        return parse_baseline(fh.read())
+
+
+def judge_baseline(bl, env, counts, unmeasured, filtered, existing):
+    """-> (findings, voids, notes). Pure: the ratchet's whole decision.
+
+    counts: screen basename -> unexempted survivors; unmeasured: basenames that could not
+    be measured; filtered: True when --only narrowed the run; existing: baseline basenames
+    whose screen file exists on disk.
+    """
+    findings, voids, notes = [], [], []
+    if bl["environment"] != env:
+        voids.append("VOID baseline: it was measured in environment %r but this run is %r. "
+                     "Survivor counts are environment-dependent, so they are NOT compared -- "
+                     "this is neither a pass nor a failure. Run it where the baseline was "
+                     "measured, or use --no-baseline." % (bl["environment"], env))
+        return findings, voids, notes
+    for name in sorted(counts):
+        base, n = bl["survivors"].get(name, 0), counts[name]
+        if name in unmeasured:
+            voids.append("VOID %s: unmeasured, not compared to its baseline of %d" % (name, base))
+        elif n > base:
+            findings.append("RATCHET-EXCEEDED %s: baseline %d, actual %d (+%d new survivor(s)%s)"
+                            % (name, base, n, n - base,
+                               "" if name in bl["survivors"] else "; not in the baseline file"))
+        elif n < base:
+            findings.append("RATCHET-SLACK %s: baseline %d, actual %d -- the baseline is NOT "
+                            "auto-lowered and slack is not a pass: record the lower number"
+                            % (name, base, n))
+        else:
+            notes.append("AT-BASELINE %s: %d" % (name, n))
+    if not filtered:
+        for name in sorted(set(bl["survivors"]) - set(counts)):
+            why = ("the screen was not swept by this pattern" if name in existing
+                   else "the screen no longer exists")
+            findings.append("RATCHET-STALE-ENTRY %s: in the baseline (%d) but %s -- delete the "
+                            "entry" % (name, bl["survivors"][name], why))
+    return findings, voids, notes
+
+
+def render_baseline(env, commit, run, counts):
+    return ("environment: %s\ncommit: %s\nrun: %s\nsurvivors:\n%s"
+            % (env, commit, run, "".join("  %s: %d\n" % (k, counts[k]) for k in sorted(counts))))
+
+
+def find_raises(versions):
+    """versions: [(label, {screen: n})] oldest first -> problems. A number may only fall."""
+    problems, lowest = [], {}
+    for i, (label, surv) in enumerate(versions):
+        for name in sorted(surv):
+            n = surv[name]
+            if name in lowest:
+                if n > lowest[name][0]:
+                    problems.append("BASELINE-RAISED %s: lowest earlier value %d (%s), now %d (%s)"
+                                    % (name, lowest[name][0], lowest[name][1], n, label))
+            elif i > 0 and n > 0:
+                problems.append("BASELINE-RAISED %s: new entry with %d survivor(s) in %s, after "
+                                "the first version -- a new screen starts at 0"
+                                % (name, n, label))
+            if name not in lowest or n < lowest[name][0]:
+                lowest[name] = (n, label)
+    return problems
+
+
+def baseline_versions(root, rel):
+    """-> (versions, shallow, skipped). Every committed version of `rel`, then the working copy."""
+    def git(*a):
+        return subprocess.run(["git", "-C", root] + list(a), capture_output=True, text=True)
+    shas = git("log", "--reverse", "--format=%H", "--", rel).stdout.split()
+    versions, skipped = [], []
+    for sha in shas:
+        try:
+            versions.append((sha[:7], parse_baseline(git("show", "%s:%s" % (sha, rel)).stdout)
+                             ["survivors"]))
+        except ValueError as e:
+            skipped.append("%s: %s" % (sha[:7], e))
+    path = os.path.join(root, rel)
+    if os.path.exists(path):
+        cur = load_baseline(path)["survivors"]
+        if not versions or versions[-1][1] != cur:
+            versions.append(("working tree", cur))
+    shallow = git("rev-parse", "--is-shallow-repository").stdout.strip() == "true"
+    return versions, shallow, skipped
+
+
+def check_baseline_history(root, rel, out):
+    """Print the verdict on the file's history; -> exit code. A rise is a failure."""
+    if not shutil.which("git") or not os.path.exists(os.path.join(root, ".git")):
+        out("MISSING DEPENDENCY: git history for %s" % rel)
+        return 3
+    try:
+        versions, shallow, skipped = baseline_versions(root, rel)
+    except (OSError, ValueError) as e:
+        out("MISSING DEPENDENCY: baseline unreadable: %s" % e)
+        return 3
+    for sk in skipped:
+        out("SKIPPED-VERSION %s" % sk)
+    problems = find_raises(versions)
+    for pr in problems:
+        out(pr)
+    out("BASELINE-HISTORY: %d version(s) of %s checked%s, %d raise(s)"
+        % (len(versions), rel, " (SHALLOW clone: older versions are not visible)" if shallow
+           else "", len(problems)))
+    return 1 if problems else 0
+
+
+def sweep(root, patterns, exemptions_path, jobs, only, tfactor, out, mutate=None,
+          baseline=None, environment=None):
     """Run the sweep; print the report to `out`; return the exit code."""
     root = os.path.abspath(root)
     mutate = mutate or apply_mutation
@@ -237,6 +401,16 @@ def sweep(root, patterns, exemptions_path, jobs, only, tfactor, out, mutate=None
     except Exception as e:  # yaml.YAMLError and friends
         out("MISSING DEPENDENCY: exemptions registry unparseable: %s" % e)
         return 3
+    bl = None
+    if baseline is not None:
+        try:
+            bl = load_baseline(os.path.join(root, baseline))
+        except OSError as e:
+            out("MISSING DEPENDENCY: baseline unreadable: %s" % e)
+            return 3
+        except ValueError as e:
+            out("MISSING DEPENDENCY: baseline malformed: %s" % e)
+            return 3
 
     screens = sorted({os.path.relpath(p, root) for pat in patterns
                       for p in glob.glob(os.path.join(root, pat))})
@@ -244,6 +418,7 @@ def sweep(root, patterns, exemptions_path, jobs, only, tfactor, out, mutate=None
         screens = [s for s in screens if only in os.path.basename(s)]
 
     findings, voids, exempt_lines, report = [], [], [], []
+    unmeasured = set()   # basenames the ratchet must not call "unchanged"
     for p in reg_problems:
         findings.append("MALFORMED-EXEMPTION %s" % p)
 
@@ -275,12 +450,13 @@ def sweep(root, patterns, exemptions_path, jobs, only, tfactor, out, mutate=None
             except SyntaxError as e:
                 rules[s] = []
                 voids.append("VOID %s: does not parse (%s)" % (s, e))
+                unmeasured.add(os.path.basename(s))
 
-        def baseline(s):
+        def unmutated_run(s):
             return with_copy(lambda d: run_selftest(d, s, 900))
 
         with ThreadPoolExecutor(max_workers=jobs) as ex:
-            for s, res in zip(screens, ex.map(baseline, screens)):
+            for s, res in zip(screens, ex.map(unmutated_run, screens)):
                 base[s] = res
 
         tasks = []
@@ -290,6 +466,7 @@ def sweep(root, patterns, exemptions_path, jobs, only, tfactor, out, mutate=None
                 tail = " ".join(text.split())[-160:]
                 voids.append("VOID %s: baseline --self-test does not pass on the UNMUTATED "
                              "copy (rc=%s: %s)" % (s, rc, tail))
+                unmeasured.add(os.path.basename(s))
                 continue
             for r in rules[s]:
                 tasks.append((s, r))
@@ -330,6 +507,7 @@ def sweep(root, patterns, exemptions_path, jobs, only, tfactor, out, mutate=None
         status[(s, r.off)] = st
         if st == "void":
             c["void"] += 1
+            unmeasured.add(os.path.basename(s))
             voids.append("VOID %s:%d: mutation did not land (%s): %s" % (s, r.line, why, r.cond))
             continue
         c["landed"] += 1
@@ -339,6 +517,7 @@ def sweep(root, patterns, exemptions_path, jobs, only, tfactor, out, mutate=None
     for s in screens:
         c = per[s]
         if c["landed"] and not c["killed"]:
+            unmeasured.add(os.path.basename(s))
             voids.append("VOID %s: %d mutants landed and NONE was killed -- the self-test "
                          "cannot be shown to detect anything" % (s, c["landed"]))
         report.append("%s: attempted %d, landed %d, killed %d, survivors %d, void %d"
@@ -377,9 +556,23 @@ def sweep(root, patterns, exemptions_path, jobs, only, tfactor, out, mutate=None
                 exempted.add((s, r.off))
                 exempt_lines.append("EXEMPT %s:%d: %s -- %s" % (s, r.line, r.cond, e["reason"]))
 
+    counts = {os.path.basename(s): 0 for s in screens}
     for s, r in survivors:
         if (s, r.off) not in exempted:
-            findings.append("SURVIVOR %s:%d: %s" % (s, r.line, r.cond))
+            counts[os.path.basename(s)] += 1
+            line = "SURVIVOR %s:%d: %s" % (s, r.line, r.cond)
+            if bl is None:
+                findings.append(line)
+            else:
+                exempt_lines.append(line)   # listed, but only the ratchet decides
+
+    ratchet, notes = [], []
+    env = environment or current_environment()
+    if bl is not None:
+        existing = {n for n in bl["survivors"]
+                    if os.path.exists(os.path.join(root, "scripts", n))}
+        ratchet, rvoids, notes = judge_baseline(bl, env, counts, unmeasured, bool(only), existing)
+        voids += rvoids
 
     landed = sum(c["landed"] for c in per.values())
     if landed == 0:
@@ -389,12 +582,24 @@ def sweep(root, patterns, exemptions_path, jobs, only, tfactor, out, mutate=None
     # VOIDs are all computed above, BEFORE the verdict is chosen.
     for line in report:
         out(line)
-    for line in exempt_lines + sorted(set(findings)) + voids:
+    if bl is not None:
+        out("BASELINE: environment %s, measured at %s, run %s; this run is environment %s at %s"
+            % (bl["environment"], bl["commit"], bl["run"], env, _head(root)))
+    for line in exempt_lines + notes + sorted(set(findings)) + ratchet + voids:
         out(line)
-    out("TOTAL: %d screens, %d landed, %d survivors (%d exempt), %d stale/malformed, %d void"
+    if ratchet and all(x.startswith("RATCHET-SLACK") for x in ratchet) \
+            and not voids and not only:
+        out("BASELINE-PROPOSAL (every number is <= the current one; commit this over %s, "
+            "from this environment's run):" % baseline)
+        for line in render_baseline(env, _head(root, True),
+                                    os.environ.get("GITHUB_RUN_ID", "local"),
+                                    counts).splitlines():
+            out("  | " + line)
+    out("TOTAL: %d screens, %d landed, %d survivors (%d exempt), %d stale/malformed, %d void%s"
         % (len(screens), landed, len(survivors), len(exempted),
-           sum(1 for f in findings if not f.startswith("SURVIVOR")), len(voids)))
-    if findings:
+           sum(1 for f in findings if not f.startswith("SURVIVOR")), len(voids),
+           "" if bl is None else ", %d ratchet" % len(ratchet)))
+    if findings or ratchet:
         out("VERDICT: FINDINGS (exit 1)" + (" -- and VOID items above mean the sweep is also "
                                             "incomplete" if voids else ""))
         return 1
@@ -403,6 +608,12 @@ def sweep(root, patterns, exemptions_path, jobs, only, tfactor, out, mutate=None
         return 2
     out("VERDICT: CLEAN (exit 0)")
     return 0
+
+
+def _head(root, full=False):
+    r = subprocess.run(["git", "-C", root, "rev-parse", "HEAD"], capture_output=True, text=True)
+    sha = r.stdout.strip()
+    return (sha if full else sha[:7]) if r.returncode == 0 and sha else "unknown"
 
 
 # ------------------------------------------------------------------ self-test
@@ -508,7 +719,7 @@ def self_test():
     me = os.path.abspath(__file__)
 
     def run(screens, exemptions=None, raw_exemptions=None, registry=True, args=(),
-            mkdirs=(), env=None):
+            mkdirs=(), env=None, baseline=None):
         d = tempfile.mkdtemp(prefix="sweep-selftest-")
         try:
             os.makedirs(os.path.join(d, "scripts"))
@@ -528,8 +739,15 @@ def self_test():
                     fh.write(text)
             for m in mkdirs:
                 os.makedirs(os.path.join(d, m))
+            if baseline is None:
+                bargs = ["--no-baseline"]
+            else:
+                bargs = ["--baseline", "bl.yaml"]
+                if baseline is not False:   # False: the file is deliberately absent
+                    with open(os.path.join(d, "bl.yaml"), "w") as fh:
+                        fh.write(baseline)
             r = subprocess.run([sys.executable, "-I", me, "--root", d,
-                                "--exemptions", "reg.yaml", "--jobs", "1"] + list(args),
+                                "--exemptions", "reg.yaml", "--jobs", "1"] + bargs + list(args),
                                capture_output=True, text=True, env=env)
             tree = {}
             for nm in screens:
@@ -739,7 +957,8 @@ def self_test():
                 fh.write("ignored.txt\n")
             subprocess.run(["git", "init", "-q"], cwd=d, check=True)
             r = subprocess.run([sys.executable, "-I", me, "--root", d, "--exemptions",
-                                "reg.yaml", "--jobs", "1"], capture_output=True, text=True)
+                                "reg.yaml", "--jobs", "1", "--no-baseline"],
+                               capture_output=True, text=True)
             check("git-arm: sweeps a git root (untracked-not-ignored files included), finds the "
                   "planted survivor", r.returncode == 1 and survivor in r.stdout.splitlines(),
                   "rc=%s %r" % (r.returncode, r.stdout))
@@ -797,6 +1016,224 @@ def self_test():
           any(x.startswith("VOID exemption check-synth.py: n > 100 -- cannot be judged")
               for x in ls) and not [x for x in ls if x.startswith(("STALE", "EXEMPT"))],
           repr(ls))
+
+    # ---- the ratchet. Environment is pinned through GITHUB_ACTIONS so a local run and CI
+    # judge the same arms the same way; the mismatch arm flips it on purpose.
+    ci = dict(os.environ, GITHUB_ACTIONS="true")
+    nonci = {k: v for k, v in os.environ.items() if k != "GITHUB_ACTIONS"}
+    SHA = "0123456789abcdef0123456789abcdef01234567"
+
+    def bl(n, env="github-actions", extra=""):
+        return ("environment: %s\ncommit: %s\nrun: 7\nsurvivors:\n  check-synth.py: %s\n%s"
+                % (env, SHA, n, extra))
+
+    def ratchet_lines(ls):
+        return [x for x in ls if x.startswith(("RATCHET", "AT-BASELINE"))]
+
+    # equal -> exit 0, and it says AT-BASELINE rather than saying nothing
+    rc, ls, _ = run({"check-synth.py": SYNTH_UNCOVERED}, baseline=bl(1), env=ci)
+    check("ratchet-arm (equal): exit 0, the survivor is listed but is not a finding",
+          rc == 0 and "AT-BASELINE check-synth.py: 1" in ls and survivor in ls
+          and "VERDICT: CLEAN (exit 0)" in ls
+          and not [x for x in ls if x.startswith("RATCHET")], "rc=%s %r" % (rc, ls))
+    check("ratchet-arm (equal): the BASELINE line names its commit and environment",
+          "BASELINE: environment github-actions, measured at %s, run 7; this run is environment "
+          "github-actions at unknown" % SHA in ls, repr([x for x in ls if x.startswith("BASELINE")]))
+
+    # above -> non-zero, naming screen, baseline and actual
+    rc, ls, _ = run({"check-synth.py": SYNTH_UNCOVERED}, baseline=bl(0), env=ci)
+    check("ratchet-arm (above): exit 1 and the line carries screen, baseline 0 and actual 1",
+          rc == 1 and ratchet_lines(ls) == [
+              "RATCHET-EXCEEDED check-synth.py: baseline 0, actual 1 (+1 new survivor(s))"]
+          and "VERDICT: CLEAN (exit 0)" not in ls, "rc=%s %r" % (rc, ls))
+    rc, ls, _ = run({"check-synth.py": SYNTH_UNCOVERED, "check-new.py": SYNTH_UNCOVERED},
+                    baseline=bl(1), env=ci)
+    check("ratchet-arm (a screen missing from the baseline starts at 0)",
+          rc == 1 and "RATCHET-EXCEEDED check-new.py: baseline 0, actual 1 (+1 new survivor(s); "
+          "not in the baseline file)" in ls and "AT-BASELINE check-synth.py: 1" in ls,
+          "rc=%s %r" % (rc, ls))
+
+    # per screen: a fix in one screen must not hide a regression in another
+    rc, ls, _ = run({"check-synth.py": SYNTH_UNCOVERED, "check-other.py": SYNTH_COVERED},
+                    baseline=bl(0, extra="  check-other.py: 1\n"), env=ci)
+    check("ratchet-arm (per screen): a fix in one screen does not offset a regression in another",
+          rc == 1 and "RATCHET-EXCEEDED check-synth.py: baseline 0, actual 1 (+1 new survivor(s))"
+          in ls and any(x.startswith("RATCHET-SLACK check-other.py: baseline 1, actual 0") for x in ls),
+          "rc=%s %r" % (rc, ls))
+
+    # below -> FAILS, says it is not auto-lowered, and proposes the lowered file
+    rc, ls, _ = run({"check-synth.py": SYNTH_COVERED}, baseline=bl(1), env=ci)
+    slack = [x for x in ls if x.startswith("RATCHET-SLACK")]
+    check("ratchet-arm (below): exit 1, says baseline 1 actual 0 and NOT auto-lowered",
+          rc == 1 and len(slack) == 1 and slack[0].startswith(
+              "RATCHET-SLACK check-synth.py: baseline 1, actual 0 -- the baseline is NOT "
+              "auto-lowered"), "rc=%s %r" % (rc, ls))
+    check("ratchet-arm (below): prints the lowered baseline as a proposal",
+          "BASELINE-PROPOSAL (every number is <= the current one; commit this over bl.yaml, "
+          "from this environment's run):" in ls and "  |   check-synth.py: 0" in ls
+          and "  | environment: github-actions" in ls, repr(ls))
+    rc, ls, _ = run({"check-synth.py": SYNTH_UNCOVERED, "check-other.py": SYNTH_COVERED},
+                    baseline=bl(0, extra="  check-other.py: 1\n"), env=ci)
+    check("ratchet-arm (no proposal while any screen is above baseline)",
+          not [x for x in ls if x.startswith("BASELINE-PROPOSAL")], repr(ls))
+
+    # VOID outranks the ratchet: an unmeasured screen is never "at baseline"
+    rc, ls, _ = run({"check-synth.py": SYNTH_BROKEN_BASELINE}, baseline=bl(0), env=ci)
+    check("void-arm (ratchet): an unmeasurable screen is VOID, never AT-BASELINE, exit 2",
+          rc == 2 and "VOID check-synth.py: unmeasured, not compared to its baseline of 0" in ls
+          and not [x for x in ls if x.startswith("AT-BASELINE")]
+          and "VERDICT: CLEAN (exit 0)" not in ls, "rc=%s %r" % (rc, ls))
+    rc, ls, _ = run({"check-synth.py": SYNTH_DEAD}, baseline=bl(1), env=ci)
+    check("void-arm (ratchet): a dead instrument at its baseline count is VOID, not unchanged",
+          rc != 0 and "VOID check-synth.py: unmeasured, not compared to its baseline of 1" in ls
+          and not [x for x in ls if x.startswith("AT-BASELINE")], "rc=%s %r" % (rc, ls))
+    rc, ls, _ = run({"check-synth.py": SYNTH_COVERED}, baseline=bl(1), env=ci,
+                    args=["--only", "nomatch"])
+    check("void-arm (ratchet): a run that matched no screen is VOID, not at baseline",
+          rc == 2 and not [x for x in ls if x.startswith("AT-BASELINE")], "rc=%s %r" % (rc, ls))
+
+    # environment: a baseline measured elsewhere is not compared
+    rc, ls, _ = run({"check-synth.py": SYNTH_UNCOVERED}, baseline=bl(0), env=nonci)
+    check("env-arm (mismatch): VOID naming both environments, exit 2, no verdict on the counts",
+          rc == 2 and any(x.startswith("VOID baseline: it was measured in environment "
+                                       "'github-actions' but this run is 'local'") for x in ls)
+          and not ratchet_lines(ls), "rc=%s %r" % (rc, ls))
+    rc, ls, _ = run({"check-synth.py": SYNTH_COVERED}, baseline=bl(5, env="local"), env=ci)
+    check("env-arm (mismatch, the other direction): VOID, exit 2",
+          rc == 2 and any(x.startswith("VOID baseline:") for x in ls) and not ratchet_lines(ls),
+          "rc=%s %r" % (rc, ls))
+
+    # stale baseline entries: a deleted screen's number must be deleted too
+    rc, ls, _ = run({"check-synth.py": SYNTH_UNCOVERED}, baseline=bl(1, extra="  check-gone.py: 3\n"),
+                    env=ci)
+    check("ratchet-arm (stale entry): a baseline row for a missing screen is a finding",
+          rc == 1 and "RATCHET-STALE-ENTRY check-gone.py: in the baseline (3) but the screen no "
+          "longer exists -- delete the entry" in ls, "rc=%s %r" % (rc, ls))
+    rc, ls, _ = run({"check-synth.py": SYNTH_UNCOVERED, "check-other.py": SYNTH_COVERED},
+                    baseline=bl(1, extra="  check-other.py: 0\n"), env=ci,
+                    args=["--only", "synth"])
+    check("ratchet-arm (--only): the screens it skipped are not called stale",
+          rc == 0 and not [x for x in ls if "STALE" in x], "rc=%s %r" % (rc, ls))
+    rc, ls, _ = run({"check-synth.py": SYNTH_UNCOVERED, "check-other.py": SYNTH_COVERED},
+                    baseline=bl(1, extra="  check-other.py: 0\n"), env=ci,
+                    args=["--pattern", "scripts/check-synth.py"])
+    check("ratchet-arm (pattern skipped a baselined screen): a finding saying it was not swept",
+          rc == 1 and "RATCHET-STALE-ENTRY check-other.py: in the baseline (0) but the screen "
+          "was not swept by this pattern -- delete the entry" in ls, "rc=%s %r" % (rc, ls))
+
+    # a malformed or absent baseline is exit 3, never a pass
+    for label, text, needle in (
+            ("missing file", False, "MISSING DEPENDENCY: baseline unreadable"),
+            ("unparseable", "survivors: [\n", "MISSING DEPENDENCY: baseline malformed: not parseable"),
+            ("wrong keys", "survivors: {a: 1}\n", "MISSING DEPENDENCY: baseline malformed: must be "
+                                                  "a mapping with exactly the keys"),
+            ("bad commit", bl(0).replace(SHA, "HEAD"), "`commit` must be a 7-40 character"),
+            ("negative count", bl(-1), "is not a non-negative integer"),
+            ("boolean count", bl("true"), "is not a non-negative integer"),
+            ("empty environment", bl(0, env='""'), "`environment` must be a non-empty string"),
+            ("empty survivors", bl(0).replace("  check-synth.py: 0\n", "").replace(
+                "survivors:", "survivors: {}"), "`survivors` must be a non-empty mapping")):
+        rc, ls, _ = run({"check-synth.py": SYNTH_COVERED}, baseline=text, env=ci)
+        check("exit3-arm (baseline %s): exit 3, names why, never 0" % label,
+              rc == 3 and any(needle in x for x in ls), "rc=%s %r" % (rc, ls))
+
+    # ---- a RAISED baseline must fail its own check (the safeguard: raisable == mute button)
+    versions = [("a1", {"x.py": 4, "y.py": 2}), ("b2", {"x.py": 3, "y.py": 2}),
+                ("c3", {"x.py": 3, "y.py": 0})]
+    check("raise-arm (pure): a monotone history has no problem", find_raises(versions) == [],
+          repr(find_raises(versions)))
+    check("raise-arm (pure): a rise is named with screen, the lowest earlier value and the new one",
+          find_raises(versions + [("d4", {"x.py": 4, "y.py": 0})])
+          == ["BASELINE-RAISED x.py: lowest earlier value 3 (b2), now 4 (d4)"],
+          repr(find_raises(versions + [("d4", {"x.py": 4, "y.py": 0})])))
+    check("raise-arm (pure): a rise back to the ORIGINAL value after a fall is still a rise",
+          len(find_raises(versions + [("d4", {"x.py": 3, "y.py": 2})])) == 1)
+    check("raise-arm (pure): a screen first appearing after v1 above 0 is a raise",
+          find_raises([("a1", {"x.py": 1}), ("b2", {"x.py": 1, "z.py": 2})])
+          == ["BASELINE-RAISED z.py: new entry with 2 survivor(s) in b2, after the first version "
+              "-- a new screen starts at 0"])
+    check("raise-arm (pure): a new screen at 0 is allowed",
+          find_raises([("a1", {"x.py": 1}), ("b2", {"x.py": 1, "z.py": 0})]) == [])
+    check("raise-arm (pure): deleting an entry and re-adding it higher is still a raise",
+          len(find_raises([("a1", {"x.py": 1}), ("b2", {"y.py": 0}), ("c3", {"x.py": 2})])) == 1)
+    check("raise-arm (pure): the FIRST version may hold any number",
+          find_raises([("a1", {"x.py": 99})]) == [])
+
+    if shutil.which("git"):
+        d = tempfile.mkdtemp(prefix="sweep-selftest-")
+        genv = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t",
+                    GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
+
+        def git(*a):
+            subprocess.run(["git", "-C", d] + list(a), check=True, capture_output=True, env=genv)
+
+        def history(*a):
+            r = subprocess.run([sys.executable, "-I", me, "--root", d, "--baseline", "bl.yaml",
+                                "--check-baseline-history"] + list(a), capture_output=True,
+                               text=True)
+            return r.returncode, r.stdout.splitlines()
+
+        def commit_baseline(n, extra=""):
+            with open(os.path.join(d, "bl.yaml"), "w") as fh:
+                fh.write(bl(n, extra=extra))
+            git("add", "bl.yaml")
+            git("commit", "-q", "-m", "baseline %d" % n)
+        try:
+            git("init", "-q")
+            commit_baseline(3)
+            commit_baseline(2)
+            rc, ls = history()
+            check("raise-arm (git): a history that only falls passes, 2 versions checked",
+                  rc == 0 and ls[-1] == "BASELINE-HISTORY: 2 version(s) of bl.yaml checked, "
+                  "0 raise(s)", "rc=%s %r" % (rc, ls))
+            commit_baseline(3)
+            rc, ls = history()
+            raised = [x for x in ls if x.startswith("BASELINE-RAISED")]
+            check("raise-arm (git): a COMMITTED raise 2 -> 3 fails its own check (exit 1), naming "
+                  "the screen and both numbers",
+                  rc == 1 and len(raised) == 1 and re.fullmatch(
+                      r"BASELINE-RAISED check-synth\.py: lowest earlier value 2 \([0-9a-f]{7}\), "
+                      r"now 3 \([0-9a-f]{7}\)", raised[0]) is not None, "rc=%s %r" % (rc, ls))
+            git("reset", "-q", "--hard", "HEAD~1")
+            with open(os.path.join(d, "bl.yaml"), "w") as fh:
+                fh.write(bl(5))
+            rc, ls = history()
+            check("raise-arm (git): an UNCOMMITTED raise in the working tree fails too",
+                  rc == 1 and any(x.startswith("BASELINE-RAISED check-synth.py: lowest earlier "
+                                               "value 2") and x.endswith("now 5 (working tree)")
+                                  for x in ls), "rc=%s %r" % (rc, ls))
+            git("checkout", "-q", "--", "bl.yaml")
+            commit_baseline(2, extra="  check-new.py: 1\n")
+            rc, ls = history()
+            check("raise-arm (git): a new screen added with survivors fails",
+                  rc == 1 and any(x.startswith("BASELINE-RAISED check-new.py: new entry with 1 "
+                                               "survivor(s)") for x in ls), "rc=%s %r" % (rc, ls))
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+        d = tempfile.mkdtemp(prefix="sweep-selftest-")
+        try:
+            rc, ls = history()
+            check("raise-arm (no git repo): exit 3, never 0",
+                  rc == 3 and ls == ["MISSING DEPENDENCY: git history for bl.yaml"],
+                  "rc=%s %r" % (rc, ls))
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+    else:
+        check("raise-arm (git): git available", False, "git missing; cannot run the history arms")
+
+    # ---- this repo's own committed baseline: valid, and never raised in its history
+    here = os.path.dirname(os.path.dirname(me))
+    try:
+        real = load_baseline(os.path.join(here, DEFAULT_BASELINE))
+        check("baseline-arm (this repo): %s parses and names a CI environment" % DEFAULT_BASELINE,
+              real["environment"] == "github-actions", repr(real["environment"]))
+    except (OSError, ValueError) as e:
+        check("baseline-arm (this repo): %s parses" % DEFAULT_BASELINE, False, str(e))
+    lines = []
+    rc = check_baseline_history(here, DEFAULT_BASELINE, lines.append)
+    check("baseline-arm (this repo): no commit ever raised a number", rc == 0, repr(lines))
+    if "SHALLOW" in " ".join(lines):
+        print("  note: shallow clone -- the history check only saw the versions present")
 
     # ---- the Checker itself can fail. A self-test whose check() cannot fail proves nothing,
     # and these arms must NOT go through Checker.check: sweeping this file mutates that very
@@ -856,14 +1293,25 @@ def main():
                     help="glob under --root (repeatable); default %s" % DEFAULT_PATTERN)
     ap.add_argument("--exemptions", default=DEFAULT_EXEMPTIONS,
                     help="registry path relative to --root")
+    ap.add_argument("--baseline", default=DEFAULT_BASELINE,
+                    help="per-screen survivor baseline relative to --root (default %s)"
+                    % DEFAULT_BASELINE)
+    ap.add_argument("--no-baseline", action="store_true",
+                    help="no ratchet: every non-exempt survivor is a finding")
+    ap.add_argument("--check-baseline-history", action="store_true",
+                    help="fail if any committed version of the baseline raised a number")
     ap.add_argument("--jobs", type=int, default=2)
     ap.add_argument("--only", help="only screens whose basename contains this")
     ap.add_argument("--timeout-factor", type=float, default=4.0)
     a = ap.parse_args()
     if a.selftest:
         return self_test()
+    if a.check_baseline_history:
+        return check_baseline_history(os.path.abspath(a.root), a.baseline,
+                                      lambda s: print(s, flush=True))
     return sweep(a.root, a.pattern or [DEFAULT_PATTERN], a.exemptions, max(1, a.jobs),
-                 a.only, a.timeout_factor, lambda s: print(s, flush=True))
+                 a.only, a.timeout_factor, lambda s: print(s, flush=True),
+                 baseline=None if a.no_baseline else a.baseline)
 
 
 if __name__ == "__main__":
