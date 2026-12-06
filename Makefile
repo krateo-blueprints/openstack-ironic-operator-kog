@@ -855,6 +855,12 @@ check-worker-node-ip:   # the worker's node-ip must honour the subnet mask the b
 	python3 -I scripts/check-worker-node-ip.py --self-test && \
 		python3 -I scripts/check-worker-node-ip.py
 
+check-undeploy-blocked-marker:   # undeploy=true with an empty state lookup must render a marker (#253)
+	# helm `lookup` is empty with no cluster, so plain `helm template` renders the condition.
+	# Asserts the marker by exact text, its ABSENCE when undeploy is false or detached, and
+	# that the marker drives no NodeProvision.
+	python3 -I scripts/check-undeploy-blocked-marker.py
+
 check-publisher-keys:   # the publisher/receiver contract's key table must equal what the publishers send
 	# docs/IMPLEMENTATION.md section 9.25 declares, per node.extra key, its writer and blade
 	# reader. This reads the publishers out of _helpers.tpl (cloud-init write_files, not
@@ -1338,7 +1344,7 @@ sweep-uncovered-rules:
 check-sweep-selftest:   # prove the sweep can find an uncovered rule, and can VOID, before trusting its silence
 	python3 -I scripts/sweep-uncovered-rules.py --self-test
 
-check: check-release-set-selftest check-screen-flags check-go-fmt check-findby-reachability check-upstream-arm-drift check-properties-fixture check-examples check-mapping-sources check-oas-defaults check-path-forms check-schema-warnings-selftest check-blueprints check-restdefinition-shape check-chart-version-moved check-chart-version-form check-chart-renders check-charts-render-something check-release-table check-ingress-docs check-retired-key-instructions check-worker-node-ip check-publisher-keys check-lab-cd-versions check-bmc-passthrough check-policy-override check-spec-update-path check-publisher-scope-selftest check-transition-gates check-arm7-selftest check-committed-credentials check-condition-flap-watcher-selftest check-capture-watch-stream-selftest check-resync-cadence-selftest check-core-provider-upgrade-path check-findby-resolves check-findby-identifier-in-item check-screens-are-wired check-lab-probe-dryrun check-sweep-selftest check-meta-screen-arms   # every standing screen
+check: check-release-set-selftest check-screen-flags check-go-fmt check-findby-reachability check-upstream-arm-drift check-properties-fixture check-examples check-mapping-sources check-oas-defaults check-path-forms check-schema-warnings-selftest check-blueprints check-restdefinition-shape check-chart-version-moved check-chart-version-form check-chart-renders check-charts-render-something check-release-table check-ingress-docs check-retired-key-instructions check-worker-node-ip check-undeploy-blocked-marker check-publisher-keys check-lab-cd-versions check-bmc-passthrough check-policy-override check-spec-update-path check-publisher-scope-selftest check-transition-gates check-arm7-selftest check-committed-credentials check-condition-flap-watcher-selftest check-capture-watch-stream-selftest check-resync-cadence-selftest check-core-provider-upgrade-path check-findby-resolves check-findby-identifier-in-item check-screens-are-wired check-lab-probe-dryrun check-sweep-selftest check-meta-screen-arms   # every standing screen
 	@echo "all standing screens passed"
 
 # check-channel-entry-selftest stood here and went on 2026-11-28 with the release-chart
