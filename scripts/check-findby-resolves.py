@@ -305,6 +305,46 @@ def run(man_dir, oas_dir, out):
     return 0
 
 
+def _flag_arms(arm, summary_re):
+    """The mode-flag rules had NO arm: `check-screen-flags.py` reads this file's SOURCE, and
+    measured 2026-12-06 it stays green when `if _unknown:` is mutated to
+    `if False and (_unknown):` -- the text of the guard is still there. So the behaviour is
+    run here, in a child process. CSCREEN_ST_NESTED stops the child that runs the
+    self-test from spawning children of its own."""
+    import re
+    import subprocess
+    if os.environ.get("CSCREEN_ST_NESTED"):
+        return
+    me = os.path.abspath(__file__)
+    env = dict(os.environ, CSCREEN_ST_NESTED="1")
+
+    def run_child(args):
+        r = subprocess.run([sys.executable, "-I", me] + args, capture_output=True, text=True, env=env)
+        return r.returncode, r.stdout.split("\n"), r.stderr.split("\n")
+
+    for bad in ("--bogus", "--selftset"):
+        rc, out, err = run_child([bad])
+        want = "refusing unrecognised argument(s): " + bad
+        if rc == 64 and want in err:
+            arm("flag: %s is refused, rc 64" % bad, True)
+        elif rc == 64:
+            arm("flag: %s is refused, rc 64" % bad, False,
+                "right exit, wrong reason: no line %r in stderr %r" % (want, err))
+        else:
+            arm("flag: %s is refused, rc 64" % bad, False,
+                "wrong exit: rc=%s (a typo must not run the other mode)" % rc)
+    for spelling in ("--self-test", "--selftest"):
+        rc, out, err = run_child([spelling])
+        ran = [l for l in out if re.match(summary_re, l)]
+        if rc == 0 and len(ran) == 1:
+            arm("flag: %s runs the self-test" % spelling, True)
+        elif rc == 0:
+            arm("flag: %s runs the self-test" % spelling, False,
+                "right exit, wrong reason: no self-test summary line in %r" % ([l for l in out if l][-2:],))
+        else:
+            arm("flag: %s runs the self-test" % spelling, False, "wrong exit: rc=%s" % rc)
+
+
 def self_test():
     import io
     import contextlib
@@ -318,6 +358,36 @@ def self_test():
         buf = []
         rc = run(man, oas, buf.append)
         return rc, "\n".join(buf)
+
+    def verdict(name, want_rc, want_line, rc, txt, prefix=False):
+        """Exit code AND one exact output line. An exit code alone proves the screen
+        rejected the input, never that it rejected it for THIS reason, so a wrong
+        reason is reported as its own failure."""
+        lines = txt.split("\n")
+        hit = (any(l.startswith(want_line) for l in lines) if prefix else want_line in lines)
+        if rc == want_rc and hit and not any(l.startswith("PASS --") for l in lines):
+            case(name, True)
+        elif rc == want_rc:
+            case(name, False, "right exit (rc=%s), wrong reason: line %r not in output; tail=%r"
+                 % (rc, want_line, lines[-4:]))
+        else:
+            case(name, False, "wrong exit: rc=%s want %s" % (rc, want_rc))
+
+    def edit_rd(m, fname, fn):
+        """Load a copied manifest, apply fn to its RestDefinition doc, write it back."""
+        p = os.path.join(m, fname)
+        docs = list(yaml.safe_load_all(open(p, encoding="utf-8")))
+        n = 0
+        for d in docs:
+            if isinstance(d, dict) and d.get("kind") == "RestDefinition":
+                fn(d)
+                n += 1
+        yaml.safe_dump_all(docs, open(p, "w", encoding="utf-8"))
+        return n
+
+    def add_oas(o, fname, path, verb):
+        open(os.path.join(o, fname), "w", encoding="utf-8").write(
+            yaml.safe_dump({"paths": {path: {verb: {}}}}))
 
     man_real, oas_real = os.path.join(REPO, "manifests"), os.path.join(REPO, "oas")
     tmp = tempfile.mkdtemp(prefix="findby-st-")
@@ -346,8 +416,8 @@ def self_test():
         open(p, "w", encoding="utf-8").write(s2)
         rc, txt = go(m, o)
         case("unresolvable findby -> exit 1", rc == 1, "rc=%s" % rc)
-        case("message names the planted path and kind",
-             ("FAIL unresolvable findby: Port: GET " + planted) in txt, txt[-300:])
+        verdict("message names the planted path and kind", 1,
+                "FAIL unresolvable findby: Port: GET " + planted, rc, txt)
 
         # 2b planted NON-findby verb: Port's update path made impossible
         m, o = fresh("plantupd")
@@ -359,8 +429,9 @@ def self_test():
         open(p, "w", encoding="utf-8").write(s2)
         rc, txt = go(m, o)
         case("unresolvable UPDATE verb -> exit 1", rc == 1, "rc=%s" % rc)
-        case("message names kind, action and planted path",
-             "FAIL unresolvable verb: Port: update PATCH /v1/zzzNoSuchPath/{uuid}" in txt, txt[-400:])
+        verdict("message names kind, action and planted path", 1,
+                "FAIL unresolvable verb: Port: update PATCH /v1/zzzNoSuchPath/{uuid} not in ironic-port.yaml",
+                rc, txt)
         case("findby arm unaffected by the update plant", "FAIL unresolvable findby" not in txt)
 
         # 2c clean input: every verb resolves, exact counts
@@ -375,9 +446,9 @@ def self_test():
         s2, n = re.subn(r"(action: update\n\s+method: PATCH\n)\s+path: /v1/ports/\{uuid\}\n", r"\1", s)
         open(p, "w", encoding="utf-8").write(s2)
         rc, txt = go(m, o)
-        case("update verb missing path -> VOID exit 2, not FAIL",
-             n == 1 and rc == 2 and "verb 'update' missing method or path" in txt and "PASS --" not in txt,
-             "n=%d rc=%s" % (n, rc))
+        case("update-missing-path plant applied once", n == 1, "n=%d" % n)
+        verdict("update verb missing path -> VOID exit 2, not FAIL", 2,
+                "VOID: Port: verb 'update' missing method or path (method='PATCH' path=None)", rc, txt)
 
         # 3 kind with no findby -> third outcome, not a finding
         m, o = fresh("nofb")
@@ -398,16 +469,18 @@ def self_test():
         s2, n = re.subn(r"(action: findby\n)\s+method: GET\n", r"\1", s)
         open(p, "w", encoding="utf-8").write(s2)
         rc, txt = go(m, o)
-        case("findby missing method -> VOID exit 2", n == 1 and rc == 2 and "findby missing method or path" in txt,
-             "n=%d rc=%s" % (n, rc))
-        case("VOID text says not a pass", "NOT a pass" in txt and "PASS --" not in txt)
+        case("findby-missing-method plant applied once", n == 1, "n=%d" % n)
+        verdict("findby missing method -> VOID exit 2", 2,
+                "VOID: Port: findby missing method or path (method=None path='/v1/ports')", rc, txt)
+        case("VOID text says not a pass",
+             "VOID -- could not determine; this is NOT a pass" in txt.split("\n") and "PASS --" not in txt)
 
         # 5 unparseable OAS -> VOID
         m, o = fresh("badoas")
         open(os.path.join(o, "ironic-port.yaml"), "w").write("paths: [unclosed\n")
         rc, txt = go(m, o)
-        case("unparseable OAS -> VOID exit 2 naming the file",
-             rc == 2 and "unparseable OAS ironic-port.yaml" in txt, "rc=%s" % rc)
+        verdict("unparseable OAS -> VOID exit 2 naming the file", 2,
+                "VOID: unparseable OAS ironic-port.yaml: ", rc, txt, prefix=True)
 
         # 6 literal vs shape difference surfaces
         m, o = fresh("shape")
@@ -425,8 +498,8 @@ def self_test():
         m, o = fresh("noctl")
         os.remove(os.path.join(o, "ironic-allocation.yaml"))
         rc, txt = go(m, o)
-        case("positive control failing -> VOID exit 2",
-             rc == 2 and "positive control did not resolve" in txt, "rc=%s" % rc)
+        verdict("positive control failing -> VOID exit 2", 2,
+                "VOID: positive control did not resolve to exactly one document", rc, txt)
 
         # 8 misnamed oasPath
         m, o = fresh("misnamed")
@@ -435,10 +508,111 @@ def self_test():
         s2, n = re.subn(r"ironic-port-oas/ironic_port\.yaml", "ironic-portgroup-oas/ironic_portgroup.yaml", s)
         open(p, "w", encoding="utf-8").write(s2)
         rc, txt = go(m, o)
-        case("definition naming the wrong document -> FAIL misnamed",
-             n >= 1 and rc == 1 and "FAIL misnamed oasPath: Port" in txt, "n=%d rc=%s" % (n, rc))
+        case("misnamed plant applied", n >= 1, "n=%d" % n)
+        verdict("definition naming the wrong document -> FAIL misnamed", 1,
+                "FAIL misnamed oasPath: Port: GET /v1/ports resolves in ['ironic-port.yaml'] "
+                "but definition names ironic-portgroup.yaml", rc, txt)
+
+        # ---- rules that had NO arm (found by mutating each `if` to `if False and (...)`)
+        # 9 no OAS documents at all
+        m, o = fresh("noas")
+        for f in os.listdir(o):
+            os.remove(os.path.join(o, f))
+        rc, txt = go(m, o)
+        verdict("empty oas/ -> VOID names the directory", 2, "VOID: no OAS documents in " + o, rc, txt)
+
+        # 10 no restdefinition-*.yaml at all (and the 'zero kinds' line is its OWN void)
+        m, o = fresh("nomanifest")
+        for f in os.listdir(m):
+            if f.startswith("restdefinition-"):
+                os.remove(os.path.join(m, f))
+        rc, txt = go(m, o)
+        verdict("no restdefinition files -> VOID names the directory", 2,
+                "VOID: no restdefinition-*.yaml in " + m, rc, txt)
+        verdict("no kinds -> its own 'zero kinds' VOID, not 'zero verbs'", 2,
+                "VOID: zero kinds: no verb was examined", rc, txt)
+        case("zero-kinds run does not also claim 'zero verbs resolved'",
+             "VOID: zero verbs resolved" not in txt.split("\n"))
+
+        # 11 non-RestDefinition documents in a restdefinition-*.yaml are ignored. Two arms:
+        # a dict of another kind (the `kind != RestDefinition` clause: it would otherwise
+        # surface as a 'no spec.resource.kind' VOID) and a bare scalar (the isinstance
+        # clause: it would otherwise raise, which no assertion can name).
+        m, o = fresh("foreigndoc")
+        p = os.path.join(m, "restdefinition-port.yaml")
+        open(p, "a", encoding="utf-8").write("---\nkind: ConfigMap\nmetadata:\n  name: x\n")
+        rc, txt = go(m, o)
+        case("a ConfigMap document beside a RestDefinition is ignored -> PASS, no VOID",
+             rc == 0 and "VOID" not in txt, "rc=%s tail=%r" % (rc, txt.split("\n")[-3:]))
+        m, o = fresh("scalardoc")
+        p = os.path.join(m, "restdefinition-port.yaml")
+        open(p, "a", encoding="utf-8").write("---\njust a scalar\n")
+        try:
+            rc, txt = go(m, o)
+            case("a scalar document beside a RestDefinition is ignored -> PASS, no VOID",
+                 rc == 0 and "VOID" not in txt, "rc=%s tail=%r" % (rc, txt.split("\n")[-3:]))
+        except AttributeError as e:
+            case("a scalar document beside a RestDefinition is ignored -> PASS, no VOID", False,
+                 "raised instead of skipping: %s" % e)
+
+        # 12 RestDefinition with no spec.resource.kind
+        m, o = fresh("nokind")
+        open(os.path.join(m, "restdefinition-port.yaml"), "a", encoding="utf-8").write(
+            "---\nkind: RestDefinition\nspec:\n  oasPath: x\n")
+        rc, txt = go(m, o)
+        verdict("RestDefinition without resource.kind -> VOID names the file", 2,
+                "VOID: restdefinition-port.yaml: RestDefinition with no spec.resource.kind", rc, txt)
+
+        # 13 oasPath that no configmap mapping carries: its own VOID, not 'not loaded'
+        m, o = fresh("unmapped")
+        edit_rd(m, "restdefinition-port.yaml",
+                lambda d: d["spec"].__setitem__("oasPath", "configmap://openstack/nope-oas/x.yaml"))
+        rc, txt = go(m, o)
+        verdict("oasPath with no configmap mapping -> VOID 'maps to no OAS file'", 2,
+                "VOID: Port: oasPath 'configmap://openstack/nope-oas/x.yaml' maps to no OAS file via "
+                + CMSCRIPT_REL, rc, txt)
+
+        # 14 kind with an empty verbsDescription
+        m, o = fresh("noverbs")
+        edit_rd(m, "restdefinition-port.yaml",
+                lambda d: d["spec"]["resource"].__setitem__("verbsDescription", []))
+        rc, txt = go(m, o)
+        verdict("kind with no verbsDescription -> VOID", 2, "VOID: Port: no verbsDescription entries", rc, txt)
+
+        # 15 two findby declarations on one kind
+        m, o = fresh("twofb")
+
+        def dup(d):
+            v = d["spec"]["resource"]["verbsDescription"]
+            v.append(dict(next(x for x in v if x.get("action") == "findby")))
+        edit_rd(m, "restdefinition-port.yaml", dup)
+        rc, txt = go(m, o)
+        verdict("two findby declarations -> VOID", 2, "VOID: Port: 2 findby declarations", rc, txt)
+
+        # 16 control arms: each control firing is a VOID with its own text
+        m, o = fresh("negctl")
+        add_oas(o, "zz-neg.yaml", FAKE_PATH, "get")
+        rc, txt = go(m, o)
+        verdict("negative control resolving (literal) -> VOID", 2,
+                "VOID: negative control resolved: resolver matches a fabricated path", rc, txt)
+        m, o = fresh("negctl-shape")
+        add_oas(o, "zz-neg.yaml", "/v1/zzz-does-not-exist/{other_name}", "get")
+        rc, txt = go(m, o)
+        verdict("negative control resolving by SHAPE only -> VOID", 2,
+                "VOID: negative control resolved: resolver matches a fabricated path", rc, txt)
+        m, o = fresh("vnegctl")
+        add_oas(o, "zz-vneg.yaml", VCTRL_FAKE[1], "get")
+        rc, txt = go(m, o)
+        verdict("verb negative control resolving -> VOID", 2,
+                "VOID: verb negative control resolved: resolver matches a fabricated path", rc, txt)
+        m, o = fresh("vposctl")
+        add_oas(o, "zz-vpos.yaml", VCTRL_REAL[1], "post")
+        rc, txt = go(m, o)
+        verdict("verb positive control resolving in TWO documents -> VOID", 2,
+                "VOID: verb positive control did not resolve to exactly ironic-port.yaml", rc, txt)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+    _flag_arms(case, r"^self-test assertions: \d+$")
     print("self-test assertions: %d" % len(checks))
     return 0 if all(checks) else 1
 

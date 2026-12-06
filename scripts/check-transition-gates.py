@@ -43,6 +43,7 @@ the arm7 measurement, not to a static screen.
 
 usage:  check-transition-gates.py [--self-test]
 """
+import os
 import re
 import sys
 import pathlib
@@ -85,13 +86,14 @@ def findings_for(text, name):
     return out
 
 
-def run():
-    if not TEMPLATES.is_dir():
-        print("GUARD: %s is not a directory" % TEMPLATES)
+def run(templates=TEMPLATES, out=print):
+    """Returns the exit code; every line goes through out() so the self-test can read it."""
+    if not templates.is_dir():
+        out("GUARD: %s is not a directory" % templates)
         return 2
-    files = sorted(TEMPLATES.glob("*.yaml"))
+    files = sorted(templates.glob("*.yaml"))
     if not files:
-        print("GUARD: no templates found -- the screen would pass vacuously")
+        out("GUARD: no templates found -- the screen would pass vacuously")
         return 2
     renderers, findings = [], []
     for f in files:
@@ -101,43 +103,155 @@ def run():
             findings.extend(findings_for(text, f.name))
     # A screen that finds nothing to inspect is not a pass.
     if not renderers:
-        print("GUARD: no template renders NodeProvision -- either the kind is gone or this")
-        print("       screen stopped matching. Not a pass.")
+        out("GUARD: no template renders NodeProvision -- either the kind is gone or this")
+        out("       screen stopped matching. Not a pass.")
         return 2
-    print("  inspected %d NodeProvision render site(s): %s" % (len(renderers), ", ".join(renderers)))
+    out("  inspected %d NodeProvision render site(s): %s" % (len(renderers), ", ".join(renderers)))
     if findings:
         for x in findings:
-            print("  FINDING: %s" % x)
-        print("FAIL -- a NodeProvision render is not bounded by a live provision-state gate.")
+            out("  FINDING: %s" % x)
+        out("FAIL -- a NodeProvision render is not bounded by a live provision-state gate.")
         return 1
-    print("PASS -- every NodeProvision render site is gated on a live provision-state read.")
+    out("PASS -- every NodeProvision render site is gated on a live provision-state read.")
     return 0
 
 
+GATED = '{{- if eq (include "baremetal-host.provisionState" .) "enroll" }}\nkind: NodeProvision\n{{- end }}'
+UNGATED_MSG = (
+    "fixture renders NodeProvision but never reads the live provision state "
+    "(none of 'include \"baremetal-host.provisionState\"', "
+    "'include \"baremetal-host.inspectionFinishedAt\"'). "
+    "Without that gate the CR is never removed, so every "
+    "generation bump and every failed create re-dispatches the transition."
+)
+NOTCOND_MSG = (
+    "fixture reads the live provision state but not inside a conditional, so it "
+    "does not gate the render."
+)
+
+
+def _flag_arms(arm, summary_re):
+    """The mode-flag rules had NO arm: `check-screen-flags.py` reads this file's SOURCE, and
+    measured 2026-12-06 it stays green when `if _unknown:` is mutated to
+    `if False and (_unknown):` -- the text of the guard is still there. So the behaviour is
+    run here, in a child process. CSCREEN_ST_NESTED stops the child that runs the
+    self-test from spawning children of its own."""
+    import re
+    import subprocess
+    if os.environ.get("CSCREEN_ST_NESTED"):
+        return
+    me = os.path.abspath(__file__)
+    env = dict(os.environ, CSCREEN_ST_NESTED="1")
+
+    def run_child(args):
+        r = subprocess.run([sys.executable, "-I", me] + args, capture_output=True, text=True, env=env)
+        return r.returncode, r.stdout.split("\n"), r.stderr.split("\n")
+
+    for bad in ("--bogus", "--selftset"):
+        rc, out, err = run_child([bad])
+        want = "refusing unrecognised argument(s): " + bad
+        if rc == 64 and want in err:
+            arm("flag: %s is refused, rc 64" % bad, True)
+        elif rc == 64:
+            arm("flag: %s is refused, rc 64" % bad, False,
+                "right exit, wrong reason: no line %r in stderr %r" % (want, err))
+        else:
+            arm("flag: %s is refused, rc 64" % bad, False,
+                "wrong exit: rc=%s (a typo must not run the other mode)" % rc)
+    for spelling in ("--self-test", "--selftest"):
+        rc, out, err = run_child([spelling])
+        ran = [l for l in out if re.match(summary_re, l)]
+        if rc == 0 and len(ran) == 1:
+            arm("flag: %s runs the self-test" % spelling, True)
+        elif rc == 0:
+            arm("flag: %s runs the self-test" % spelling, False,
+                "right exit, wrong reason: no self-test summary line in %r" % ([l for l in out if l][-2:],))
+        else:
+            arm("flag: %s runs the self-test" % spelling, False, "wrong exit: rc=%s" % rc)
+
+
 def self_test():
-    cases = [
-        ("a gated transition (the real shape)",
-         '{{- if eq (include "baremetal-host.provisionState" .) "enroll" }}\nkind: NodeProvision\n{{- end }}',
-         0),
-        ("ungated: renders the kind with no state read",
-         'kind: NodeProvision\nmetadata:\n  name: x\n', 1),
-        ("state read present but not in a conditional",
-         '# {{ include "baremetal-host.provisionState" . }}\nkind: NodeProvision\n', 1),
-        ("gated on a values flag instead of the live state",
-         '{{- if .Values.deploy }}\nkind: NodeProvision\n{{- end }}', 1),
-        ("not a NodeProvision template at all -- must be ignored",
-         '{{- if .Values.x }}\nkind: NodePower\n{{- end }}', 0),
-        ("indented kind: must NOT be treated as a render site",
-         '  kind: NodeProvision\n', 0),
-    ]
+    import tempfile
     fails = 0
-    for name, text, want in cases:
-        got = 1 if findings_for(text, "fixture") else 0
-        ok = got == want
-        print("  %-58s %s" % (name, "ok" if ok else "FAIL (want %d got %d)" % (want, got)))
-        if not ok:
+    n = 0
+
+    def check(name, cond, detail=""):
+        nonlocal fails, n
+        n += 1
+        print("  %-66s %s" % (name, "ok" if cond else "FAIL " + detail))
+        if not cond:
             fails += 1
-    print("selftest: %d cases, %d failure(s)" % (len(cases), fails))
+
+    # findings_for: EXACT finding lists, so an arm cannot pass for the wrong reason.
+    cases = [
+        ("a gated transition (the real shape)", GATED, []),
+        ("ungated: renders the kind with no state read",
+         'kind: NodeProvision\nmetadata:\n  name: x\n', [UNGATED_MSG]),
+        ("state read present but not in a conditional",
+         '# {{ include "baremetal-host.provisionState" . }}\nkind: NodeProvision\n', [NOTCOND_MSG]),
+        ("gated on a values flag instead of the live state",
+         '{{- if .Values.deploy }}\nkind: NodeProvision\n{{- end }}', [UNGATED_MSG]),
+        ("not a NodeProvision template at all -- must be ignored",
+         '{{- if .Values.x }}\nkind: NodePower\n{{- end }}', []),
+        ("indented kind: must NOT be treated as a render site",
+         '  kind: NodeProvision\n', []),
+        ("inspectionFinishedAt alone is an accepted state read",
+         '{{- if .Values.x }}{{ include "baremetal-host.inspectionFinishedAt" . }}{{- end }}\nkind: NodeProvision\n', []),
+        ("read on a `$state :=` line counts (the inspect/undeploy shape)",
+         '{{- $state := include "baremetal-host.provisionState" . }}\nkind: NodeProvision\n', []),
+        ("read on a `$okTo` line counts",
+         '{{- $okTo := include "baremetal-host.provisionState" . }}\nkind: NodeProvision\n', []),
+        ("read on a bare `{{ if` (no dash) line counts",
+         '{{ if eq (include "baremetal-host.provisionState" .) "x" }}\nkind: NodeProvision\n{{ end }}', []),
+    ]
+    for name, text, want in cases:
+        got = findings_for(text, "fixture")
+        if got == want:
+            check(name, True)
+        elif bool(got) == bool(want):
+            check(name, False, "right exit, wrong reason: got %r want %r" % (got, want))
+        else:
+            check(name, False, "want %d finding(s) got %d: %r" % (len(want), len(got), got))
+
+    # run(): drive every branch against a temp templates dir.
+    def go(files, make_dir=True):
+        with tempfile.TemporaryDirectory(prefix="tg-st-") as td:
+            d = pathlib.Path(td) / "templates"
+            if make_dir:
+                d.mkdir()
+                for fname, body in files.items():
+                    (d / fname).write_text(body)
+            buf = []
+            rc = run(d, buf.append)
+            return rc, buf
+
+    rc, buf = go({}, make_dir=False)
+    check("run: templates dir missing -> GUARD rc=2",
+          rc == 2 and len(buf) == 1 and buf[0].startswith("GUARD: ") and buf[0].endswith("is not a directory"),
+          "rc=%s %r" % (rc, buf))
+    rc, buf = go({})
+    check("run: empty templates dir -> GUARD rc=2, names vacuous pass",
+          rc == 2 and buf == ["GUARD: no templates found -- the screen would pass vacuously"],
+          "rc=%s %r" % (rc, buf))
+    rc, buf = go({"x.yaml": "kind: NodePower\n"})
+    check("run: files but no NodeProvision renderer -> GUARD rc=2, not a pass",
+          rc == 2 and buf[0].startswith("GUARD: no template renders NodeProvision")
+          and not any(l.startswith("PASS") for l in buf), "rc=%s %r" % (rc, buf))
+    rc, buf = go({"a.yaml": GATED, "b.yaml": "kind: NodePower\n"})
+    check("run: one gated renderer + one unrelated file -> PASS rc=0, 1 site inspected",
+          rc == 0 and buf == [
+              "  inspected 1 NodeProvision render site(s): a.yaml",
+              "PASS -- every NodeProvision render site is gated on a live provision-state read."],
+          "rc=%s %r" % (rc, buf))
+    rc, buf = go({"a.yaml": GATED, "bad.yaml": "kind: NodeProvision\n"})
+    check("run: an ungated renderer among gated ones -> rc=1, FINDING names bad.yaml",
+          rc == 1 and buf[0] == "  inspected 2 NodeProvision render site(s): a.yaml, bad.yaml"
+          and buf[1] == "  FINDING: " + UNGATED_MSG.replace("fixture", "bad.yaml")
+          and buf[-1] == "FAIL -- a NodeProvision render is not bounded by a live provision-state gate."
+          and not any(l.startswith("PASS") for l in buf), "rc=%s %r" % (rc, buf))
+
+    _flag_arms(check, r"^selftest: \d+ cases, 0 failure\(s\)$")
+    print("selftest: %d cases, %d failure(s)" % (n, fails))
     if fails:
         return 1
     print("  -> the screen demonstrably fails on an ungated render and on a values-flag gate,")

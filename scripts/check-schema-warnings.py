@@ -33,6 +33,7 @@ control that cannot fail is worth less than no check, because it reports success
 Needs a live cluster, like regenerate-crds-check. Not a CI gate.
 """
 import json
+import os
 import shlex
 import subprocess
 import sys
@@ -143,6 +144,17 @@ BLOCKED_UPSTREAM = [
 ]
 
 
+def registry_problem(entries):
+    """-> a description of the first unusable registry entry, or None. An empty
+    signature is a substring of every warning, so it would classify ALL of them as
+    accepted."""
+    for e in entries:
+        if not e["signature"].strip():
+            return ("a BLOCKED_UPSTREAM entry has an empty signature, which "
+                    "would classify every warning as accepted")
+    return None
+
+
 def classify(warning):
     """Return the BLOCKED_UPSTREAM entry this warning matches, or None."""
     for e in BLOCKED_UPSTREAM:
@@ -207,17 +219,46 @@ def _rd(name, gen="0.54.1-abc", warns=None):
     return {"metadata": {"name": name}, "status": st}
 
 
+def _stub_kubectl(tmp, items, crd_props, fail=None):
+    """Write a fake kubectl (a python script) and return the `cmd` string main() takes.
+    The real main() path -- argument handling, kubectl(), the printing and every exit
+    code -- is then driven end to end without a cluster."""
+    data = os.path.join(tmp, "stub-data.json")
+    with open(data, "w") as fh:
+        json.dump({"items": items, "crd_props": crd_props, "fail": fail}, fh)
+    stub = os.path.join(tmp, "stub-kubectl.py")
+    with open(stub, "w") as fh:
+        fh.write(
+            "import json, sys\n"
+            "d = json.load(open(sys.argv[1]))\n"
+            "if d['fail']:\n"
+            "    sys.stderr.write(d['fail'])\n"
+            "    sys.exit(2)\n"
+            "if 'crd' in sys.argv:\n"
+            "    print(json.dumps({'spec': {'versions': [{'schema': {'openAPIV3Schema': "
+            "{'properties': {'status': {'properties': d['crd_props']}}}}}]}}))\n"
+            "else:\n"
+            "    print(json.dumps({'items': d['items']}))\n")
+    return "%s %s %s" % (shlex.quote(sys.executable), shlex.quote(stub), shlex.quote(data))
+
+
 def selftest():
+    import tempfile
     ok = {"schemaWarnings": {}, "generatorBuild": {}}
     BLOCKED = "identifier \"node_id\" is absent from the items the findby response carries"
     # Mentions node_id and findby but is NOT the blocked signature -- must stay ACTIONABLE.
     # Without this case the signature could be widened until it swallows real warnings,
     # and every other arm would still pass.
     NEAR_MISS = "identifier \"node_id\" is absent from the get response, so get cannot resolve"
+    # A VOID arm names the START of the exact message it must raise, so it proves WHICH
+    # of the three controls fired and not merely that one did.
+    V_EMPTY = "zero RestDefinitions found."
+    V_FIELD = "this oasgen's RestDefinition CRD has no status.schemaWarnings field"
+    V_BUILD = "these RestDefinitions carry no status.generatorBuild"
     cases = [
-        ("no RestDefinitions must VOID", [], ok, Void),
-        ("no schemaWarnings field must VOID", [_rd("a")], {"conditions": {}}, Void),
-        ("no generatorBuild must VOID", [_rd("a", gen=None)], ok, Void),
+        ("no RestDefinitions must VOID", [], ok, ("VOID", V_EMPTY)),
+        ("no schemaWarnings field must VOID", [_rd("a")], {"conditions": {}}, ("VOID", V_FIELD)),
+        ("no generatorBuild must VOID", [_rd("a", gen=None)], ok, ("VOID", V_BUILD)),
         ("clean corpus must PASS 0 actionable / 0 blocked", [_rd("a"), _rd("b")], ok, (0, 0)),
         ("unknown warnings are ACTIONABLE", [_rd("a", warns=["x", "y"])], ok, (2, 0)),
         ("the #575 signature is BLOCKED-UPSTREAM", [_rd("a", warns=[BLOCKED])], ok, (0, 1)),
@@ -236,29 +277,136 @@ def selftest():
                           "defaulting to string"])], ok, (0, 1)),
     ]
 
-    # ... and that the real generator text matches EVERY registry signature, not just
-    # the one above. A signature that matches nothing is a dead exemption.
-    for _e in BLOCKED_UPSTREAM:
-        if not _e["signature"].strip():
-            raise SystemExit("a BLOCKED_UPSTREAM entry has an empty signature, which "
-                             "would classify every warning as accepted")
     failures = 0
+    n_arms = 0
+
+    def arm(label, cond, detail=""):
+        nonlocal failures, n_arms
+        n_arms += 1
+        failures += (not cond)
+        print(f"  [{'ok' if cond else 'FAILED'}] {label}" + ("" if cond else f"  -> {detail}"))
+
+    # The registry guard, driven on both sides: the real registry is usable, and an
+    # empty-signature entry is refused with its own message.
+    arm("the real registry has no empty signature", registry_problem(BLOCKED_UPSTREAM) is None,
+        str(registry_problem(BLOCKED_UPSTREAM)))
+    arm("an empty/blank signature is refused, with its own message",
+        registry_problem([{"signature": "x"}, {"signature": "  "}])
+        == "a BLOCKED_UPSTREAM entry has an empty signature, which would classify every "
+           "warning as accepted")
+
     for label, items, props, expect in cases:
         try:
             _, a, b = evaluate(items, props)
             got = (a, b)
-        except Void:
-            got = Void
-        bad = got != expect
-        failures += bad
-        shown = "VOID" if got is Void else got
-        want = "VOID" if expect is Void else expect
-        print(f"  [{'FAILED' if bad else 'ok'}] {label}  -> {shown} (want {want})")
+        except Void as v:
+            got = ("VOID", str(v))
+        if isinstance(expect, tuple) and expect[0] == "VOID":
+            if got[0] != "VOID":
+                arm(label, False, f"wrong exit: want VOID, got counts {got}")
+            elif not got[1].startswith(expect[1]):
+                arm(label, False, f"right exit, wrong reason: VOID said {got[1][:90]!r}")
+            else:
+                arm(label, True)
+        else:
+            arm(label, got == expect, f"want {expect}, got {got}")
+
+    # Every registry entry is reached by a warning carrying ITS signature, and is the entry
+    # that classify() returns -- an entry shadowed by an earlier, broader one is dead.
+    for e in BLOCKED_UPSTREAM:
+        w = "generation error: " + e["signature"] + " (synthetic)"
+        arm("registry entry classifies as itself: " + e["signature"][:44],
+            classify(w) is e, "classified as %r" % (classify(w) or {}).get("signature"))
+
+    # The unrendered void names exactly the unrendered RestDefinitions, sorted as given.
+    try:
+        evaluate([_rd("r1"), _rd("n1", gen=None), _rd("n2", gen=None)], ok)
+        arm("unrendered VOID names the offenders", False, "no Void raised")
+    except Void as v:
+        msg = str(v)
+        arm("unrendered VOID lists exactly the unrendered names",
+            "\n    n1\n    n2\n" in msg and "r1" not in msg.replace("generatorBuild", ""), msg)
+
+    # evaluate()'s lines, EXACTLY, and in name order regardless of input order.
+    lines, act, blk = evaluate(
+        [_rd("c", warns=["real problem"]), _rd("a"), _rd("b", warns=[BLOCKED])], ok)
+    issue = classify(BLOCKED)["issue"]
+    want = [
+        "  a  clean (generatorBuild=0.54.1-abc)",
+        "  b  (1 warning(s), generatorBuild=0.54.1-abc)",
+        f"      - BLOCKED-UPSTREAM [{issue}] {BLOCKED}",
+        "  c  (1 warning(s), generatorBuild=0.54.1-abc)",
+        "      - ACTIONABLE real problem",
+    ]
+    arm("evaluate() report lines are exact and name-sorted", lines == want and (act, blk) == (1, 1),
+        f"got {lines!r}")
+
+    # main() end to end through a stub kubectl.  CSW_NESTED stops the child that is run
+    # with --self-test from spawning children of its own.
+    if not os.environ.get("CSW_NESTED"):
+        me = os.path.abspath(__file__)
+
+        def drive(args, env_extra=None):
+            env = dict(os.environ, CSW_NESTED="1", **(env_extra or {}))
+            r = subprocess.run([sys.executable, "-I", me] + args, capture_output=True,
+                               text=True, env=env)
+            return r.returncode, r.stdout.split("\n"), r.stderr.split("\n")
+
+        def verdict(label, want_rc, rc, where, want_line, prefix=False):
+            hit = (any(l.startswith(want_line) for l in where) if prefix else want_line in where)
+            if rc == want_rc and hit:
+                arm(label, True)
+            elif rc == want_rc:
+                arm(label, False, f"right exit (rc={rc}), wrong reason: no line {want_line!r} in "
+                                  f"{[l for l in where if l][-3:]!r}")
+            else:
+                arm(label, False, f"wrong exit: rc={rc} want {want_rc}")
+
+        with tempfile.TemporaryDirectory(prefix="csw-st-") as tmp:
+            props = {"schemaWarnings": {}, "generatorBuild": {}}
+            rc, out, err = drive([_stub_kubectl(tmp, [_rd("a"), _rd("b")], props)])
+            verdict("main: clean corpus -> rc 0 and says so", 0, rc, out,
+                    "  0 schema warnings, with every control passing.")
+            verdict("main: controls line counts the RestDefinitions", 0, rc, out,
+                    "  controls passed: 2 RestDefinition(s), schemaWarnings in the schema, "
+                    "every one rendered")
+            verdict("main: BLIND SPOT is printed even on a clean pass", 0, rc, out,
+                    "  BLIND SPOT -- this gate cannot reach zero while these are open:")
+            verdict("main: counts line", 0, rc, out, "  actionable=0  blocked-upstream=0")
+
+            rc, out, err = drive([_stub_kubectl(tmp, [_rd("a", warns=[BLOCKED])], props)])
+            verdict("main: blocked-only -> rc 0, but NOT a clean sheet", 0, rc, out,
+                    "  PASS with 1 blocked-upstream warning(s). NOT a clean sheet:")
+            arm("main: blocked-only does not also claim zero warnings",
+                "  0 schema warnings, with every control passing." not in out)
+
+            rc, out, err = drive([_stub_kubectl(tmp, [_rd("a", warns=["real problem"])], props)])
+            verdict("main: an actionable warning -> rc 1 naming the count", 1, rc, err,
+                    "FAIL: 1 ACTIONABLE schema warning(s).")
+
+            rc, out, err = drive([_stub_kubectl(tmp, [], props)])
+            verdict("main: a Void becomes CONTROL FAILED, rc 1", 1, rc, err,
+                    "CONTROL FAILED: " + V_EMPTY, prefix=True)
+
+            rc, out, err = drive([_stub_kubectl(tmp, [_rd("a")], props, fail="boom")])
+            verdict("main: kubectl failing -> rc 1 with its stderr", 1, rc, err,
+                    "kubectl failed: boom")
+
+            rc, out, err = drive(["--bogus"])
+            verdict("main: an unknown --flag is refused, rc 64", 64, rc, err,
+                    "refusing unrecognised option: --bogus")
+            for spelling in ("--selftest", "--self-test"):
+                rc, out, err = drive([spelling])
+                import re
+                ran = [l for l in out if re.match(r"^  selftest: (\d+)/\1 -- ", l)]
+                arm("main: %s runs the self-test (equal, reported arm count)" % spelling,
+                    rc == 0 and len(ran) == 1, f"rc={rc} out_tail={[l for l in out if l][-2:]!r}")
+
     if failures:
-        raise SystemExit(f"SELFTEST FAILED: {failures} of {len(cases)}")
-    print(f"  selftest: {len(cases)}/{len(cases)} -- three VOID paths fire, a clean corpus "
-          "passes, blocked-upstream is classified, a near miss stays actionable, and a "
-          "blocked warning cannot mask a real one")
+        raise SystemExit(f"SELFTEST FAILED: {failures} of {n_arms}")
+    print(f"  selftest: {n_arms}/{n_arms} -- three VOID paths fire with their own messages, a "
+          "clean corpus passes, every registry entry classifies as itself, a near miss stays "
+          "actionable, a blocked warning cannot mask a real one, and main() exits correctly")
 
 
 def main():
