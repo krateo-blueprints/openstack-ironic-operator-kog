@@ -174,7 +174,7 @@ got=$(render "no-such-node") || { echo "VOID: $got"; exit 2; }
 [ -z "$got" ] || { echo "VOID: control with no node rendered [$got], wanted nothing"; exit 2; }
 echo "  negative control ok: absent node -> nothing"
 
-STATES=("" enroll verifying manageable inspecting "inspect wait" cleaning available deploying "wait call-back" active "deploy failed" "clean failed" deleting)
+STATES=("" enroll verifying manageable inspecting "inspect wait" cleaning "clean wait" "clean hold" available deploying "wait call-back" active "deploy failed" "clean failed" deleting)
 FAIL=0; CELLS=0; KNOWN=0
 
 # cell_check <profile> <finished_at> <expectations> <helm args...>
@@ -212,7 +212,7 @@ cell_check inspect-done    "2026-01-01T00:00:00Z" "enroll=manage(manage);managea
 cell_check deploy          ""  "enroll=manage(manage);manageable=provide(provide);available=deploy(active)" "${IMG[@]}"
 cell_check deploy-no-cdrive ""  "enroll=manage(manage);manageable=provide(provide);available=marker:deploy-blocked" --set image.source=http://x/i.qcow2 --set image.checksum=abc
 cell_check undeploy        ""  "enroll=manage(manage);manageable=provide(provide);deploying=undeploy(deleted);wait call-back=undeploy(deleted);active=undeploy(deleted);deploy failed=undeploy(deleted);clean failed=undeploy(deleted);=marker:undeploy-blocked" "${IMG[@]}" --set undeploy=true
-cell_check power-on        ""  "=$ON;enroll=manage(manage) $ON;manageable=$ON provide(provide);verifying=$ON;inspecting=$ON;inspect wait=$ON;cleaning=$ON;available=$ON;deploying=$ON;wait call-back=$ON;active=$ON;deploy failed=$ON;clean failed=$ON;deleting=$ON" --set online=true
+cell_check power-on        ""  "=$ON;enroll=manage(manage) $ON;manageable=$ON provide(provide);verifying=$ON;inspecting=$ON;inspect wait=$ON;cleaning=$ON;clean wait=$ON;clean hold=$ON;available=$ON;deploying=$ON;wait call-back=$ON;active=$ON;deploy failed=$ON;clean failed=$ON;deleting=$ON" --set online=true
 cell_check detached        ""  "" --set detached=true
 # Order at manageable: inspect -> clean -> provide. With NO clean CR yet, clean (or inspect while
 # inspection is pending) is the ONLY transition; provide is withheld because the completion
@@ -232,20 +232,20 @@ ensure_clean_cr || { echo "VOID: cannot create the clean CR"; exit 2; }
 got=$(kc -n "$NS" get "$NPGVR" "$CLEAN_CR" -o jsonpath='{.metadata.name}'); [ "$got" = "$CLEAN_CR" ] || { echo "VOID: clean CR read back as [$got]"; exit 2; }
 # not completed: every one of these must emit clean and NEVER provide
 PU="2000-01-01T00:00:00Z"; STEP="{}"
-cell_check clean-before    ""  "enroll=manage(manage);manageable=clean(clean);cleaning=clean(clean)" "${CLEAN[@]}"
+cell_check clean-before    ""  "enroll=manage(manage);manageable=clean(clean);cleaning=clean(clean);clean wait=clean(clean);clean hold=clean(clean)" "${CLEAN[@]}"
 PU="2099-01-01T00:00:00Z"; STEP='{"interface":"deploy","step":"erase_devices"}'
-cell_check clean-step-set  ""  "enroll=manage(manage);manageable=clean(clean);cleaning=clean(clean)" "${CLEAN[@]}"
+cell_check clean-step-set  ""  "enroll=manage(manage);manageable=clean(clean);cleaning=clean(clean);clean wait=clean(clean);clean hold=clean(clean)" "${CLEAN[@]}"
 PU="2099-01-01T00:00:00Z"; STEP=""
-cell_check clean-step-null  ""  "enroll=manage(manage);manageable=clean(clean);cleaning=clean(clean)" "${CLEAN[@]}"
+cell_check clean-step-null  ""  "enroll=manage(manage);manageable=clean(clean);cleaning=clean(clean);clean wait=clean(clean);clean hold=clean(clean)" "${CLEAN[@]}"
 PU=""; STEP="{}"
-cell_check clean-pu-null    ""  "enroll=manage(manage);manageable=clean(clean);cleaning=clean(clean)" "${CLEAN[@]}"
+cell_check clean-pu-null    ""  "enroll=manage(manage);manageable=clean(clean);cleaning=clean(clean);clean wait=clean(clean);clean hold=clean(clean)" "${CLEAN[@]}"
 # completed: provision_updated_at after the CR's creation, clean_step an idle {}.
 # provide is released; the single clean CR keeps rendering; at `cleaning` provide never renders.
 PU="2099-01-01T00:00:00Z"; STEP="{}"
-cell_check clean-after      ""  "enroll=manage(manage);manageable=clean(clean) provide(provide);cleaning=clean(clean)" "${CLEAN[@]}"
+cell_check clean-after      ""  "enroll=manage(manage);manageable=clean(clean) provide(provide);cleaning=clean(clean);clean wait=clean(clean);clean hold=clean(clean)" "${CLEAN[@]}"
 # with inspection enabled the order is inspect first: not yet inspected -> inspect only.
 cell_check clean-after+inspect "" "enroll=manage(manage);manageable=inspect(inspect);inspecting=inspect(inspect);inspect wait=inspect(inspect)" --set enableInspection=true "${CLEAN[@]}"
-cell_check clean-after+inspected "2026-01-01T00:00:00Z" "enroll=manage(manage);manageable=clean(clean) provide(provide);cleaning=clean(clean)" --set enableInspection=true "${CLEAN[@]}"
+cell_check clean-after+inspected "2026-01-01T00:00:00Z" "enroll=manage(manage);manageable=clean(clean) provide(provide);cleaning=clean(clean);clean wait=clean(clean);clean hold=clean(clean)" --set enableInspection=true "${CLEAN[@]}"
 PU=""; STEP=""
 
 echo "== $CELLS cells, $KNOWN known-defect cells =="

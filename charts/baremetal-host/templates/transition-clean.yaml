@@ -1,4 +1,7 @@
-# manageable -> cleaning -> manageable, when .Values.cleanSteps is non-empty.
+# manageable -> cleaning -> (clean wait -> cleaning ->) manageable, when .Values.cleanSteps is
+# non-empty. Renders at manageable (creates the CR), and at cleaning / clean wait / clean hold
+# only to KEEP an existing CR (it is the baseline for baremetal-host.cleanCompleted; see the
+# guard below for why pruning it anywhere in the window breaks provide).
 #
 # Each cleanSteps array generates a unique CR name (sha256 prefix of the array's JSON),
 # so any spec edit -> new CR -> KOG fires a new PUT with the new desired config. The old
@@ -13,16 +16,26 @@
 {{- if and .Values.nodeName .Values.cleanSteps }}
 {{- if not (include "baremetal-host.detached" .) }}
 {{- $state := include "baremetal-host.provisionState" . }}
-{{- /* Renders at manageable once inspection (if enabled) is done, so clean follows inspect
-       rather than racing it and provide (#259). It also keeps rendering while Ironic is
-       `cleaning`, but ONLY if the CR already exists: the CR's creationTimestamp is the
-       baseline that tells "cleaned" from "not yet cleaned" (cleaning ends where it began),
-       so pruning it at `cleaning` would re-create it at manageable and clean forever. It
-       never CREATES a clean at `cleaning` (Ironic would refuse it). Once rendered the CR
-       keeps rendering at manageable after completion; that is the same single CR, not a
+{{- /* Renders in three kinds of state (#259):
+       - manageable, once inspection (if enabled) is done: the ONLY place a clean is CREATED,
+         so clean follows inspect rather than racing it and provide.
+       - cleaning, clean wait, clean hold: the rest of the clean window, and ONLY if the CR
+         already exists. Agent-based steps (erase_devices etc.) walk
+         manageable -> cleaning -> clean wait -> cleaning -> manageable, so `cleaning` alone
+         is not the window. The CR's creationTimestamp is the baseline that tells "cleaned"
+         from "not yet cleaned" (cleaning ends where it began); if it were pruned in ANY of
+         these states it would be re-created at manageable with a fresh timestamp and the
+         node would clean forever, or provide would stall forever. Same reasoning as
+         transition-inspect.yaml, which renders through its whole window. Ironic would
+         refuse a clean CREATED in these states, so existence is required.
+       `clean hold` (a clean paused at a hold step) is included on the same argument:
+       cleanSteps is raw passthrough, so the chart cannot rule a hold step out, and the
+       branch cannot create anything. I have not verified in Ironic's source how a node
+       enters it.
+       After completion the CR keeps rendering at manageable: the same single CR, not a
        second dispatch. */ -}}
 {{- $inspected := or (not .Values.enableInspection) (include "baremetal-host.inspectionFinishedAt" .) }}
-{{- if or (and (eq $state "manageable") $inspected) (and (eq $state "cleaning") (include "baremetal-host.cleanCRExists" .)) }}
+{{- if or (and (eq $state "manageable") $inspected) (and (has $state (list "cleaning" "clean wait" "clean hold")) (include "baremetal-host.cleanCRExists" .)) }}
 apiVersion: {{ include "baremetal-host.nodeApiVersion" . }}
 kind: NodeProvision
 metadata:
