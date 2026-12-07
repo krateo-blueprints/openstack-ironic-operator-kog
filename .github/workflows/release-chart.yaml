@@ -59,7 +59,9 @@ jobs:
   # ONE call replaces what used to be four jobs here (release-preflight,
   # blueprints-token-preflight, publish, publish-blueprints-channel). Its own jobs are
   # index-preflight, verify-images, release-preflight, package-and-push, collect and
-  # publish-index; release-preflight runs hack/release-preflight, which still gates the
+  # publish-index at 3.5.1; 3.8.1 splits publish-index into publish-index-blueprints,
+  # -pages and -operators and adds index-report (job list read from the 3.8.1 file,
+  # not exercised here). release-preflight runs hack/release-preflight, which still gates the
   # chart versions before anything is pushed.
   #
   # Pinned by FULL COMMIT SHA with the version in the comment, per the org publishing
@@ -67,10 +69,22 @@ jobs:
   # PACKAGES_TOKEN.
   #
   # ONE VERSION OF krateo-platformops/.github PER REPOSITORY. This call, security.yml,
-  # lint.yaml and release-notes.yaml all sit at 3.5.1 (5da09934): a shared internal script
+  # lint.yaml and release-notes.yaml all sit at 3.8.1 (b963a32a): a shared internal script
   # called at two versions is what that rule exists to prevent. NOTHING ENFORCES THIS --
   # it is this comment plus Dependabot's grouping, which happens to move all four at once.
   # A bump that split them would pass every check in this repository.
+  #
+  # 3.5.1 -> 3.8.1 (#228) WAS A MINOR BUMP AND THE CONTRACT DID NOT BREAK. Callee
+  # workflow_call inputs and secrets were parsed at both tags and compared against what
+  # the four callers pass: release-oci gained two OPTIONAL inputs, index_charts ("") and
+  # values_schema_strip (not required, default ""), and a third output, `derivation`;
+  # `index_channel` is still its only required input and is still passed. Nothing we pass
+  # was removed. release-notes, lint-docs and security have identical inputs and secrets
+  # at both tags. The empty-dry_run refusal ("Pass auto, true or false") is still in 3.8.1
+  # (release-oci.yaml, the `mode` job), so the dry_run default declared below is still
+  # load-bearing. The 3.5.1 pin was 5da09934 (annotated-tag object f5f944ab); the 3.8.1
+  # pin b963a32a is likewise the PEELED COMMIT of tag 3.8.1 (the tag object is ce313fc5,
+  # which Actions cannot use).
   #
   # 2.3.2 -> 3.5.1 (#180) IS A MAJOR BUMP AND THE CONTRACT DID CHANGE. The 2.x note that
   # stood here said the workflow_call contracts were identical. That was true across
@@ -111,6 +125,12 @@ jobs:
   #   charts 1.14.1  -> 2   known present, the control
   #   cf6280d1       -> 2   what 3.5.1 pins
   #
+  # 3.8.1 (#228) pins publish-chart at the SAME commit, cf6280d1 (grep of release-oci.yaml
+  # at 3.8.1: the publish-chart `uses:` lines, plus release-preflight and index-gate, all
+  # read cf6280d1bd70b0bce31eea55cfb7d2aebd5102fc # main 2026-12-01). Same commit, same
+  # file, so the probe above was not re-run and need not be; it is now called by four
+  # publish-index-* jobs rather than one.
+  #
   # So the property holds. But note what the pin no longer tells you: the next bump cannot
   # be cleared by reading a charts VERSION number, because there is not one. Re-run that
   # probe against whatever commit the new release pins.
@@ -119,7 +139,7 @@ jobs:
   # of the cooldown as a mistake to revert.
   #
   # Verify the commit with
-  #   git ls-remote https://github.com/krateo-platformops/.github.git 'refs/tags/3.5.1^{}'
+  #   git ls-remote https://github.com/krateo-platformops/.github.git 'refs/tags/3.8.1^{}'
   # -- the `^{}` is load-bearing: it peels an annotated tag to the commit.
   #
   # `permissions` is explicit on the CALLING job although the workflow already sets it: a
@@ -135,7 +155,7 @@ jobs:
     permissions:
       contents: read
       packages: write
-    uses: krateo-platformops/.github/.github/workflows/release-oci.yaml@5da099340d33853b376b04f97f31dc27730fac41 # 3.5.1
+    uses: krateo-platformops/.github/.github/workflows/release-oci.yaml@b963a32a7dc993fb2b342f4b5caed765e6ec2fea # 3.8.1
     with:
       index_channel: blueprints
       oci_repo: oci://ghcr.io/krateo-blueprints/charts
@@ -170,8 +190,8 @@ jobs:
 
   # `verify-channel-entry` stood here until 2026-11-28 and was deleted with
   # hack/verify-channel-entry.py: release-oci 2.3.0 ran publish-chart at charts 1.13.2,
-  # which carries krateo-blueprints/charts#53 (this repo is now on 3.5.1, whose publish-chart
-  # pin is the main commit cf6280d1 rather than a charts tag -- the condition still holds,
+  # which carries krateo-blueprints/charts#53 (this repo is now on 3.8.1, whose publish-chart
+  # pin, as at 3.5.1, is the main commit cf6280d1 rather than a charts tag -- the condition still holds,
   # verified by probing that file for the #53 diagnostic and the bounded curls, not by
   # reading a version number), so the publisher's own anonymous
   # `helm pull` check is no longer vacuous (PUBLISHING.md rule 8, "Callers don't need
