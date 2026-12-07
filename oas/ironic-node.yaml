@@ -292,6 +292,17 @@ components:
           format: date-time
           readOnly: true
           description: Timestamp set by Ironic when an inspection finishes successfully. Empty until the first inspect runs; populated from then on.
+        clean_step:
+          type: object
+          additionalProperties: true
+          readOnly: true
+          description: The clean step Ironic is running now; an empty object when no clean is running.
+        provision_updated_at:
+          type: string
+          format: date-time
+          nullable: true
+          readOnly: true
+          description: When the provision state last changed (ISO 8601, UTC); null when the node is not being provisioned.
 
     NodeCreate:
       type: object

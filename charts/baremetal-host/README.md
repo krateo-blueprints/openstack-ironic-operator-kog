@@ -41,14 +41,14 @@ downwards from. Older ones may work; nobody has measured it.
 Register the blueprint, then create hosts.
 
 ```sh
-helm pull oci://ghcr.io/krateo-blueprints/charts/baremetal-host --version 0.8.1
+helm pull oci://ghcr.io/krateo-blueprints/charts/baremetal-host --version 0.8.2
 kubectl apply -f compositiondefinition.yaml     # ships inside the chart
 ```
 
 `core-provider` reads the chart's `values.schema.json`, generates the
 `BaremetalHost` CRD from it, and starts a controller **for this chart version**.
-The chart version *is* the served apiVersion: `0.8.1` is served as
-`composition.krateo.io/v0-8-1`. Registering a new version does not unserve the old
+The chart version *is* the served apiVersion: `0.8.2` is served as
+`composition.krateo.io/v0-8-2`. Registering a new version does not unserve the old
 ones: every chart version stays served, and storage moves to a permissive internal
 `vacuum` version. An old version is instead removed from the CRD once nothing
 references it any more (no other CompositionDefinition, no composition still labelled
@@ -62,7 +62,7 @@ removed, so move it to the new version before then (#226).
 Then one host:
 
 ```yaml
-apiVersion: composition.krateo.io/v0-8-1
+apiVersion: composition.krateo.io/v0-8-2
 kind: BaremetalHost
 metadata:
   name: blade03

@@ -96,6 +96,10 @@ detached: false
 # embedded), so KOG fires a fresh PUT for the new desired config. The old CR persists in
 # Pending until pruned on the next state change.
 #
+# At manageable the order is inspect (if enabled) -> clean -> provide: `provide` waits until the
+# clean has completed (observed provision_updated_at after the clean CR was created, and an
+# empty clean_step). An unreadable signal holds provide back; it never releases it.
+#
 # To run clean steps on an `active` node, set cleanSteps AND ALSO drop spec.image.source —
 # the chart will undeploy first, then clean during manageable, then re-deploy if image is
 # put back. Pure-cleaning workflows (no image) just leave image unset.

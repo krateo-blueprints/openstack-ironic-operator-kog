@@ -40,7 +40,9 @@ type: application
 # 0.17.2: comment-only. The publish-deployed-hash.sh comment said the bridge mirrors
 # deployed_configdrive_hash to the CR; it deliberately does not (#176). Also moves the default
 # `lifecycleApiVersion` to baremetal-host 0.8.1 (v0-8-1), which the child bump requires.
-version: 0.17.4
+# 0.17.5: default `lifecycleApiVersion` moves to baremetal-host 0.8.2 (v0-8-2), which the child
+# bump requires. No input changes.
+version: 0.17.5
 appVersion: "1.0"
 
 home: https://github.com/krateo-blueprints/openstack-ironic-operator-kog

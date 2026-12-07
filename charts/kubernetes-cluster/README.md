@@ -48,7 +48,7 @@ other nodes:      wait for it → provision → kubeadm join
 | Krateo control plane | `>= 2.5.1` | the `krateoSupportedVersion` the sibling blueprints of this product declare |
 | core-provider | `2.13.65` | the version this blueprint runs under today -- core-provider and chart-inspector are 2.13.65 (upgraded 2026-11-05, §9.20); the five generated cdc controllers still run `composition-dynamic-controller:2.13.62` until the next `make krateo-up` converges them |
 | oasgen-provider | `0.50.0` | provides the Ironic KOG resources underneath |
-| `baremetal-host` blueprint | `0.8.1` | the version this chart renders by default (`lifecycleApiVersion`) |
+| `baremetal-host` blueprint | `0.8.2` | the version this chart renders by default (`lifecycleApiVersion`) |
 | Ironic API microversion | `>= 1.83` | below it the node look-up rejects `include_children` with a `406` |
 
 ## Install
@@ -56,15 +56,15 @@ other nodes:      wait for it → provision → kubeadm join
 Register `baremetal-host` **first**, then this one:
 
 ```sh
-helm pull oci://ghcr.io/krateo-blueprints/charts/baremetal-host --version 0.8.1
+helm pull oci://ghcr.io/krateo-blueprints/charts/baremetal-host --version 0.8.2
 kubectl apply -f compositiondefinition.yaml     # from inside that chart
 
-helm pull oci://ghcr.io/krateo-blueprints/charts/kubernetes-cluster --version 0.17.4
+helm pull oci://ghcr.io/krateo-blueprints/charts/kubernetes-cluster --version 0.17.5
 kubectl apply -f compositiondefinition.yaml     # from inside this chart
 ```
 
-The chart version *is* the served apiVersion: `0.17.4` is served as
-`composition.krateo.io/v0-17-4`. Registering a new version does not unserve the old
+The chart version *is* the served apiVersion: `0.17.5` is served as
+`composition.krateo.io/v0-17-5`. Registering a new version does not unserve the old
 ones: every chart version stays served, and storage moves to a permissive internal
 `vacuum` version. An old version is instead removed from the CRD once nothing
 references it any more (no other CompositionDefinition, no composition still labelled
@@ -75,7 +75,7 @@ to a removed version then fails to render with `no matches for kind ... in versi
 so migrate instances off a version before it becomes eligible for removal (#226).
 `lifecycleApiVersion` must name the registered `baremetal-host`
 version; left empty it uses the one this chart was released against
-(`v0-8-1`).
+(`v0-8-2`).
 
 ### Migrating a live cluster to a new chart version, measured
 
@@ -125,7 +125,7 @@ served, so this is clean — which is the second reason step 1 comes first.
 A three-node control plane with three workers:
 
 ```yaml
-apiVersion: composition.krateo.io/v0-17-4
+apiVersion: composition.krateo.io/v0-17-5
 kind: KubernetesCluster
 metadata:
   name: lab-ha

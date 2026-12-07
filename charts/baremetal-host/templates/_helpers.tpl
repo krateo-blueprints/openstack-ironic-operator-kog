@@ -87,6 +87,61 @@
 {{- if $node -}}{{- dig "status" "inspection_finished_at" "" $node -}}{{- end -}}
 {{- end -}}
 
+{{/* Name of the clean NodeProvision CR. The name encodes WHICH clean (sha256 prefix of the
+     cleanSteps JSON), so an edited cleanSteps is a different clean with a different CR. */}}
+{{- define "baremetal-host.cleanName" -}}
+{{- $hash := .Values.cleanSteps | toJson | sha256sum | trunc 10 -}}
+{{- printf "%s-clean-%s" .Release.Name $hash | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+
+{{/* True when the clean NodeProvision CR is already in the cluster (lookup). */}}
+{{- define "baremetal-host.cleanCRExists" -}}
+{{- if .Values.cleanSteps -}}
+{{- $cr := lookup (include "baremetal-host.nodeApiVersion" .) "NodeProvision" (include "baremetal-host.nodeNamespace" .) (include "baremetal-host.cleanName" .) -}}
+{{- if $cr -}}true{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/* "true" ONLY on positive evidence that the clean named by cleanSteps has COMPLETED.
+     Otherwise empty. Callers treat empty as "not completed": it gates `provide`, so an
+     unreadable input must stall provide, never release it.
+
+     WHY THIS IS HARD. Cleaning is manageable -> cleaning -> manageable: it ends where it
+     began, so at `manageable` clean_step == {} is true both BEFORE and AFTER a clean.
+     Neither clean_step nor provision_updated_at can tell them apart alone (the second is
+     "something changed at T" with no baseline). The baseline is the clean CR itself: it is
+     created the first time the chart sees `manageable` with cleanSteps, i.e. AFTER the node
+     reached manageable, so before any clean provision_updated_at <= CR creationTimestamp.
+     Once Ironic runs the clean it moves the node out of and back into manageable and
+     provision_updated_at moves strictly past the CR's creation. That is why
+     transition-clean keeps rendering the CR through `cleaning` and back at `manageable`:
+     if it were pruned and re-created, the baseline would move forward and the node would
+     look "never cleaned" forever.
+
+     Every term below must be READABLE and POSITIVE; any missing or unparseable one yields
+     empty (see shouldAutoRedeploy: an empty read must never mean "done" nor "needed"):
+       - the clean CR exists and has a parseable creationTimestamp
+       - status.clean_step is PRESENT and an EMPTY map (null/absent = unreadable, not "idle")
+       - status.provision_updated_at parses, and is strictly after the CR's creation
+     toDate returns the ZERO time on a parse failure, which would read as "very old" and make
+     `After` true for a zero creationTimestamp, so both zero times are refused explicitly. */}}
+{{- define "baremetal-host.cleanCompleted" -}}
+{{- if .Values.cleanSteps -}}
+{{- $node := lookup (include "baremetal-host.nodeApiVersion" .) "BaremetalNode" (include "baremetal-host.nodeNamespace" .) .Values.nodeName -}}
+{{- $cr := lookup (include "baremetal-host.nodeApiVersion" .) "NodeProvision" (include "baremetal-host.nodeNamespace" .) (include "baremetal-host.cleanName" .) -}}
+{{- if and $node $cr -}}
+{{- $step := dig "status" "clean_step" nil $node -}}
+{{- $updated := dig "status" "provision_updated_at" "" $node -}}
+{{- $created := dig "metadata" "creationTimestamp" "" $cr -}}
+{{- if and (kindIs "map" $step) (eq (len $step) 0) $updated $created -}}
+{{- $updatedT := toDate "2006-01-02T15:04:05Z07:00" $updated -}}
+{{- $createdT := toDate "2006-01-02T15:04:05Z07:00" $created -}}
+{{- if and (not $updatedT.IsZero) (not $createdT.IsZero) ($updatedT.After $createdT) -}}true{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
 {{/* Translate spec.image into Ironic's instance_info shape. spec.image.root_device maps to
      instance_info.root_device, image.source -> image_source, etc. spec.networkData (the
      deployed OS's view of networking) flows to instance_info.network_data.

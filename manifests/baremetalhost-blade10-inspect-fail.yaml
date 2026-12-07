@@ -27,7 +27,7 @@
 # redfish_system_id -- not a wrong password. Changing that is a separate piece
 # of work; do not change it here without re-running the walk and recording it.
 ---
-apiVersion: composition.krateo.io/v0-8-1
+apiVersion: composition.krateo.io/v0-8-2
 kind: BaremetalHost
 metadata:
   name: blade10
