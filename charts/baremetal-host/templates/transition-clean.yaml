@@ -28,10 +28,17 @@
          node would clean forever, or provide would stall forever. Same reasoning as
          transition-inspect.yaml, which renders through its whole window. Ironic would
          refuse a clean CREATED in these states, so existence is required.
-       `clean hold` (a clean paused at a hold step) is included on the same argument:
-       cleanSteps is raw passthrough, so the chart cannot rule a hold step out, and the
-       branch cannot create anything. I have not verified in Ironic's source how a node
-       enters it.
+       `clean hold` is NOT speculative, and is the worst of the three to prune in.
+       `hold` is a RESERVED clean step: Ironic's own documented example clean_steps is
+       `erase_devices` followed by `hold`, and the node then enters `clean hold`. The
+       state machine has CLEANING -> CLEANHOLD and CLEANWAIT -> CLEANHOLD on 'hold',
+       and CLEANHOLD -> CLEANWAIT on 'unhold'. Critically, while a node is held its
+       heartbeats are RECORDED BUT NOT ACTED ON, specifically so it does not time out
+       -- so it can sit in `clean hold` indefinitely, by design, waiting for an
+       operator's `unhold`. The pruning window here is therefore UNBOUNDED, not a brief
+       race, and cleanSteps is raw passthrough so a user writing Ironic's own example
+       hits it. Source: docs.openstack.org/ironic/latest admin/steps.html and
+       admin/cleaning.html, plus ironic/common/state_machine.py (read 2026-12-07).
        After completion the CR keeps rendering at manageable: the same single CR, not a
        second dispatch. */ -}}
 {{- $inspected := or (not .Values.enableInspection) (include "baremetal-host.inspectionFinishedAt" .) }}
