@@ -1,11 +1,18 @@
 # manageable -> available. Gated so it does NOT race transition-inspect when
-# enableInspection is true and inspection hasn't completed yet.
+# enableInspection is true and inspection hasn't completed yet, NOR transition-clean when
+# cleanSteps is set: Ironic accepts whichever request lands first and refuses the other
+# with 400 (#259). Order at manageable is inspect -> clean -> provide. The clean gate is
+# POSITIVE evidence only (baremetal-host.cleanCompleted); see its comment for why
+# "clean_step is empty" alone cannot distinguish before from after a clean.
 {{- if .Values.nodeName }}
 {{- if not (include "baremetal-host.detached" .) }}
 {{- if eq (include "baremetal-host.provisionState" .) "manageable" }}
 {{- $okToProvide := true }}
 {{- if .Values.enableInspection }}
 {{- if not (include "baremetal-host.inspectionFinishedAt" .) }}{{- $okToProvide = false }}{{- end }}
+{{- end }}
+{{- if .Values.cleanSteps }}
+{{- if not (include "baremetal-host.cleanCompleted" .) }}{{- $okToProvide = false }}{{- end }}
 {{- end }}
 {{- if $okToProvide }}
 apiVersion: {{ include "baremetal-host.nodeApiVersion" . }}

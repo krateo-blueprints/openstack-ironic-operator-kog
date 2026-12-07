@@ -5,16 +5,28 @@
 # Pending CR sits idle until pruned on the next state change. This is the same "name
 # encodes the intent" pattern as transition-power.
 #
+# Ordering at manageable: inspect (if enabled) -> clean -> provide. See transition-provide.yaml
+# and baremetal-host.cleanCompleted for the completion signal.
+#
 # Gated on state=manageable so we don't fight active deploys; to clean an active node,
 # drop spec.image.source so transition-undeploy drives it back to manageable first.
 {{- if and .Values.nodeName .Values.cleanSteps }}
 {{- if not (include "baremetal-host.detached" .) }}
-{{- if eq (include "baremetal-host.provisionState" .) "manageable" }}
-{{- $hash := .Values.cleanSteps | toJson | sha256sum | trunc 10 }}
+{{- $state := include "baremetal-host.provisionState" . }}
+{{- /* Renders at manageable once inspection (if enabled) is done, so clean follows inspect
+       rather than racing it and provide (#259). It also keeps rendering while Ironic is
+       `cleaning`, but ONLY if the CR already exists: the CR's creationTimestamp is the
+       baseline that tells "cleaned" from "not yet cleaned" (cleaning ends where it began),
+       so pruning it at `cleaning` would re-create it at manageable and clean forever. It
+       never CREATES a clean at `cleaning` (Ironic would refuse it). Once rendered the CR
+       keeps rendering at manageable after completion; that is the same single CR, not a
+       second dispatch. */ -}}
+{{- $inspected := or (not .Values.enableInspection) (include "baremetal-host.inspectionFinishedAt" .) }}
+{{- if or (and (eq $state "manageable") $inspected) (and (eq $state "cleaning") (include "baremetal-host.cleanCRExists" .)) }}
 apiVersion: {{ include "baremetal-host.nodeApiVersion" . }}
 kind: NodeProvision
 metadata:
-  name: {{ printf "%s-clean-%s" .Release.Name $hash | trunc 63 | trimSuffix "-" }}
+  name: {{ include "baremetal-host.cleanName" . }}
   namespace: {{ include "baremetal-host.nodeNamespace" . }}
   {{- if (.Values.debug).connectorVerbose }}
   annotations:

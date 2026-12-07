@@ -16,9 +16,17 @@
 # `manageable` as plain strings at .status.provision_state). No NodeProvision/NodePower CR is ever
 # applied here; they are only rendered.
 #
-# KNOWN DEFECT ARMS (XFAIL): at `manageable` with cleanSteps set, the chart emits TWO
-# NodeProvision objects. Those cells expect the observed bad value; they report KNOWN-DEFECT and
-# do not fail the run, and they FAIL if the defect disappears (XPASS) so the marker cannot rot.
+# THE CLEAN / PROVIDE ORDER (#259, fixed). At `manageable` with cleanSteps set the chart used to
+# emit clean AND provide (or inspect) and Ironic refused whichever landed second. Now the order is
+# inspect -> clean -> provide, and `provide` fires only on POSITIVE evidence that the clean
+# completed: the clean NodeProvision CR exists, status.clean_step is a present empty map, and
+# status.provision_updated_at is strictly after that CR's creationTimestamp. The test injects
+# provision_updated_at / clean_step the same way it injects provision_state, and plants the clean
+# CR itself (the only NodeProvision it ever applies; it has no Configuration, so nothing sends it
+# to Ironic). creationTimestamp cannot be set, so "before the clean" is provision_updated_at in
+# the year 2000 and "after" is the year 2099; the comparison is what is under test, not the clock.
+# XFAIL machinery stays (a cell marked `XFAIL:<bad tokens>` must equal the bad value and FAILS if
+# it changes) but no cell uses it any more.
 #
 # Exit: 0 all cells as expected | 1 a cell differs | 2 VOID (could not observe; never a pass).
 #
@@ -87,14 +95,46 @@ render() {  # render <nodeName> <extra helm args...> ; echoes tokens ; returns 2
   extract <"$f"; rm -f "$f" "$f.err"
 }
 
+# Injected alongside provision_state; set per profile (empty = null = the field is unreadable).
+PU=""        # status.provision_updated_at
+STEP=""      # status.clean_step, a JSON object ("{}" = idle); empty = null
 set_status() {  # set_status <state> <inspection_finished_at>; succeeds only if the write reads back
-  local fj=null sj=null
+  local fj=null sj=null pj=null stj=null
   [ -n "$2" ] && fj="\"$2\""
   [ -n "$1" ] && sj="\"$1\""
+  [ -n "$PU" ] && pj="\"$PU\""
+  [ -n "$STEP" ] && stj="$STEP"
   kc -n "$NS" patch "$NODEGVR" "$NODE" --subresource=status --type=merge \
-    -p "{\"status\":{\"provision_state\":$sj,\"inspection_finished_at\":$fj}}" >/dev/null || return 1
-  local got; got=$(kc -n "$NS" get "$NODEGVR" "$NODE" -o jsonpath='{.status.provision_state}|{.status.inspection_finished_at}')
-  [ "$got" = "$1|$2" ]
+    -p "{\"status\":{\"provision_state\":$sj,\"inspection_finished_at\":$fj,\"provision_updated_at\":$pj,\"clean_step\":$stj}}" >/dev/null || return 1
+  local got; got=$(kc -n "$NS" get "$NODEGVR" "$NODE" -o jsonpath='{.status.provision_state}|{.status.inspection_finished_at}|{.status.provision_updated_at}')
+  [ "$got" = "$1|$2|$PU" ] || return 1
+  # clean_step is compared as JSON: an empty object prints as {} and a null/absent one as nothing.
+  got=$(kc -n "$NS" get "$NODEGVR" "$NODE" -o jsonpath='{.status.clean_step}')
+  [ "$got" = "$STEP" ]
+}
+
+# The clean NodeProvision CR is the baseline for "cleaned vs not yet cleaned"; the chart looks it
+# up by name. Same name the chart computes: <release>-clean-<sha256(toJson(cleanSteps))[:10]>.
+CLEAN_JSON='[{"interface":"deploy","step":"erase_devices"}]'
+CLEAN_CR="$REL-clean-$(printf '%s' "$CLEAN_JSON" | shasum -a 256 | cut -c1-10)"
+NPGVR=nodeprovisions.v1-0-0.baremetal.ogen.krateo.io
+ensure_clean_cr() {
+  cat <<YAML | kc apply -f - >/dev/null || return 1
+apiVersion: baremetal.ogen.krateo.io/v1-0-0
+kind: NodeProvision
+metadata: {name: $CLEAN_CR, namespace: $NS}
+spec:
+  configurationRef: {name: no-such-config, namespace: $NS}
+  node_id: $NODE
+  target: clean
+  clean_steps: $CLEAN_JSON
+YAML
+  kc -n "$NS" get "$NPGVR" "$CLEAN_CR" >/dev/null
+}
+drop_clean_cr() {
+  kc -n "$NS" patch "$NPGVR" "$CLEAN_CR" --type=merge -p '{"metadata":{"finalizers":[]}}' >/dev/null 2>&1
+  kc -n "$NS" delete "$NPGVR" "$CLEAN_CR" --ignore-not-found --wait=true >/dev/null 2>&1
+  ! kc -n "$NS" get "$NPGVR" "$CLEAN_CR" >/dev/null 2>&1
 }
 
 echo "== VOID checks (run first) =="
@@ -106,6 +146,7 @@ kc create ns "$NS" >/dev/null || { echo "VOID: cannot create $NS"; exit 2; }
 # the finalizer can never be released and the namespace would hang Terminating. The node was never
 # sent to Ironic (no Configuration -> rdc cannot reach it), so releasing it is safe.
 cleanup() {
+  kc -n "$NS" patch "$NPGVR" "$CLEAN_CR" --type=merge -p '{"metadata":{"finalizers":[]}}' >/dev/null 2>&1
   kc -n "$NS" patch "$NODEGVR" "$NODE" --type=merge -p '{"metadata":{"finalizers":[]}}' >/dev/null 2>&1
   kc delete ns "$NS" --wait=false >/dev/null 2>&1
 }
@@ -173,10 +214,39 @@ cell_check deploy-no-cdrive ""  "enroll=manage(manage);manageable=provide(provid
 cell_check undeploy        ""  "enroll=manage(manage);manageable=provide(provide);deploying=undeploy(deleted);wait call-back=undeploy(deleted);active=undeploy(deleted);deploy failed=undeploy(deleted);clean failed=undeploy(deleted);=marker:undeploy-blocked" "${IMG[@]}" --set undeploy=true
 cell_check power-on        ""  "=$ON;enroll=manage(manage) $ON;manageable=$ON provide(provide);verifying=$ON;inspecting=$ON;inspect wait=$ON;cleaning=$ON;available=$ON;deploying=$ON;wait call-back=$ON;active=$ON;deploy failed=$ON;clean failed=$ON;deleting=$ON" --set online=true
 cell_check detached        ""  "" --set detached=true
-# clean has NO inspection gate and does not suppress provide/inspect.
-cell_check clean           ""  "enroll=manage(manage);manageable=XFAIL:clean(clean) provide(provide)" "${CLEAN[@]}"
-cell_check clean+inspect   ""  "enroll=manage(manage);manageable=XFAIL:clean(clean) inspect(inspect);inspecting=inspect(inspect);inspect wait=inspect(inspect)" --set enableInspection=true "${CLEAN[@]}"
-cell_check clean+inspected "2026-01-01T00:00:00Z" "enroll=manage(manage);manageable=XFAIL:clean(clean) provide(provide)" --set enableInspection=true "${CLEAN[@]}"
+# Order at manageable: inspect -> clean -> provide. With NO clean CR yet, clean (or inspect while
+# inspection is pending) is the ONLY transition; provide is withheld because the completion
+# signal is positive-evidence-only. At `cleaning` nothing is CREATED (Ironic would refuse it).
+drop_clean_cr || { echo "VOID: cannot ensure the clean CR is absent"; exit 2; }
+cell_check clean           ""  "enroll=manage(manage);manageable=clean(clean)" "${CLEAN[@]}"
+cell_check clean+inspect   ""  "enroll=manage(manage);manageable=inspect(inspect);inspecting=inspect(inspect);inspect wait=inspect(inspect)" --set enableInspection=true "${CLEAN[@]}"
+cell_check clean+inspected "2026-01-01T00:00:00Z" "enroll=manage(manage);manageable=clean(clean)" --set enableInspection=true "${CLEAN[@]}"
+# Control for the empty-read hazard: the node LOOKS cleaned (future provision_updated_at, idle
+# clean_step) but the clean CR is absent, so there is no baseline. Must NOT release provide.
+PU="2099-01-01T00:00:00Z"; STEP="{}"
+cell_check clean-no-cr     ""  "enroll=manage(manage);manageable=clean(clean)" "${CLEAN[@]}"
+
+# From here the clean CR exists (it is the baseline; transition-clean keeps rendering it through
+# `cleaning` and after completion, so it is the same single CR and not a second dispatch).
+ensure_clean_cr || { echo "VOID: cannot create the clean CR"; exit 2; }
+got=$(kc -n "$NS" get "$NPGVR" "$CLEAN_CR" -o jsonpath='{.metadata.name}'); [ "$got" = "$CLEAN_CR" ] || { echo "VOID: clean CR read back as [$got]"; exit 2; }
+# not completed: every one of these must emit clean and NEVER provide
+PU="2000-01-01T00:00:00Z"; STEP="{}"
+cell_check clean-before    ""  "enroll=manage(manage);manageable=clean(clean);cleaning=clean(clean)" "${CLEAN[@]}"
+PU="2099-01-01T00:00:00Z"; STEP='{"interface":"deploy","step":"erase_devices"}'
+cell_check clean-step-set  ""  "enroll=manage(manage);manageable=clean(clean);cleaning=clean(clean)" "${CLEAN[@]}"
+PU="2099-01-01T00:00:00Z"; STEP=""
+cell_check clean-step-null  ""  "enroll=manage(manage);manageable=clean(clean);cleaning=clean(clean)" "${CLEAN[@]}"
+PU=""; STEP="{}"
+cell_check clean-pu-null    ""  "enroll=manage(manage);manageable=clean(clean);cleaning=clean(clean)" "${CLEAN[@]}"
+# completed: provision_updated_at after the CR's creation, clean_step an idle {}.
+# provide is released; the single clean CR keeps rendering; at `cleaning` provide never renders.
+PU="2099-01-01T00:00:00Z"; STEP="{}"
+cell_check clean-after      ""  "enroll=manage(manage);manageable=clean(clean) provide(provide);cleaning=clean(clean)" "${CLEAN[@]}"
+# with inspection enabled the order is inspect first: not yet inspected -> inspect only.
+cell_check clean-after+inspect "" "enroll=manage(manage);manageable=inspect(inspect);inspecting=inspect(inspect);inspect wait=inspect(inspect)" --set enableInspection=true "${CLEAN[@]}"
+cell_check clean-after+inspected "2026-01-01T00:00:00Z" "enroll=manage(manage);manageable=clean(clean) provide(provide);cleaning=clean(clean)" --set enableInspection=true "${CLEAN[@]}"
+PU=""; STEP=""
 
 echo "== $CELLS cells, $KNOWN known-defect cells =="
 if [ $FAIL -ne 0 ]; then echo "FAIL"; exit 1; fi

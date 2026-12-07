@@ -49,6 +49,12 @@ spec:
       - last_error
       - maintenance
       - maintenance_reason
+      # Clean-completion signal for the baremetal-host chart (#259). APPEND-ONLY. Neither is
+      # enough alone: cleaning ends where it began (manageable), so clean_step == {} holds
+      # before AND after a clean; the chart compares provision_updated_at against the clean
+      # CR's creationTimestamp (baremetal-host.cleanCompleted).
+      - clean_step
+      - provision_updated_at
       # `owner` is deliberately NOT surfaced here. status mirrors only what something
       # READS BACK, and nothing does: no chart template gates on the observed owner,
       # and rest-dynamic-controller compares spec.owner against the GET response body
