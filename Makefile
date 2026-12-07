@@ -1355,7 +1355,7 @@ check-release-notes-fallback:
 release-notes-fallback-live:   # networked; VOID (exit 2, NOT a pass) without gh auth
 	python3 -I scripts/check-release-notes-fallback.py
 
-check: check-release-set-selftest check-screen-flags check-go-fmt check-findby-reachability check-upstream-arm-drift check-properties-fixture check-examples check-mapping-sources check-oas-defaults check-path-forms check-schema-warnings-selftest check-blueprints check-restdefinition-shape check-chart-version-moved check-chart-version-form check-chart-renders check-charts-render-something check-release-table check-ingress-docs check-retired-key-instructions check-worker-node-ip check-undeploy-blocked-marker check-publisher-keys check-lab-cd-versions check-bmc-passthrough check-policy-override check-spec-update-path check-publisher-scope-selftest check-transition-gates check-arm7-selftest check-chart-selection-selftest check-committed-credentials check-condition-flap-watcher-selftest check-capture-watch-stream-selftest check-resync-cadence-selftest check-core-provider-upgrade-path check-findby-resolves check-findby-identifier-in-item check-screens-are-wired check-lab-probe-dryrun check-sweep-selftest check-meta-screen-arms check-release-notes-fallback   # every standing screen
+check: check-release-set-selftest check-screen-flags check-go-fmt check-findby-reachability check-upstream-arm-drift check-properties-fixture check-examples check-mapping-sources check-oas-defaults check-path-forms check-schema-warnings-selftest check-blueprints check-restdefinition-shape check-chart-version-moved check-chart-version-form check-chart-renders check-charts-render-something check-release-table check-ingress-docs check-retired-key-instructions check-worker-node-ip check-undeploy-blocked-marker check-publisher-keys check-lab-cd-versions check-bmc-passthrough check-policy-override check-spec-update-path check-publisher-scope-selftest check-transition-gates check-arm7-selftest check-chart-selection-selftest check-committed-credentials check-condition-flap-watcher-selftest check-capture-watch-stream-selftest check-resync-cadence-selftest check-core-provider-upgrade-path check-findby-resolves check-findby-identifier-in-item check-screens-are-wired check-lab-probe-dryrun check-sweep-selftest check-meta-screen-arms check-release-notes-fallback check-bmc-secret-in-status   # every standing screen
 	@echo "all standing screens passed"
 
 # check-channel-entry-selftest stood here and went on 2026-11-28 with the release-chart
@@ -1363,6 +1363,14 @@ check: check-release-set-selftest check-screen-flags check-go-fmt check-findby-r
 # publish-chart at charts 1.13.2, which carries krateo-blueprints/charts#53; this repo is
 # now on 2.3.2, which pins charts 1.14.1, so the condition still holds. Its history is in
 # docs/MARKETPLACE.md.
+
+check-bmc-secret-in-status:   # a BMC password must not be able to reach CR status (#261)
+# Two layers keep driver_info.redfish_password out of status: no allowlist admits it, and
+# node's observe verbs strip it. Both are measured safe and neither was enforced. Reads
+# git's TRACKED set (never .claude/worktrees); needs no cluster. Exit 0 PASS, 1 FAIL,
+# 3 VOID (= NOT a pass). The self-test runs first and the && is load-bearing.
+	python3 -I scripts/check-bmc-secret-in-status.py --self-test && \
+		python3 -I scripts/check-bmc-secret-in-status.py
 
 check-release-set-selftest:   # prove the built-set check can FAIL before trusting its silence
 # hack/verify-release-set.py compares what release-oci built with charts/*/Chart.yaml, in

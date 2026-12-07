@@ -1,9 +1,31 @@
 # Gap 7 (docs/TEST-PLAN.md): inspect failure recovery.
-# Wrong Redfish password causes inspect to fail. Verify chart doesn't loop:
-# transition-inspect renders once, fires PUT once, Ironic lands in
-# `inspect failed`, chart's gate excludes that state -> no further
-# NodeProvision, cdc reconcile is idle. Recovery requires manual fix
-# (driver_info password) AND a manual target=manage to re-enter manageable.
+#
+# THIS MANIFEST DOES NOT REACH THE STATE IT DESCRIBES, IN THIS LAB. Applying it
+# does not test inspect-failure recovery, and a PASS from it means nothing.
+# Measured and recorded in docs/TEST-PLAN.md:48-50 and again at :454-457 -- this
+# node, with the bogus password below, walked
+#     enroll -> manage -> manageable -> inspecting -> inspect wait -> manageable
+# UNIMPEDED, because the lab's sushy-emulator at 172.19.74.11:8000 does not
+# enforce Redfish auth at all. Wrong credentials are simply accepted, inspection
+# succeeds, and `inspect failed` is never entered. A bad password is a
+# physical-BMC trigger that does not translate to the emulator.
+#
+# CONSEQUENCE: the chart's behaviour at `inspect failed` is UNVERIFIED here. The
+# design intent below is what the chart is written to do, read from the template
+# -- not something this fixture has ever demonstrated.
+#
+# DESIGN INTENT (unexercised): transition-inspect renders once, fires PUT once,
+# Ironic lands in `inspect failed`, and the template's state gate
+# (manageable + inspecting + inspect wait -- see transition-inspect.yaml)
+# excludes that state, so no further NodeProvision is created and cdc goes idle.
+# Recovery then requires a manual driver_info fix AND a manual target=manage to
+# re-enter manageable -- which is itself a deviation from this repo's
+# desired-state principle, and is why the intent is worth testing for real.
+#
+# TO ACTUALLY REACH `inspect failed` the trigger has to be something the
+# emulator cannot shrug off -- a dead redfish_address port or a non-existent
+# redfish_system_id -- not a wrong password. Changing that is a separate piece
+# of work; do not change it here without re-running the walk and recording it.
 ---
 apiVersion: composition.krateo.io/v0-8-2
 kind: BaremetalHost

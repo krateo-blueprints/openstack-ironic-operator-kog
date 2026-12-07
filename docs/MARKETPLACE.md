@@ -274,8 +274,9 @@ repo calls 2.3.0 as of that date, so the publisher it runs is the fixed one, and
 finally applies to it. The reading discriminates (it separated 1.11.0 from 1.12.0), so it is
 not a failed grep. The lesson that held throughout: re-measure the PIN of the release-oci a
 repo calls, never the PR number, because a merged fix nothing calls changes nothing. The pin has since moved to 3.5.1
-(#180, 2026-12-05). It keeps the fix and the `--connect-timeout 10 --max-time 30` on the
-wait loop's curls -- but 3.5.1 pins publish-chart at a **main commit** (`cf6280d1`,
+(#180, 2026-12-05) and then to 3.8.1 (#228), which pins publish-chart at the same main
+commit `cf6280d1`, so the property below carries over unchanged. It keeps the fix and the `--connect-timeout 10 --max-time 30` on the
+wait loop's curls -- but 3.5.1 (and 3.8.1) pins publish-chart at a **main commit** (`cf6280d1`,
 2026-12-01) rather than a charts tag, so that property can no longer be cleared by reading
 a charts version. It was verified by probing the file at three refs, counting timeout
 flags: charts 1.13.2 gives 0, charts 1.14.1 gives 2, `cf6280d1` gives 2.
@@ -291,7 +292,7 @@ CompositionDefinition), because the chart renders per instance.
 
 ```
 git tag 1.2.3 && git push --tags
-      └─ release-chart.yaml / release           → krateo-platformops/.github release-oci 3.5.1, which runs
+      └─ release-chart.yaml / release           → krateo-platformops/.github release-oci 3.8.1, which runs
                                                    mode (decides dry-run vs publish and the commit, once,
                                                      for every job below -- new in 3.x),
                                                    index-preflight (token present, no whitespace),
@@ -465,7 +466,8 @@ JOB's conclusion, not a RUN's. What moved since:
   measured.
 - **A defect found in a file that is not ours.**
   `krateo-platformops/.github/.github/workflows/release-oci.yaml:354`, **at ref
-  `5da09934` (3.5.1), which is this repo's current pin**, is the other exact hit and is a
+  `5da09934` (3.5.1), which was this repo's pin when this was measured (it is now
+  3.8.1, `b963a32a`, and this citation was NOT re-measured at 3.8.1)**, is the other exact hit and is a
   comment, not a reader: a migration note telling a repo that adopts the shared release to
   pass `charts_publish_token: secrets.CHARTS_PUBLISH_TOKEN`.
 
@@ -668,7 +670,7 @@ path" above. It was a detector that ran after the publish: it read the URL the i
 pipeline that used the consumer's credentials rather than the publisher's, and its
 purpose was to make an unfetchable entry loud on the first release instead of silent until
 someone tried to install. That job is now the publisher's (release-oci 2.3.0 at charts
-1.13.2 when it was deleted; this repo is now on 3.5.1, whose publish-chart pin is the main
+1.13.2 when it was deleted; this repo is now on 3.8.1 (3.5.1 until #228), whose publish-chart pin is the main
 commit `cf6280d1`, which still carries #53 and still bounds the wait loop's curls --
 verified by probe, since there is no charts version number to read; PUBLISHING.md rule 8). The script is in git history before the deletion commit.
 
