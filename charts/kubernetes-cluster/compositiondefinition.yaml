@@ -17,7 +17,7 @@
 # ORDER MATTERS. Register baremetal-host FIRST. This blueprint renders
 # BaremetalHost resources at the apiVersion in its `lifecycleApiVersion` input,
 # which defaults to the baremetal-host version this chart was released against
-# (v0-8-1). This note read "(v0-6-3)" while the default was already v0-6-5, so
+# (v0-8-2). This note read "(v0-6-3)" while the default was already v0-6-5, so
 # treat _helpers.tpl as the source and this line as a comment that drifts.
 # Registering this one first leaves every render failing against an apiVersion
 # nothing serves yet.
@@ -30,7 +30,7 @@ metadata:
 spec:
   chart:
     url: oci://ghcr.io/krateo-blueprints/charts/kubernetes-cluster
-    version: "0.17.4"
+    version: "0.17.5"
     # Served from the Marketplace's classic Helm channel instead of OCI:
     #   url: https://krateo-blueprints.github.io/charts/blueprints
     #   repo: kubernetes-cluster

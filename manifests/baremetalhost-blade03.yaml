@@ -36,7 +36,7 @@ type: Opaque
 stringData:
   redfish_password: baremetal
 ---
-apiVersion: composition.krateo.io/v0-8-1
+apiVersion: composition.krateo.io/v0-8-2
 kind: BaremetalHost
 metadata:
   name: blade03

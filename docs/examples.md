@@ -18,7 +18,7 @@ timestamp: 2026-08-11T00:00:00Z
   `active` through the `composition-dynamic-controller` generated from the
   `baremetal-host` `CompositionDefinition`. It shows the load-bearing spec fields (node
   identity, `driver`, PXE ports, `spec.image`, power) and the chart-version-encoded
-  `apiVersion` (`composition.krateo.io/v0-8-1`). It runs against the local standalone
+  `apiVersion` (`composition.krateo.io/v0-8-2`). It runs against the local standalone
   Ironic with no hardware, and is what `make composition-demo` applies.
 
 For more CR shapes, `manifests/` carries example instances of every kind — `BaremetalHost`
