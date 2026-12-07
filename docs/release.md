@@ -1,7 +1,7 @@
 ---
 type: Runbook
 title: openstack-ironic-operator-kog — release
-description: How the four charts are published — one SemVer tag runs release-chart.yaml, which lints, packages and pushes all four charts to GHCR as OCI artifacts at each chart's own Chart.yaml version.
+description: How the charts are published — one SemVer tag runs release-chart.yaml, which lints, packages and pushes every chart under `charts/` to GHCR as OCI artifacts at each chart's own Chart.yaml version.
 resource: oci://ghcr.io/krateo-blueprints/charts/baremetal-host
 tags: [ironic, release, oci, ghcr]
 timestamp: 2026-08-11T00:00:00Z
@@ -9,7 +9,7 @@ timestamp: 2026-08-11T00:00:00Z
 
 # Release
 
-The four charts version **independently** — each carries its own `version` in its
+The charts under `charts/` version **independently** — each carries its own `version` in its
 `Chart.yaml` — but they are published together by one workflow on any SemVer tag.
 
 ## What a tag ships
@@ -29,8 +29,10 @@ everything is built and checked and nothing is pushed.
 
 There is **no single tag-version guard**: the tag triggers the run, but each chart is pushed
 at whatever version its own `Chart.yaml` declares. Bumping one chart and tagging still
-re-publishes all four (at their current versions) — harmless, since a push of an unchanged
-version is a no-op.
+re-publishes every chart under `charts/` at its current version. That is harmless only when
+a chart's content is also unchanged. If a chart's files changed but its `Chart.yaml` `version`
+did not, the tag re-pushes that version with different bytes and silently overwrites what
+consumers already hold. Bump the version of every chart whose content changed before tagging.
 
 ## Steps
 
@@ -84,7 +86,7 @@ withdraw it, so treat that entry as abandoned rather than current.
 > The `publish-blueprints-channel` gate caught it — *"kubernetes-cluster 0.15.2: its
 > CompositionDefinition installs version '0.15.1'"* — but **after** `helm push` had already
 > succeeded in the same workflow, so the artifact exists. It is left immutable rather than
-> overwritten, for the reason this page gives below: a re-push changes bytes that consumers
+> overwritten, for the reason given under "There is no single tag-version guard" above: a re-push changes bytes that consumers
 > already hold. `0.15.3` is the corrected release.
 >
 > The local gate `make check-blueprints` catches this before a tag, and it was not run.
