@@ -2249,10 +2249,27 @@ intervention — clearing `krateo.io/external-create-pending` — and its most
 quotable fragment argues for the opposite of its own prose. An operator who
 trusts it duplicates a live resource on physical hardware.
 
+The phrase *"if it is safe to proceed"* is worse than this paragraph first
+stated. It reads as consent to a reassessment on the next reconcile; it is
+consent to an immediate create, because removing the annotation is itself the
+create dispatch (see the correction after the result block below).
+
 **Why only blade06.** All six CRs carry `external-create-pending`. The five
 healthy ones *also* carry `external-create-succeeded` from an earlier create;
 blade06 carries `external-create-failed` instead. So the differentiator is not
-the pending annotation — it is whether a create was ever confirmed. The pruned
+the pending annotation. *Correction, read from the runtime source afterwards
+(`unstructured-runtime`, `pkg/meta/meta.go`):* it is not "whether a create was
+ever confirmed" either. There are four tracking annotations, not three:
+`external-create-pending`, `-succeeded`, `-failed` and `-not-requested`
+(constants at `meta.go:29`, `:38`, `:43`, `:52`). `ExternalCreateIncomplete`
+(`meta.go:307-322`) is a recency test: creation is incomplete when pending is
+strictly newer than the newest of the other three, and timestamps are
+second-granular, so a tie reads as done. The measurement above stands: five CRs
+carried a succeeded, and blade06 carried a failed older than its pending
+(06:28:55 against 06:29:15), so pending was the newest. We did not record the
+succeeded-versus-pending timestamps of the five. A check written as "pending
+set and no succeeded/failed" omits not-requested and would read a resolved
+not-requested pass as incomplete. The pruned
 `node_id` is universal; needing the create path again is what blade06 had and
 the others did not. **This falsified my first hypothesis**, which was that the
 pruned identifier caused the wedge directly: five CRs with the identical pruned
@@ -2393,14 +2410,35 @@ reporting `active / power on / target_power_state=None / last_error=None`, and
 the CR's `target` already `power on`, so a retried create is idempotent —
 `krateo.io/external-create-pending` was cleared.
 
+The decision was right; the reason we believed it safe was not. At the time we
+treated the clear as permission for the next reconcile to reassess. It is not:
+deleting `external-create-pending` fires the builder's OnDelete trigger, which
+enqueues a Create at once (`meta.go:45-51`, citing oasgen-provider#674). The
+delete IS the create dispatch, so any independent confirmation has to happen
+BEFORE the delete; there is no reconcile interval of slack. Here the
+confirmation had been done first and the create was idempotent, which is what
+made it safe. The runtime's own comment on the neighbouring predicate states the
+hazard (`ExternalCreateRefusedUnconfirmed`, `meta.go:324-334`): a refusal
+classified as not-committed is safe to retry blindly "AT THE MOMENT OF
+CLASSIFICATION and not two seconds later. The resource can appear by a route
+this controller did not take, and then the retry duplicates it."
+
 **Result, within 20 seconds:**
 
 ```
-external-create-pending   = 2026-11-05T07:54:53Z   (re-set by the retry)
+external-create-pending   = 2026-11-05T07:54:53Z   (re-set by the Create that the delete enqueued)
 external-create-succeeded = 2026-11-05T07:54:55Z   (2s later)
 Ready  = False / Pending          at 07:54:54Z
 Synced = True  / ReconcileSuccess at 07:55:25Z
 ```
+
+This was not a retry. We deleted the annotation, and that deletion enqueued the
+Create immediately (`meta.go:45-51`, oasgen-provider#674); the runtime then
+stamped a fresh pending, followed by succeeded two seconds later. As far as this
+repo goes, nothing tracked here reads these annotations to decide anything: the
+only tracked files naming them are this document, two `evidence/` captures, a
+comment in `manifests/restdefinition-provision.yaml`, and `hack/capture-watch-stream.py`,
+which only prints them.
 
 And the hardware, against blade01 as control:
 
