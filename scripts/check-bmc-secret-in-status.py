@@ -70,10 +70,15 @@ NODE_KIND = "BaremetalNode"
 # verbs the OAS says return driver_info that are deliberately NOT transformed:
 # (action) -> reason. Must match a real verb or the screen fails.
 ACCEPTED_UNTRANSFORMED = {
-    "create": "mutating verb; Ironic masks driver_info secrets as '******' in its "
-              "response and layer 1 admits no driver_info into status. NOT MEASURED "
-              "whether rdc publishes a create response into status beyond the allowlist.",
-    "update": "same as create (PATCH response is the Node schema).",
+    "create": "Rests on layer 1 (assertion 3): no allowlist admits driver_info. Ironic masks "
+              "driver_info.redfish_password as '******' -- MEASURED at "
+              "manifests/restdefinition-node.yaml:95 (783-PATCH non-convergence run) and :258 "
+              "(three arms plus a clean baseline control) -- but both measured OBSERVE "
+              "responses only. No create response has been measured; masking is likely an "
+              "API-wide property rather than per-verb, but that is inference. If layer 1 "
+              "were dropped, this verb would be exposed.",
+    "update": "Same as create: the PATCH response is the Node schema. No update response "
+              "has been measured; see the create entry for what was and was not.",
 }
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
