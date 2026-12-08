@@ -36,7 +36,7 @@ set -uo pipefail
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 CHART="${CHART_DIR:-$HERE/../../charts/baremetal-host}"   # CHART_DIR: point at a mutated copy to prove the cells can fail
-NS=csel-probe; NODE=probe; REL=rel
+NS="csel-probe-$$-$(date +%s)"; NODE=probe; REL=rel   # per-run: a killed run must not poison the next one
 NODEGVR=baremetalnodes.v1-0-0.baremetal.ogen.krateo.io
 
 # Rendered YAML -> sorted tokens: `<transition>(<target>)` for NodeProvision/NodePower and
