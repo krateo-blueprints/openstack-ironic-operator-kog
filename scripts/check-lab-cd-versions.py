@@ -28,12 +28,25 @@ chart behind it is reported, not fatal. But if NO chart has a lab manifest, noth
 compared, and that is a VOID: otherwise renaming the manifest prefix turns this into a
 screen that prints `checked 0 ... PASS` forever.
 
+SECOND ASSERTION -- THE CHART-REPO READINESS PROBE. local/chartrepo.yaml has an nginx
+readinessProbe whose httpGet.path names ONE packaged chart by version
+(/baremetal-host-<version>.tgz), so that "Ready" means "this repo serves the chart the
+composition uses". `make chart-host` asserts it by grep but only when someone runs it; the
+chart ConfigMap MERGES rather than prunes, so a probe two bumps stale still read GREEN
+(it named 0.6.4 while the chart was 0.8.2). For every readinessProbe httpGet.path naming
+`<chart>-<version>.tgz`, <version> must equal that chart's Chart.yaml `version:`. The YAML
+is PARSED (comments, which quote old paths on purpose, are never read). A path naming a
+chart that does not exist under charts/ is a finding (the answer is "no"). VOID, not
+finding and not pass: local/chartrepo.yaml missing or unparseable, no readinessProbe
+httpGet.path naming any .tgz, or a .tgz path whose version cannot be extracted.
+
 Exit: 0 PASS, 1 FINDING, 2 VOID (cannot measure: no charts found, an unparseable
 Chart.yaml or manifest, a chart with no `version:`, a manifest with no
 CompositionDefinition or no chart.version/url, charts present but NO lab manifest for any
 of them), 3 PyYAML missing.
 """
 import os
+import re
 import sys
 
 try:
@@ -43,6 +56,9 @@ except ImportError:
     # exit 1, which in this screen family means "findings exist".
     print("check-lab-cd-versions: PyYAML missing -- VOID, not a pass", file=sys.stderr)
     sys.exit(3)
+
+
+PROBED = []  # chart names named by a readiness probe in the last evaluate(), for the report
 
 
 class Void(Exception):
@@ -69,6 +85,58 @@ def chart_identity(root, cdir):
     return str(docs[0].get("name") or cdir), str(version)
 
 
+_TGZ = re.compile(r"^(?P<name>.+?)-(?P<ver>\d+\.\d+\.\d+.*)\.tgz$")
+
+
+def _probe_paths(node):
+    """Every httpGet.path string under any `readinessProbe` key, anywhere in the tree."""
+    found = []
+    if isinstance(node, dict):
+        for k, v in node.items():
+            if k == "readinessProbe" and isinstance(v, dict):
+                get = v.get("httpGet")
+                if isinstance(get, dict) and isinstance(get.get("path"), str):
+                    found.append(get["path"])
+            found.extend(_probe_paths(v))
+    elif isinstance(node, list):
+        for v in node:
+            found.extend(_probe_paths(v))
+    return found
+
+
+def check_probe(root, versions):
+    """(failures, probed) for local/chartrepo.yaml. `versions` maps chart name -> version."""
+    rel = "local/chartrepo.yaml"
+    path = os.path.join(root, rel)
+    if not os.path.isfile(path):
+        raise Void("%s is missing, so the chart-repo readiness probe was not checked" % rel)
+    paths = []
+    for doc in _load(path):
+        paths.extend(_probe_paths(doc))
+    tgz = [p for p in paths if p.endswith(".tgz")]
+    if not tgz:
+        raise Void("%s has no readinessProbe httpGet.path naming a .tgz (found paths: %s), "
+                   "so there is no probed chart version to compare" % (rel, paths or "none"))
+    failures, probed = [], []
+    for p in tgz:
+        m = _TGZ.match(p.rsplit("/", 1)[-1])
+        if not m:
+            raise Void("%s: probe path %r names a .tgz but no <chart>-<version>.tgz "
+                       "version can be extracted from it" % (rel, p))
+        name, ver = m.group("name"), m.group("ver")
+        probed.append(name)
+        if name not in versions:
+            failures.append("%s: readinessProbe path %r names chart %r but no chart of that "
+                            "name exists under charts/" % (rel, p, name))
+        elif ver != versions[name]:
+            failures.append(
+                "%s: readinessProbe path %r names %s %s but charts/%s/Chart.yaml is %s -- "
+                "the probe reads green while serving a chart nobody asked for (the chart "
+                "ConfigMap merges, so the stale tarball is still served)"
+                % (rel, p, name, ver, name, versions[name]))
+    return failures, probed
+
+
 def evaluate(root="."):
     """(failures, checked, absent, orphans). Raises Void when it cannot form an opinion."""
     cdir_root = os.path.join(root, "charts")
@@ -79,8 +147,10 @@ def evaluate(root="."):
                    % os.path.join(os.path.abspath(root), "charts"))
 
     failures, checked, absent = [], [], []
+    versions = {}
     for cdir in charts:
         name, version = chart_identity(root, cdir)
+        versions[name] = version
         rel = "manifests/compositiondefinition-%s.yaml" % cdir
         path = os.path.join(root, rel)
         if not os.path.isfile(path):
@@ -118,6 +188,10 @@ def evaluate(root="."):
                    "for any of them, so no lab manifest was compared (absent: %s)"
                    % (len(charts), ", ".join(absent)))
 
+    probe_failures, probed = check_probe(root, versions)
+    failures.extend(probe_failures)
+    PROBED[:] = probed
+
     orphans = []
     mdir = os.path.join(root, "manifests")
     if os.path.isdir(mdir):
@@ -136,6 +210,7 @@ def main(root="."):
         print("       This is NOT a pass: nothing about lab manifest versions was established.")
         return 2
     print("checked %d lab manifest(s): %s" % (len(checked), ", ".join(checked) or "none"))
+    print("checked chart-repo readiness probe for: %s" % ", ".join(PROBED))
     for a in absent:
         print("  no lab manifest for chart %s (not a finding)" % a)
     for o in orphans:
@@ -143,10 +218,11 @@ def main(root="."):
     if failures:
         for f in failures:
             print("::error::%s" % f)
-        print("FAIL -- %d lab manifest disagreement(s)." % len(failures))
+        print("FAIL -- %d disagreement(s)." % len(failures))
         return 1
     print("PASS -- every present lab manifest pins its chart's current version in both "
-          "`version:` and the `url:` filename.")
+          "`version:` and the `url:` filename, and the chart-repo readiness probe "
+          "names its chart's current version.")
     return 0
 
 
@@ -161,7 +237,19 @@ def self_test():
     passed = total = 0
 
     def mk(tmp, chart_ver="0.7.0", pin="0.7.0", url_ver="0.7.0", manifest=True,
-           chart_yaml=None, manifest_text=None, charts=True, other=False):
+           chart_yaml=None, manifest_text=None, charts=True, other=False,
+           probe_name="demo", probe_ver=None, repo_text=None, repo=True):
+        if repo:
+            os.makedirs(os.path.join(tmp, "local"))
+            with open(os.path.join(tmp, "local", "chartrepo.yaml"), "w") as fh:
+                fh.write(repo_text if repo_text is not None else
+                         "# historical: a probe once named /demo-0.1.0.tgz and 404ed\n"
+                         "# path: /demo-$(VER).tgz\n"
+                         "apiVersion: apps/v1\nkind: Deployment\nspec:\n  template:\n"
+                         "    spec:\n      containers:\n        - name: nginx\n"
+                         "          readinessProbe:\n            httpGet:\n"
+                         "              path: /%s-%s.tgz\n              port: 80\n"
+                         % (probe_name, probe_ver or chart_ver))
         if charts:
             os.makedirs(os.path.join(tmp, "charts", "demo"))
             with open(os.path.join(tmp, "charts", "demo", "Chart.yaml"), "w") as fh:
@@ -215,25 +303,25 @@ def self_test():
     # directory and name differ must pass when the url carries the NAME, and a mutant that
     # builds the expectation from the directory name would reject it.
     case("chart name differs from its directory; url carries the name -> PASS", 0, ["PASS"],
-         chart_yaml="apiVersion: v2\nname: demo-chart\nversion: 0.7.0\n",
+         chart_yaml="apiVersion: v2\nname: demo-chart\nversion: 0.7.0\n", probe_name="demo-chart",
          manifest_text="---\napiVersion: core.krateo.io/v1alpha1\nkind: CompositionDefinition\n"
                        "metadata:\n  name: demo\nspec:\n  chart:\n"
                        "    url: http://chartrepo/demo-chart-0.7.0.tgz\n    version: \"0.7.0\"\n")
     case("url carries the DIRECTORY name, chart name differs -> FAIL", 1,
          ["url names 'demo-0.7.0.tgz'", "is 'demo-chart-0.7.0.tgz'"],
-         chart_yaml="apiVersion: v2\nname: demo-chart\nversion: 0.7.0\n")
+         chart_yaml="apiVersion: v2\nname: demo-chart\nversion: 0.7.0\n", probe_name="demo-chart")
     case("trailing slash on the url does not hide the filename", 0, ["PASS"],
          manifest_text="---\napiVersion: core.krateo.io/v1alpha1\nkind: CompositionDefinition\n"
                        "metadata:\n  name: demo\nspec:\n  chart:\n"
                        "    url: http://chartrepo/demo-0.7.0.tgz/\n    version: \"0.7.0\"\n")
     case("both lag: two findings, one per reason", 1,
-         ["2 lab manifest disagreement", "pins version '0.6.3'", "url names 'demo-0.6.3.tgz'"],
+         ["2 disagreement", "pins version '0.6.3'", "url names 'demo-0.6.3.tgz'"],
          pin="0.6.3", url_ver="0.6.3")
     case("one chart without a lab manifest is not a finding", 0,
          ["no lab manifest for chart demo (not a finding)", "checked 1 lab manifest(s): other",
           "PASS"], manifest=False, other=True)
     case("a clean second chart does not mask a lagging first one", 1,
-         ["pins version '0.6.3'", "1 lab manifest disagreement"], pin="0.6.3", other=True)
+         ["pins version '0.6.3'", "1 disagreement"], pin="0.6.3", other=True)
     case("VOID: charts present, NO lab manifest for any (NEGATIVE CONTROL)", 2,
          ["VOID", "no lab manifest was compared", "absent: demo"], manifest=False)
     case("VOID: no charts at all (NEGATIVE CONTROL)", 2, ["VOID", "no chart found"],
@@ -244,6 +332,29 @@ def self_test():
          manifest_text="spec: [unclosed\n")
     case("VOID: manifest has no CompositionDefinition", 2, ["VOID", "found 0"],
          manifest_text="apiVersion: v1\nkind: ConfigMap\n")
+
+    # ---- readiness probe arms. Comments in the default fixture quote /demo-0.1.0.tgz and
+    # a templated path, so every arm below also proves comments are not read.
+    case("probe matches Chart.yaml -> PASS", 0,
+         ["PASS", "checked chart-repo readiness probe for: demo"])
+    case("probe names a stale version (NEGATIVE CONTROL)", 1,
+         ["names demo 0.6.4", "Chart.yaml is 0.7.0", "1 disagreement"], probe_ver="0.6.4")
+    case("probe stale while a comment quotes the CURRENT version: comments ignored", 1,
+         ["names demo 0.6.4"],
+         repo_text="# path: /demo-0.7.0.tgz\nreadinessProbe:\n  httpGet:\n"
+                   "    path: /demo-0.6.4.tgz\n")
+    case("probe names a chart that does not exist -> FAIL", 1,
+         ["names chart 'ghost'", "no chart of that name"], probe_name="ghost")
+    case("VOID: chartrepo.yaml missing", 2, ["VOID", "local/chartrepo.yaml is missing"],
+         repo=False)
+    case("VOID: chartrepo.yaml unparseable", 2, ["VOID", "not valid YAML"],
+         repo_text="readinessProbe: [unclosed\n")
+    case("VOID: probe present but names no .tgz", 2, ["VOID", "no readinessProbe httpGet.path"],
+         repo_text="readinessProbe:\n  httpGet:\n    path: /\n")
+    case("VOID: only comments mention a .tgz path", 2, ["VOID", "no readinessProbe httpGet.path"],
+         repo_text="# readinessProbe path: /demo-0.7.0.tgz\nkind: Deployment\n")
+    case("VOID: .tgz path with no extractable version", 2, ["VOID", "no <chart>-<version>.tgz"],
+         repo_text="readinessProbe:\n  httpGet:\n    path: /demo-$(VER).tgz\n")
 
     print("SELF-TEST: %d/%d assertions passed" % (passed, total))
     return 0 if passed == total else 1
