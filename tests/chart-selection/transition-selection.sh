@@ -243,8 +243,10 @@ cell_check clean-pu-null    ""  "enroll=manage(manage);manageable=clean(clean);c
 # provide is released; the single clean CR keeps rendering; at `cleaning` provide never renders.
 PU="2099-01-01T00:00:00Z"; STEP="{}"
 cell_check clean-after      ""  "enroll=manage(manage);manageable=clean(clean) provide(provide);cleaning=clean(clean);clean wait=clean(clean);clean hold=clean(clean)" "${CLEAN[@]}"
-# with inspection enabled the order is inspect first: not yet inspected -> inspect only.
-cell_check clean-after+inspect "" "enroll=manage(manage);manageable=inspect(inspect);inspecting=inspect(inspect);inspect wait=inspect(inspect)" --set enableInspection=true "${CLEAN[@]}"
+# Inspection gates clean CREATION at `manageable` only. Here the clean CR already exists, so
+# cleaning / clean wait / clean hold keep rendering it even while inspection is pending:
+# pruning it there would restart the clean or stall provide forever (#259).
+cell_check clean-after+inspect "" "enroll=manage(manage);manageable=inspect(inspect);inspecting=inspect(inspect);inspect wait=inspect(inspect);cleaning=clean(clean);clean wait=clean(clean);clean hold=clean(clean)" --set enableInspection=true "${CLEAN[@]}"
 cell_check clean-after+inspected "2026-01-01T00:00:00Z" "enroll=manage(manage);manageable=clean(clean) provide(provide);cleaning=clean(clean);clean wait=clean(clean);clean hold=clean(clean)" --set enableInspection=true "${CLEAN[@]}"
 PU=""; STEP=""
 
