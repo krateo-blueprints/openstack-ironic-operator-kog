@@ -76,10 +76,23 @@ spec:
             # Probe a chart, not /. With the mount in place / is a 403
             # (no index), and probing / would have reported ready while
             # serving no charts at all -- the exact failure this file exists
-            # to prevent. `make chart-host` keeps this path in step with
-            # HOST_CHART_VERSION.
+            # to prevent.
+            #
+            # THIS PATH IS HAND-MAINTAINED. `make chart-host` does NOT rewrite it;
+            # it ASSERTS it (grep -q 'path: /baremetal-host-$(HOST_CHART_VERSION).tgz'
+            # || exit 1) and fails closed, deliberately -- a silently-stamped probe
+            # could go green while serving a chart nobody asked for. So bump this in
+            # the SAME commit as charts/baremetal-host/Chart.yaml.
+            #
+            # 2026-12-08: it named 0.6.4 while the live CompositionDefinition pinned
+            # 0.6.3 and the chart had already moved to 0.8.2 -- stale across TWO bumps,
+            # and it still read GREEN, because this ConfigMap MERGES and 0.6.4 was
+            # therefore still being served. A probe asserting an artefact nothing uses
+            # cannot fail where it guards. The previous wording here promised that make
+            # kept the path in step; that false promise is what let it rot, and it cost
+            # the 0.8.2 lab upgrade one full queued run.
             httpGet:
-              path: /baremetal-host-0.6.4.tgz
+              path: /baremetal-host-0.8.2.tgz
               port: 80
             initialDelaySeconds: 2
             periodSeconds: 10
