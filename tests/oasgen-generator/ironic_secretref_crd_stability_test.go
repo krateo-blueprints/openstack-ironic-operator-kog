@@ -39,7 +39,21 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const srIronicRepo = "/Users/diegobraga/openstack-ironic-operator"
+// srIronicRepoDir is the checkout of openstack-ironic-operator-kog holding the manifests and
+// OAS this corpus reads. These files build only when copied into the oasgen-provider
+// tree, so the location cannot be derived from the source path: IRONIC_REPO must say
+// where it is. Unset is VOID, never a default -- the default this replaced was one
+// laptop's home directory, which worked for exactly one person. Each file carries its
+// own copy so it stays independently copyable; the names differ only because the files
+// share a package.
+func srIronicRepoDir(t *testing.T) string {
+	t.Helper()
+	d := os.Getenv("IRONIC_REPO")
+	if d == "" {
+		t.Fatal("VOID: IRONIC_REPO is unset; point it at a checkout of openstack-ironic-operator-kog")
+	}
+	return d
+}
 
 type srMapping struct {
 	InPath           string `yaml:"inPath"`
@@ -76,7 +90,7 @@ type srDoc struct {
 // every resolver-bearing entry, which is the only variable between the two arms.
 func loadNodeForSecretRef(t *testing.T, withResolver bool) (*ResourceConfig, []byte) {
 	t.Helper()
-	rdPath := filepath.Join(srIronicRepo, "manifests", "restdefinition-node.yaml")
+	rdPath := filepath.Join(srIronicRepoDir(t), "manifests", "restdefinition-node.yaml")
 	raw, err := os.ReadFile(rdPath)
 	if err != nil {
 		t.Fatalf("VOID: cannot read %s: %v", rdPath, err)
@@ -132,7 +146,7 @@ func loadNodeForSecretRef(t *testing.T, withResolver bool) (*ResourceConfig, []b
 			"two arms are identical inputs and this test would assert nothing")
 	}
 
-	oasPath := filepath.Join(srIronicRepo, "oas", "ironic-node.yaml")
+	oasPath := filepath.Join(srIronicRepoDir(t), "oas", "ironic-node.yaml")
 	spec, err := os.ReadFile(oasPath)
 	if err != nil {
 		t.Fatalf("VOID: cannot read %s: %v", oasPath, err)
