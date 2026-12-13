@@ -105,7 +105,7 @@ SNAP=/var/lib/etcd-backups/etcd-<TS>.snap
 sudo ETCDCTL_API=3 etcdctl snapshot restore "$SNAP" \
   --name blade06 \
   --initial-cluster "blade06=https://172.19.74.194:2380,blade05=https://172.19.74.140:2380,blade04=https://172.19.74.185:2380" \
-  --initial-cluster-token etcd-ettore-ha \
+  --initial-cluster-token etcd-sample-ha \
   --initial-advertise-peer-urls https://172.19.74.194:2380 \
   --data-dir /var/lib/etcd
 
@@ -113,7 +113,7 @@ sudo ETCDCTL_API=3 etcdctl snapshot restore "$SNAP" \
 sudo ETCDCTL_API=3 etcdctl snapshot restore "$SNAP" \
   --name blade05 \
   --initial-cluster "blade06=...,blade05=...,blade04=..." \
-  --initial-cluster-token etcd-ettore-ha \
+  --initial-cluster-token etcd-sample-ha \
   --initial-advertise-peer-urls https://172.19.74.140:2380 \
   --data-dir /var/lib/etcd
 
@@ -121,7 +121,7 @@ sudo ETCDCTL_API=3 etcdctl snapshot restore "$SNAP" \
 sudo ETCDCTL_API=3 etcdctl snapshot restore "$SNAP" \
   --name blade04 \
   --initial-cluster "blade06=...,blade05=...,blade04=..." \
-  --initial-cluster-token etcd-ettore-ha \
+  --initial-cluster-token etcd-sample-ha \
   --initial-advertise-peer-urls https://172.19.74.185:2380 \
   --data-dir /var/lib/etcd
 ```

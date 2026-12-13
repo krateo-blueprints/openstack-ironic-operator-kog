@@ -873,12 +873,12 @@ From the kubeadm docs:
 
 ```bash
 # 1. Bump the cluster's target version.
-kubectl patch kubernetescluster ettore --type=merge \
+kubectl patch kubernetescluster sample --type=merge \
   -p '{"spec":{"k8sVersion":"v1.31.5"}}'
 
 # 2. Pin the first CP for upgrade. The chart re-renders its
 #    BaremetalHost with spec.undeploy: true.
-kubectl patch kubernetescluster ettore --type=merge \
+kubectl patch kubernetescluster sample --type=merge \
   -p '{"spec":{"controlPlane":{"upgrade":{"targetNode":"blade06"}}}}'
 
 # 3. Wait for Ironic to walk the blade to available.
@@ -888,7 +888,7 @@ watch "kubectl -n openstack get node.baremetal.ogen.krateo.io blade06 \
 
 # 4. Clear the upgrade target. The chart re-renders the BH for deploy,
 #    cloud-init runs with the new k8sVersion baked in.
-kubectl patch kubernetescluster ettore --type=merge \
+kubectl patch kubernetescluster sample --type=merge \
   -p '{"spec":{"controlPlane":{"upgrade":{"targetNode":""}}}}'
 
 # 5. Wait for the BH back at active and the node Ready in the workload
@@ -950,7 +950,7 @@ From the etcd docs:
 
 ```bash
 # Move the failed CP entry from .nodes[] into .recovery.failedNodes[]
-kubectl patch kubernetescluster ettore --type=json -p '[
+kubectl patch kubernetescluster sample --type=json -p '[
   {"op":"remove","path":"/spec/controlPlane/nodes/2"},
   {"op":"add","path":"/spec/controlPlane/recovery/failedNodes","value":[{
     "nodeName":"blade08",
@@ -971,7 +971,7 @@ kubectl -n openstack get node.baremetal.ogen.krateo.io blade08 \
 # Move the entry back into .nodes[] at a REPLICA index (not 0 — the
 # bootstrap CP is still bootstrap; recovered nodes always rejoin as
 # replicas via --control-plane --certificate-key).
-kubectl patch kubernetescluster ettore --type=json -p '[
+kubectl patch kubernetescluster sample --type=json -p '[
   {"op":"replace","path":"/spec/controlPlane/recovery/failedNodes","value":[]},
   {"op":"add","path":"/spec/controlPlane/nodes/-","value":{
     "nodeName":"blade08",
@@ -1039,7 +1039,7 @@ baremetalhost-blade10-inspect-fail.yaml fixtures.
    above is kept as the record of why the old step stopped working.
 
 2. **Delete the existing BHs that fight on `nodeName`.** The chart's
-   BHs are named `ettore-cp-blade06` and `ettore-worker-blade10`, but
+   BHs are named `sample-cp-blade06` and `sample-worker-blade10`, but
    they share `spec.nodeName` with whatever fixtures are already
    managing those blades:
 
@@ -1062,9 +1062,9 @@ kubectl --kubeconfig local/kubeconfig.ironic-lab \
 Then watch:
 
 ```bash
-kubectl -n openstack get kubernetescluster ettore -o jsonpath='{.status.conditions}'
+kubectl -n openstack get kubernetescluster sample -o jsonpath='{.status.conditions}'
 kubectl -n openstack get baremetalhost -l \
-  kubernetescluster.ogen.krateo.io/cluster=ettore
+  kubernetescluster.ogen.krateo.io/cluster=sample
 kubectl -n openstack get node.baremetal.ogen.krateo.io blade06 \
   -o jsonpath='{.status.provision_state}{"\n"}'
 kubectl -n openstack get node.baremetal.ogen.krateo.io blade06 \

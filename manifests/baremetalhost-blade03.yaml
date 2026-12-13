@@ -20,7 +20,7 @@
 # The Secret is INLINE below only because this is a lab manifest with a throwaway
 # password, and a self-contained `kubectl apply -f` is worth more here than
 # pretending otherwise. For a real deployment do NOT commit the Secret -- see
-# manifests/kubernetescluster-ettore-ha.example.yaml, which carries the pointer and
+# manifests/kubernetescluster-sample-ha.example.yaml, which carries the pointer and
 # a `kubectl create secret` line instead.
 #
 # Setting bmcSecret AND driver_info.redfish_password FAILS the render on purpose:

@@ -107,7 +107,7 @@ The chart's `lifecycle-cp.yaml` template renders the BH with `spec.image`, `conf
 
 ## Cluster bringup — sequence diagram
 
-End-to-end on a fresh apply of `KubernetesCluster ettore`. Real timing measured on the integration lab, Debian 13 trixie, k8s 1.36.2: **23-24 min hands-off, 0 pod restarts** (since v0.10.12 aligned cgroup drivers).
+End-to-end on a fresh apply of `KubernetesCluster sample`. Real timing measured on the integration lab, Debian 13 trixie, k8s 1.36.2: **23-24 min hands-off, 0 pod restarts** (since v0.10.12 aligned cgroup drivers).
 
 ```mermaid
 sequenceDiagram
@@ -117,10 +117,10 @@ sequenceDiagram
   participant cp as blade06 (CP)
   participant worker as blade10 (worker)
 
-  user->>mgmt: kubectl apply KubernetesCluster ettore
+  user->>mgmt: kubectl apply KubernetesCluster sample
   Note over mgmt: cdc helm-installs<br/>kubernetes-cluster chart
 
-  mgmt->>mgmt: renders ettore-cp-blade06 BH
+  mgmt->>mgmt: renders sample-cp-blade06 BH
   Note over mgmt: cdc-bh helm-installs<br/>baremetal-host chart →<br/>Node + Port×2 + NodeProvision
 
   mgmt->>ironic: POST /v1/nodes (blade06)
@@ -135,14 +135,14 @@ sequenceDiagram
 
   cp->>cp: install-k8s.sh<br/>(containerd cfg + SystemdCgroup=true)
   cp->>cp: cp-init.sh<br/>(kubeadm init + flannel)
-  cp->>mgmt: POST Secret<br/>ettore-workload-kubeconfig
+  cp->>mgmt: POST Secret<br/>sample-workload-kubeconfig
   cp->>ironic: PATCH node.extra<br/>{kubeadm_join, cert_key}
 
   loop every 10s
     mgmt->>ironic: GET /v1/nodes/blade06<br/>(bridge sidecar)
   end
   mgmt->>mgmt: PATCH Node.spec.extra<br/>(bridge mirrors)
-  Note over mgmt: cdc re-reconciles ettore CR;<br/>joinCommand lookup resolves;<br/>renders ettore-worker-blade10 BH
+  Note over mgmt: cdc re-reconciles sample CR;<br/>joinCommand lookup resolves;<br/>renders sample-worker-blade10 BH
 
   mgmt->>ironic: POST /v1/nodes (blade10) + ports
   mgmt->>ironic: PUT active + worker configdrive
@@ -154,7 +154,7 @@ sequenceDiagram
   worker->>cp: kubeadm join 192.168.0.206:6443
   Note over cp,worker: TLS handshake + bootstrap
 
-  cp-->>user: blade06 Ready + blade10 Ready<br/>(via ettore-workload-kubeconfig)
+  cp-->>user: blade06 Ready + blade10 Ready<br/>(via sample-workload-kubeconfig)
 ```
 
 ---
@@ -172,7 +172,7 @@ sequenceDiagram
     participant bridge as bridge sidecar<br/>(wg-pod)
     participant nodecr as Node CR<br/>(mgmt cluster)
     participant cdc as cdc-kubernetes-cluster
-    participant wbh as ettore-worker-blade10 BH
+    participant wbh as sample-worker-blade10 BH
 
     cp->>ironic: 1️⃣ publish-join.sh PATCH<br/>extra: { kubeadm_join, cert_key }
 
@@ -252,13 +252,13 @@ sequenceDiagram
     Note over cp: publish-workload-kubeconfig.sh<br/>runs after cp-init.sh
 
     cp->>cp: base64 -w0 /etc/kubernetes/admin.conf
-    cp->>proxy: POST /api/v1/namespaces/openstack/secrets<br/>Authorization: Bearer <cp-publisher token><br/>{ kind: Secret,<br/>  metadata: { name: ettore-workload-kubeconfig },<br/>  data: { kubeconfig: <b64> } }
+    cp->>proxy: POST /api/v1/namespaces/openstack/secrets<br/>Authorization: Bearer <cp-publisher token><br/>{ kind: Secret,<br/>  metadata: { name: sample-workload-kubeconfig },<br/>  data: { kubeconfig: <b64> } }
     proxy->>api: forwards with proxy's SA token
     api-->>proxy: 201 Created
     proxy-->>cp: 201 Created
 
     alt 409 Conflict (Secret exists)
-      cp->>proxy: PATCH .../secrets/ettore-workload-kubeconfig<br/>Content-Type: application/merge-patch+json<br/>{ data: { kubeconfig: <b64> } }
+      cp->>proxy: PATCH .../secrets/sample-workload-kubeconfig<br/>Content-Type: application/merge-patch+json<br/>{ data: { kubeconfig: <b64> } }
       proxy->>api: forwards
       api-->>proxy: 200 OK
       proxy-->>cp: 200 OK
@@ -275,10 +275,10 @@ The Secret carries:
 apiVersion: v1
 kind: Secret
 metadata:
-  name: ettore-workload-kubeconfig
+  name: sample-workload-kubeconfig
   namespace: openstack
   labels:
-    kubernetescluster.ogen.krateo.io/cluster: ettore
+    kubernetescluster.ogen.krateo.io/cluster: sample
 type: Opaque
 data:
   kubeconfig: <base64 of admin.conf>
@@ -328,7 +328,7 @@ flowchart LR
 
 ```yaml
 spec:
-  clusterName: ettore
+  clusterName: sample
   k8sVersion: v1.36.2                   # any v1.30+ that pkgs.k8s.io publishes
   image:
     source: http://172.19.74.1:8089/debian-13-genericcloud-amd64.qcow2
@@ -508,7 +508,7 @@ Order matters: top of the table = check first.
 | Node reaches Ironic `active` but publishes NOTHING (empty `spec.extra`, no `cp_stage`) | **First `sudo tail /var/log/publish-stage.log`** — it says `stage=… NOT PUBLISHED: …` when the REPORTER failed rather than the thing it reports on, which looks identical from the cluster and points at the wrong cause below. If that log is clean or absent, then `sudo tail -30 /var/log/install-k8s.log` | **A NIC missing from the node's `ports` list.** `networkData` is derived from `ports`, one link per entry, so an undeclared port is an interface the OS never configures. With only the PXE NIC declared the blade has no default route, `apt-get update` cannot resolve `deb.debian.org`/`pkgs.k8s.io`, `apt-cache madison kubelet` returns empty, and `install-k8s.sh` dies on `test -n "$K8S_PKG_VER"` before anything k8s-related. Ironic still says `active` — writing the image DID succeed. Check `ip route show default` on the blade; compare `/sys/class/net/*/address` against the `ports` you declared. |
 | All `BaremetalNode` CRs stuck `Terminating`, rdc looping `DELETE /v1/nodes/<id>` | `kubectl get baremetalnodes -o json \| jq '.items[].metadata.deletionTimestamp'` | **A node was removed from spec while Ironic-`active`.** Ironic refuses DELETE on an active node, so the finalizer never clears. The teardown LOOKS successful first — the BaremetalHost disappears, the release manifest shrinks, the composition reports `Ready=True` — because only the Kubernetes objects went. Fixed by baremetal-host 0.5.6's `pre-delete` hook (drives undeploy first, fails closed). Pre-0.5.6: re-add the node with `upgrade.targetNode` so a NodeProvision walks it to `available`, after which the pending DELETE completes by itself. |
 | etcd / apiserver restart counter climbing every ~11s | `grep cgroupDriver /var/lib/kubelet/config.yaml` vs `grep SystemdCgroup /etc/containerd/config.toml` on the CP | cgroup-driver mismatch. Aligned to `systemd` since v0.10.12. If you see it again, the chart's containerd config rewrite was overridden by something. |
-| `KubernetesCluster` stuck `Ready: False` | `kubectl -n krateo-system logs deploy/kubernetesclusters-v0-X-X-controller` | core-provider regenerated the cdc; the ettore CR may be at an apiVersion no longer served. Re-apply the manifest with the latest `composition.krateo.io/v0-X-X`. |
+| `KubernetesCluster` stuck `Ready: False` | `kubectl -n krateo-system logs deploy/kubernetesclusters-v0-X-X-controller` | core-provider regenerated the cdc; the sample CR may be at an apiVersion no longer served. Re-apply the manifest with the latest `composition.krateo.io/v0-X-X`. |
 | `BaremetalHost` stuck `Synced: False` "exists and cannot be imported" | `kubectl -n openstack get port,nodeprovision,nodepower` for orphans | half-failed prior helm install. Bridge reaper deletes them after 60s (v0.10.8). If reaper isn't running, restart wg pod. |
 | Worker never joins, `kubelet.conf` missing on blade10 | `sudo tail /var/log/join.log` on blade10 | apiserver was flapping at join time (pre-v0.10.12) or worker has a stale join command (pre-v0.10.8 bridge clear-on-non-active). |
 | Worker has `kubelet.conf` but says `connect: connection refused` | check the CP's apiserver | same etcd-flap cluster of symptoms. v0.10.12 fix should hold. |

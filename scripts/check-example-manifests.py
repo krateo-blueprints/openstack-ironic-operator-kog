@@ -422,8 +422,8 @@ def _manifests_with_krateo_crs(root=None):
 def split_gitignored(files, root=None):
     """-> (kept, skipped): `skipped` are the files git ignores AND does not track.
 
-    SCOPE, 2026-12-05 (#128). manifests/kubernetescluster-lab-ha.yaml and
-    manifests/kubernetescluster-ettore-lab.yaml are gitignored on purpose: they are
+    SCOPE, 2026-12-05 (#128). manifests/kubernetescluster-lab-ha.yaml and the other
+    local kubernetescluster-*.yaml records are gitignored on purpose: they are
     RECORDS of the parked and live clusters (one holds a plaintext BMC password and its
     header says editing it would make it disagree with the running cluster), not
     examples to apply. CI never sees them, so a screen that read them failed on every

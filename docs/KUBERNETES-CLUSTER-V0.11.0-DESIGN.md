@@ -393,7 +393,7 @@ Workers never touched etcd. Verbatim port from v0.10.15.
 | 4 | OOB IP discovery: 2-pass apply pattern, `lookup` on Node CR `status.ipAddress`, render `initial-cluster=` from collected IPs | 0.3d |
 | 5 | Snapshot CronJob template + values | 0.2d |
 | 6 | Remove kubeadm-reset retry loop from replica join.sh; shrink to 3 idempotent attempts | 0.1d |
-| 7 | E2E test on lab: deploy `ettore-ha` at `composition.krateo.io/v0-11-0`, verify 6/6 Ready, etcd quorum 3/3, kill one CP, verify cluster survives, restore from snapshot | 0.5d |
+| 7 | E2E test on lab: deploy `sample-ha` at `composition.krateo.io/v0-11-0`, verify 6/6 Ready, etcd quorum 3/3, kill one CP, verify cluster survives, restore from snapshot | 0.5d |
 | 8 | Update `kagent/agent-ironic-expert.yaml` systemMessage with v0.11.0 cheat-sheet + etcd-debug runbooks | 0.2d |
 | 9 | Update `docs/KUBERNETES-CLUSTER.md` with new layered architecture (etcd as host substrate) | 0.2d |
 | 10 | Add `docs/RUNBOOK-ETCD-RESTORE.md` for snapshot restore procedure | 0.2d |

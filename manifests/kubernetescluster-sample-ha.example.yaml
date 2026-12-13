@@ -47,10 +47,10 @@
 apiVersion: composition.krateo.io/v0-17-5
 kind: KubernetesCluster
 metadata:
-  name: ettore-ha
+  name: sample-ha
   namespace: openstack
 spec:
-  clusterName: ettore-ha
+  clusterName: sample-ha
   k8sVersion: v1.36.2
   cni:
     install: flannel

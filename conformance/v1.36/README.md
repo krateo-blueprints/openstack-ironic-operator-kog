@@ -44,7 +44,7 @@ kubectl apply -f manifests/compositiondefinition-baremetal-host.yaml
 kubectl apply -f manifests/compositiondefinition-kubernetes-cluster.yaml
 
 # 2. declare the cluster — ONE manifest, six nodes, no IPs
-#    (see manifests/kubernetescluster-ettore-ha.example.yaml for the shape)
+#    (see manifests/kubernetescluster-sample-ha.example.yaml for the shape)
 kubectl apply -f manifests/kubernetescluster-lab-ha.yaml
 
 # 3. wait for all six Ironic nodes to reach `active`, then for the bootstrap
