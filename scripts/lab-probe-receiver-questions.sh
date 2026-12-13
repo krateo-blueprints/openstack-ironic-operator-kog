@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# lab-probe-receiver-questions.sh -- one bounded window on the stopped ironic-kog lab.
+# lab-probe-receiver-questions.sh -- one bounded window on a stopped kind lab
+# (CLUSTER_NAME, default ironic-kog).
 #
 #   ~/krateo/heavy.sh ./scripts/lab-probe-receiver-questions.sh
 #   ./scripts/lab-probe-receiver-questions.sh --dry-run     # touches no container (aliases: --self-test, --selftest)
@@ -31,11 +32,19 @@
 set -u -o pipefail
 umask 077
 
-# ---- constants: deliberately not overridable from the environment ------------------------------
-readonly CONTAINER="ironic-kog-control-plane"
-readonly CLUSTER_NAME="ironic-kog"
-readonly KCTX="kind-ironic-kog"
-readonly IRONIC_NS="openstack"
+# ---- the cluster under probe: ONE knob, the lab as its default ---------------------------------
+# Diego, 2026-12-13: probe and eval tooling is allowed but must be PARAMETERISED. These three
+# were `readonly` literals, which made this script runnable against exactly one cluster.
+#
+# ONE knob, not three. The container, the kube context and (below) the kubeconfig all DERIVE
+# from CLUSTER_NAME, so they cannot drift apart -- three independent overrides could name a
+# container from one cluster and a context from another, and the probe would start the wrong
+# machine and read the right one. They stay `readonly` AFTER the default is applied, so nothing
+# downstream can move them mid-run.
+readonly CLUSTER_NAME="${CLUSTER_NAME:-ironic-kog}"
+readonly CONTAINER="${CLUSTER_NAME}-control-plane"
+readonly KCTX="kind-${CLUSTER_NAME}"
+readonly IRONIC_NS="${IRONIC_NS:-openstack}"
 readonly IRONIC_PORT=6385
 readonly MICROVERSION="1.109"
 readonly WINDOW_BUDGET_S=900          # whole window, start to stop
@@ -799,12 +808,12 @@ if [ "$DRY" = 1 ]; then
   chk "...trace positive control: it reached kubectl (readyz) and kind export" bash -c '/usr/bin/grep -q "^kubectl.*/readyz" "$0" && /usr/bin/grep -q "^kind export kubeconfig" "$0"' "$SIMTRACE"
   chk "...trace: no docker start and no docker stop (stand-in cannot make probes PASS, so the run ends VOID rc=3: $SIMRC)" bash -c '! /usr/bin/grep -qE "^docker (start|stop)" "$0"' "$SIMTRACE"
   chk "...trace: the only docker verb used is inspect" test "$($GREP '^docker' "$SIMTRACE" | cut -d' ' -f2 | sort -u | tr '\n' ' ')" = "inspect "
-  chk "...every kubectl call carried --kubeconfig and --context" bash -c '! /usr/bin/grep "^kubectl" "$0" | /usr/bin/grep -qv -- "--kubeconfig .*--context kind-ironic-kog"' "$SIMTRACE"
+  chk "...every kubectl call carried --kubeconfig and --context" bash -c '! /usr/bin/grep "^kubectl" "$0" | /usr/bin/grep -qv -- "--kubeconfig .*--context $1"' "$SIMTRACE" "$KCTX"
   chk "...the notice is printed" $GREP -q "$NOTICE" "$SIMOUT"
 
   sim default 0 false
-  chk "DEFAULT mode still starts the container (trace has docker start)" $GREP -q '^docker start ironic-kog-control-plane' "$SIMTRACE"
-  chk "DEFAULT mode still stops it from the trap (trace has docker stop)" $GREP -q '^docker stop .*ironic-kog-control-plane' "$SIMTRACE"
+  chk "DEFAULT mode still starts the container (trace has docker start)" $GREP -q "^docker start $CONTAINER" "$SIMTRACE"
+  chk "DEFAULT mode still stops it from the trap (trace has docker stop)" $GREP -q "^docker stop .*$CONTAINER" "$SIMTRACE"
   chk "DEFAULT mode: inspect, then start, then stop, in that order" test "$($GREP -nE '^docker (inspect|start|stop)' "$SIMTRACE" | sed -n '1p;2p;3p' | cut -d' ' -f2 | tr '\n' ' ')" = "inspect start stop "
   chk "DEFAULT mode does NOT print the did-not-manage-the-lab notice" bash -c '! /usr/bin/grep -q "$1" "$0"' "$SIMOUT" "$NOTICE"
   chk "DEFAULT mode does not emit the new VOID text" bash -c '! /usr/bin/grep -qF "$1" "$0"' "$SIMOUT" "$NEWVOID"
