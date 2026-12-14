@@ -9,7 +9,9 @@
 # worked. A step that cannot reach its state makes the run VOID, not a pass.
 set -uo pipefail
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-cd /Users/diegobraga/openstack-ironic-operator || exit 1
+# Repo root, DERIVED from this script's own location (tests/ is one level under it),
+# so the driver runs from any checkout rather than one machine's.
+cd "$(cd "$(dirname "$0")/.." && pwd)" || exit 1
 C=e2e-verify
 KC="local/kubeconfig.$C"; NS=openstack
 K="kubectl --kubeconfig=$KC --context=kind-$C"

@@ -37,7 +37,21 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const ironicRepo = "/Users/diegobraga/openstack-ironic-operator"
+// ironicRepoDir is the checkout of openstack-ironic-operator-kog holding the manifests and
+// OAS this corpus reads. These files build only when copied into the oasgen-provider
+// tree, so the location cannot be derived from the source path: IRONIC_REPO must say
+// where it is. Unset is VOID, never a default -- the default this replaced was one
+// laptop's home directory, which worked for exactly one person. Each file carries its
+// own copy so it stays independently copyable; the names differ only because the files
+// share a package.
+func ironicRepoDir(t *testing.T) string {
+	t.Helper()
+	d := os.Getenv("IRONIC_REPO")
+	if d == "" {
+		t.Fatal("VOID: IRONIC_REPO is unset; point it at a checkout of openstack-ironic-operator-kog")
+	}
+	return d
+}
 
 type rdVerb struct {
 	Action                 string `yaml:"action"`
@@ -68,7 +82,7 @@ type rdDoc struct {
 // and oas/ironic-provision.yaml.
 func loadIronic(t *testing.T, slug string) (*ResourceConfig, []byte) {
 	t.Helper()
-	rdPath := filepath.Join(ironicRepo, "manifests", "restdefinition-"+slug+".yaml")
+	rdPath := filepath.Join(ironicRepoDir(t), "manifests", "restdefinition-"+slug+".yaml")
 	raw, err := os.ReadFile(rdPath)
 	if err != nil {
 		t.Fatalf("VOID: cannot read %s: %v", rdPath, err)
@@ -98,7 +112,7 @@ func loadIronic(t *testing.T, slug string) (*ResourceConfig, []byte) {
 		}
 		cfg.Verbs = append(cfg.Verbs, verb)
 	}
-	oasPath := filepath.Join(ironicRepo, "oas", "ironic-"+slug+".yaml")
+	oasPath := filepath.Join(ironicRepoDir(t), "oas", "ironic-"+slug+".yaml")
 	spec, err := os.ReadFile(oasPath)
 	if err != nil {
 		t.Fatalf("VOID: cannot read %s: %v", oasPath, err)

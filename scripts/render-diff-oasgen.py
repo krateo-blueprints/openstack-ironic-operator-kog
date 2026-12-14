@@ -6,7 +6,9 @@ subjects -- not just the one that happens to be installed. Touches no cluster.
 import glob, json, os, re, sys, urllib.request, difflib
 import yaml
 
-REPO = "/Users/diegobraga/openstack-ironic-operator"
+# The repo this script reads. DERIVED, never a constant: scripts/ sits one level under
+# the root, so the root is this file's grandparent on any machine.
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PORTS = {"0.50.0": 18050, "main@57573a5": 18057}
 # the four whose excludedSpecFields names uuid
 WANT = ("allocation", "deploy-template", "port", "portgroup")

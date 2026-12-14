@@ -28,8 +28,13 @@ set -uo pipefail
 # results". Verified 2026-11-05: the same one-liner finds 21 helm secrets under
 # bash and 0 under zsh. This bit twice in one session, once as a false
 # "PROBE FAILED" from a monitor and once as an empty JSON parse.
-K="kubectl --kubeconfig local/kubeconfig.ironic-kog --context kind-ironic-kog"
-H="helm --kubeconfig local/kubeconfig.ironic-kog --kube-context kind-ironic-kog"
+# The cluster under probe: ONE knob, the lab as its default (Diego, 2026-12-13: probe
+# tooling is allowed but must be parameterised). Same shape as chart-host-pinned.sh.
+CLUSTER_NAME="${CLUSTER_NAME:-ironic-kog}"
+KUBECONFIG_FILE="${KUBECONFIG_FILE:-local/kubeconfig.$CLUSTER_NAME}"
+KCTX="${KCTX:-kind-$CLUSTER_NAME}"
+K="kubectl --kubeconfig $KUBECONFIG_FILE --context $KCTX"
+H="helm --kubeconfig $KUBECONFIG_FILE --kube-context $KCTX"
 NS=openstack
 CRD=releaseadoptprobes
 GRP=composition.krateo.io

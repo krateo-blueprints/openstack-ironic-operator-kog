@@ -11,11 +11,28 @@ package oas2jsonschema
 import (
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"testing"
 )
 
+// powerIronicRepoDir is the checkout of openstack-ironic-operator-kog holding the manifests and
+// OAS this corpus reads. These files build only when copied into the oasgen-provider
+// tree, so the location cannot be derived from the source path: IRONIC_REPO must say
+// where it is. Unset is VOID, never a default -- the default this replaced was one
+// laptop's home directory, which worked for exactly one person. Each file carries its
+// own copy so it stays independently copyable; the names differ only because the files
+// share a package.
+func powerIronicRepoDir(t *testing.T) string {
+	t.Helper()
+	d := os.Getenv("IRONIC_REPO")
+	if d == "" {
+		t.Fatal("VOID: IRONIC_REPO is unset; point it at a checkout of openstack-ironic-operator-kog")
+	}
+	return d
+}
+
 func TestIronicPowerNodeIDSpecField(t *testing.T) {
-	spec, err := os.ReadFile("/Users/diegobraga/openstack-ironic-operator/oas/ironic-power.yaml")
+	spec, err := os.ReadFile(filepath.Join(powerIronicRepoDir(t), "oas", "ironic-power.yaml"))
 	if err != nil {
 		t.Fatalf("VOID: cannot read the OAS: %v", err)
 	}

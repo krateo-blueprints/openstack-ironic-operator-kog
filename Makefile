@@ -1355,7 +1355,7 @@ check-release-notes-fallback:
 release-notes-fallback-live:   # networked; VOID (exit 2, NOT a pass) without gh auth
 	python3 -I scripts/check-release-notes-fallback.py
 
-check: check-release-set-selftest check-screen-flags check-go-fmt check-findby-reachability check-upstream-arm-drift check-properties-fixture check-examples check-mapping-sources check-oas-defaults check-path-forms check-schema-warnings-selftest check-blueprints check-restdefinition-shape check-chart-version-moved check-chart-version-form check-chart-renders check-charts-render-something check-release-table check-ingress-docs check-retired-key-instructions check-worker-node-ip check-undeploy-blocked-marker check-publisher-keys check-lab-cd-versions check-bmc-passthrough check-policy-override check-spec-update-path check-publisher-scope-selftest check-transition-gates check-arm7-selftest check-chart-selection-selftest check-committed-credentials check-condition-flap-watcher-selftest check-capture-watch-stream-selftest check-resync-cadence-selftest check-core-provider-upgrade-path check-findby-resolves check-findby-identifier-in-item check-screens-are-wired check-lab-probe-dryrun check-sweep-selftest check-meta-screen-arms check-release-notes-fallback check-bmc-secret-in-status   # every standing screen
+check: check-release-set-selftest check-screen-flags check-go-fmt check-findby-reachability check-upstream-arm-drift check-properties-fixture check-examples check-mapping-sources check-oas-defaults check-path-forms check-schema-warnings-selftest check-blueprints check-restdefinition-shape check-chart-version-moved check-chart-version-form check-chart-renders check-charts-render-something check-release-table check-ingress-docs check-retired-key-instructions check-worker-node-ip check-undeploy-blocked-marker check-publisher-keys check-lab-cd-versions check-bmc-passthrough check-policy-override check-spec-update-path check-publisher-scope-selftest check-transition-gates check-arm7-selftest check-chart-selection-selftest check-absolute-home-paths check-committed-credentials check-condition-flap-watcher-selftest check-capture-watch-stream-selftest check-resync-cadence-selftest check-core-provider-upgrade-path check-findby-resolves check-findby-identifier-in-item check-screens-are-wired check-lab-probe-dryrun check-sweep-selftest check-meta-screen-arms check-release-notes-fallback check-bmc-secret-in-status   # every standing screen
 	@echo "all standing screens passed"
 
 # check-channel-entry-selftest stood here and went on 2026-11-28 with the release-chart
@@ -1444,7 +1444,10 @@ check-go-fmt:   # the Go files nothing in this repo compiles
 # tests/oasgen-generator/ and tests/upstream-arms/ hold 8 Go files that NOTHING here
 # builds, vets or formats -- they import another module's internal packages and there
 # is no go.mod, so they are unbuildable by construction and run only when copied into
-# the oasgen tree. That is also why `security / go` and `security / codeql` correctly
+# the oasgen tree -- and when you copy them, set IRONIC_REPO to a checkout of this repo:
+# they read its manifests/ and oas/, and since check-absolute-home-paths they carry no
+# default pointing at one person's laptop. Unset, they VOID rather than pass.
+# That is also why `security / go` and `security / codeql` correctly
 # SKIP on every PR (measured: #125, #126, #127 all skip the same three).
 #
 # So a syntax error or formatting drift in any of them lands on main with all 12
@@ -1455,6 +1458,25 @@ check-go-fmt:   # the Go files nothing in this repo compiles
 # It sees syntax and layout, never types or semantics. See the script's header for
 # what it deliberately does not catch.
 	bash scripts/check-go-fmt.sh --self-test && bash scripts/check-go-fmt.sh
+
+check-absolute-home-paths:   # no tracked file carries one machine's checkout path
+# Diego's hard requirement, 2026-12-13: source is always general-purpose, never written for
+# one specific use case. A path baked to one workstation is the smallest instance -- it works
+# for exactly one person, and in a PUBLIC repo it publishes the account name. Six files
+# carried one when this was added, four of them Go tests that `check-go-fmt` can only gofmt:
+# they are unbuildable here by construction, so the path breaks when someone ELSE copies
+# them upstream, which is the moment nobody is watching.
+#
+# TWO NARROW RULES: the macOS home root (never legitimate in tracked content) and
+# /home/<user>/<...>/<this project> (a Linux checkout). The /home root ALONE is not a
+# finding -- cloud-init writes /home/<distro user> on a provisioned blade and that is the
+# guest's own path. A checkout under any other root is NOT caught; the script's header says
+# so rather than guessing at roots.
+#
+# The screen is inside its own population: both needles are assembled from fragments so the
+# file passes its own scan instead of being exempted from it.
+	python3 -I scripts/check-absolute-home-paths.py --self-test && \
+		python3 -I scripts/check-absolute-home-paths.py
 
 check-committed-credentials:   # no plaintext credential value in any tracked file
 # WHY THIS EXISTS WHEN THE ORG ALREADY SCANS. It does: `security / filesystem` runs
