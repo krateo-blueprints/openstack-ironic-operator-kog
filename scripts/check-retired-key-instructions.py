@@ -24,7 +24,10 @@ key must be ABSENT from every chart schema (an entry for a live key would demand
 notice on a live field), and the self-test re-asserts that on every run.
 
 SCOPE: every tracked-looking text file in the repo (walked, not listed, so the scope
-cannot silently narrow), minus .git and this script. Exemptions are bounded and PRINTED:
+cannot silently narrow), minus .git, this script, and any NESTED CHECKOUT -- a directory
+with its own .git, such as an agent worktree, which holds a second copy of every file
+here and is not content of this repo. Pruned checkouts are counted and named on every
+run; walk() says why that test is derived rather than a hardcoded path. Exemptions are bounded and PRINTED:
   SKIP_SCRIPT  this file, which must name the keys to declare them;
   KEY_SKIP     serviceAccountName is a live PodSpec field in manifests that are not
                KubernetesCluster CRs; those files are skipped for that one key only;
@@ -103,21 +106,45 @@ def scan_text(path, text, retired=RETIRED, frozen=FROZEN):
 
 
 def walk(root):
-    out = []
+    """-> (relative paths, pruned nested-checkout dirs).
+
+    STILL WALKED, NOT LISTED: the scope must not silently narrow, which is why this does
+    not ask `git ls-files` -- a file that fell out of the index would vanish from the scan
+    with nothing to say so. But a directory holding its OWN `.git` is a DIFFERENT
+    CHECKOUT, not content of this one: an agent worktree under .claude/worktrees/, a
+    vendored clone, a submodule. Each carries a second copy of every file here, so
+    scanning them reported 204 failures about files that are not this repo, on every
+    local run, while CI (a clean checkout) stayed green. A screen that is red for a reason
+    the reader cannot act on teaches them to ignore a red check.
+
+    DERIVED, NOT A PATH GUESS: the test is "<dir>/.git exists", so a nested checkout is
+    skipped wherever it lives and .claude/ itself is still scanned. Pruned directories are
+    RETURNED and printed, because a scope that narrows in silence is the very thing the
+    walk exists to prevent.
+    """
+    out, pruned = [], []
     for d, ds, fs in os.walk(root):
-        ds[:] = sorted(x for x in ds if x not in SKIP_DIRS)
+        keep = []
+        for x in sorted(ds):
+            if x in SKIP_DIRS:
+                continue
+            if os.path.exists(os.path.join(d, x, ".git")):
+                pruned.append(os.path.relpath(os.path.join(d, x), root).replace(os.sep, "/"))
+                continue
+            keep.append(x)
+        ds[:] = keep
         for f in sorted(fs):
             p = os.path.relpath(os.path.join(d, f), root).replace(os.sep, "/")
             if p == SELF.replace(os.sep, "/"):
                 continue
             out.append(p)
-    return out
+    return out, sorted(pruned)
 
 
 def run(root):
     if not os.path.isfile(os.path.join(root, "Makefile")) or not os.path.isdir(os.path.join(root, "docs")):
         raise Void("%s has no Makefile and docs/: nothing to scan" % root)
-    files = walk(root)
+    files, pruned = walk(root)
     scanned, mentions, fails, used = 0, 0, [], []
     per_file = {}
     for p in files:
@@ -134,7 +161,7 @@ def run(root):
             per_file[p] = m
     if scanned == 0 or mentions == 0:
         raise Void("scanned %d files and saw %d mentions: a tree that has documented these keys cannot have none" % (scanned, mentions))
-    return scanned, mentions, per_file, fails, used
+    return scanned, mentions, per_file, fails, used, pruned
 
 
 def selftest():
@@ -221,7 +248,7 @@ def selftest():
             alive = False
         case("FROZEN entry still present: %s" % p, alive)
     # the real tree: every scanned file read, planted impossible value proves it
-    scanned, mentions, per_file, fl, used = run(REPO)
+    scanned, mentions, per_file, fl, used, _ = run(REPO)
     case("real tree: no failures", not fl, str(fl[:2]))
     case("real tree: FROZEN used == declared", sorted(used) == sorted(FROZEN), "%d used, %d declared" % (len(used), len(FROZEN)))
     import tempfile
@@ -231,12 +258,33 @@ def selftest():
         for p in ("docs/a.md", "docs/b.md"):
             open(os.path.join(td, p), "w").write("x\n")
         open(os.path.join(td, "docs", "b.md"), "w").write("`apiUrl` planted-impossible-value\n")
-        _, _, pf, fl2, _ = run(td)
+        _, _, pf, fl2, _, _ = run(td)
         case("planted mention in docs/b.md is READ and FAILS", pf == {"docs/b.md": 1} and len(fl2) == 1 and fl2[0].startswith("docs/b.md:1:"), str(fl2))
         os.makedirs(os.path.join(td, "deep", "er"))
         open(os.path.join(td, "deep", "er", "c.txt"), "w").write("serviceAccountName\n")
-        _, _, pf, fl2, _ = run(td)
+        _, _, pf, fl2, _, _ = run(td)
         case("planted mention in a nested new dir is READ", "deep/er/c.txt" in pf)
+        # THE PRUNE, both directions. The same bad line must FAIL in this repo and be
+        # SKIPPED inside a nested checkout -- otherwise the prune is indistinguishable
+        # from the screen having gone blind to that path.
+        bad = "change `spec.managementCluster.apiUrl` and pick the matching\n"
+        os.makedirs(os.path.join(td, "sub", "docs"))
+        open(os.path.join(td, "sub", "docs", "guide.md"), "w").write(bad)
+        _, _, pf, fl3, _, pruned3 = run(td)
+        case("control: a bad line in an ORDINARY subdir FAILS",
+             any(f.startswith("sub/docs/guide.md:") for f in fl3), str(fl3[:2]))
+        case("control: nothing pruned yet", pruned3 == [], str(pruned3))
+        open(os.path.join(td, "sub", ".git"), "w").write("gitdir: /elsewhere/.git/worktrees/x\n")
+        _, _, pf, fl4, _, pruned4 = run(td)
+        case("a .git FILE (worktree) prunes the dir: the same line no longer FAILS",
+             not any(f.startswith("sub/docs/guide.md:") for f in fl4), str(fl4[:2]))
+        case("the prune is REPORTED by name, not silent", pruned4 == ["sub"], str(pruned4))
+        case("pruning one dir leaves the rest of the tree scanned", "docs/b.md" in pf)
+        os.remove(os.path.join(td, "sub", ".git"))
+        os.makedirs(os.path.join(td, "sub", ".git"))
+        _, _, _, fl5, _, pruned5 = run(td)
+        case("a .git DIRECTORY (clone/submodule) prunes it too",
+             not any(f.startswith("sub/docs/guide.md:") for f in fl5) and pruned5 == ["sub"], str(pruned5))
     # VOID is distinct from PASS and FAIL
     with tempfile.TemporaryDirectory() as td:
         try:
@@ -262,16 +310,20 @@ def main(argv):
     if _WANT_SELFTEST:
         return 0 if selftest() else 1
     try:
-        scanned, mentions, per_file, fails, used = run(REPO)
+        scanned, mentions, per_file, fails, used, pruned = run(REPO)
     except Void as e:
         print("VOID: %s (this is NOT a pass)" % e)
         return 2
-    skipped_files = [p for p in walk(REPO) if p.startswith("manifests/") and p.endswith(".yaml")
+    skipped_files = [p for p in walk(REPO)[0] if p.startswith("manifests/") and p.endswith(".yaml")
                      and skipped(p, "serviceAccountName")]
     print("scanned %d files, %d mentions of %d retired keys, window +/-%d lines"
           % (scanned, mentions, len(RETIRED), WINDOW))
     print("exemptions: SKIP_SCRIPT=1 (%s); KEY_SKIP serviceAccountName in %d pod manifests; FROZEN used %d of %d declared"
           % (SELF, len(skipped_files), len(used), len(FROZEN)))
+    if pruned:
+        print("pruned %d nested checkout(s), each with its own .git and so not content of"
+              " this repo: %s%s"
+              % (len(pruned), ", ".join(pruned[:3]), " ..." if len(pruned) > 3 else ""))
     for f in fails:
         print("FAIL: " + f)
     if fails:
