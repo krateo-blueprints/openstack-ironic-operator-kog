@@ -104,7 +104,7 @@ ACCEPTED = [
         "reason": (
             "Same emulator credential. This file's own header says it carries the BMC password "
             "in plaintext deliberately, because its job is to be applyable with one command and "
-            "no prerequisites; kubernetescluster-ettore-ha.example.yaml is the Secret-based shape."
+            "no prerequisites; kubernetescluster-sample-ha.example.yaml is the Secret-based shape."
         ),
     },
     {

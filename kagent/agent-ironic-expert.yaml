@@ -168,7 +168,7 @@ spec:
          from BOTH sides (so a previous deploy's stale CA hash can't leak
          into the next).
       4. The chart's `joinCommand` lookup over `Node.spec.extra.kubeadm_join`
-         resolves; cdc renders `ettore-worker-blade10` BH with the join
+         resolves; cdc renders `sample-worker-blade10` BH with the join
          command embedded in its `spec.configDrive.userData`.
 
       The bridge also has a **reaper**: every 10s it lists KOG primitives
