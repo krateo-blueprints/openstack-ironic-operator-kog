@@ -1355,14 +1355,16 @@ check-release-notes-fallback:
 release-notes-fallback-live:   # networked; VOID (exit 2, NOT a pass) without gh auth
 	python3 -I scripts/check-release-notes-fallback.py
 
-check: check-release-set-selftest check-screen-flags check-go-fmt check-findby-reachability check-upstream-arm-drift check-properties-fixture check-examples check-mapping-sources check-oas-defaults check-path-forms check-schema-warnings-selftest check-blueprints check-restdefinition-shape check-chart-version-moved check-chart-version-form check-chart-renders check-charts-render-something check-release-table check-ingress-docs check-retired-key-instructions check-worker-node-ip check-undeploy-blocked-marker check-publisher-keys check-lab-cd-versions check-bmc-passthrough check-policy-override check-spec-update-path check-publisher-scope-selftest check-transition-gates check-arm7-selftest check-chart-selection-selftest check-absolute-home-paths check-committed-credentials check-condition-flap-watcher-selftest check-capture-watch-stream-selftest check-resync-cadence-selftest check-core-provider-upgrade-path check-findby-resolves check-findby-identifier-in-item check-screens-are-wired check-lab-probe-dryrun check-sweep-selftest check-meta-screen-arms check-release-notes-fallback check-bmc-secret-in-status   # every standing screen
+check: check-release-set-selftest check-screen-flags check-go-fmt check-findby-reachability check-upstream-arm-drift check-properties-fixture check-examples check-mapping-sources check-oas-defaults check-path-forms check-schema-warnings-selftest check-blueprints check-restdefinition-shape check-chart-version-moved check-chart-version-form check-chart-renders check-charts-render-something check-release-table check-ingress-docs check-retired-key-instructions check-worker-node-ip check-undeploy-blocked-marker check-publisher-keys check-lab-cd-versions check-bmc-passthrough check-policy-override check-spec-update-path check-publisher-scope-selftest check-transition-gates check-arm7-selftest check-chart-selection-selftest check-absolute-home-paths check-reusable-pin-agreement check-committed-credentials check-condition-flap-watcher-selftest check-capture-watch-stream-selftest check-resync-cadence-selftest check-core-provider-upgrade-path check-findby-resolves check-findby-identifier-in-item check-screens-are-wired check-lab-probe-dryrun check-sweep-selftest check-meta-screen-arms check-release-notes-fallback check-bmc-secret-in-status   # every standing screen
 	@echo "all standing screens passed"
 
 # check-channel-entry-selftest stood here and went on 2026-11-28 with the release-chart
 # `verify-channel-entry` job and hack/verify-channel-entry.py: release-oci 2.3.0 ran
-# publish-chart at charts 1.13.2, which carries krateo-blueprints/charts#53; this repo is
-# now on 2.3.2, which pins charts 1.14.1, so the condition still holds. Its history is in
-# docs/MARKETPLACE.md.
+# publish-chart at charts 1.13.2, which carries krateo-blueprints/charts#53. This repo is
+# now on 3.10.2 (it read 2.3.2 here until 2026-12-16), whose publish-chart pin is the main
+# commit 0b56eaea rather than a charts version -- re-probed 2026-12-16, it still carries #53
+# and still bounds the wait loop's curls, so the condition still holds. RE-PROBE IT, do not
+# read a version number: there is none to read. Its history is in docs/MARKETPLACE.md.
 
 check-bmc-secret-in-status:   # a BMC password must not be able to reach CR status (#261)
 # Two layers keep driver_info.redfish_password out of status: no allowlist admits it, and
@@ -1477,6 +1479,35 @@ check-absolute-home-paths:   # no tracked file carries one machine's checkout pa
 # file passes its own scan instead of being exempted from it.
 	python3 -I scripts/check-absolute-home-paths.py --self-test && \
 		python3 -I scripts/check-absolute-home-paths.py
+
+check-reusable-pin-agreement:   # one shared reusable-workflow repo, one commit per repository
+# release-chart.yaml has said since #146 that this call, security.yml, lint.yaml and
+# release-notes.yaml must all sit at ONE version of krateo-platformops/.github, because a
+# shared internal script called at two versions is what that rule exists to prevent -- and
+# said, correctly, that NOTHING ENFORCED IT. This is that enforcement.
+#
+# IT REALLY HAPPENED HERE. At a19b488 (#146) release-oci sat at 2.1.0 (aa90d48e) while
+# security.yml, lint.yaml and release-notes.yaml stayed at 2.0.0 (7da11cb6): a migration
+# moved the caller it was about and left the other three behind. Those four lines are the
+# positive control in the self-test -- real repository history, not a synthetic mutation --
+# and the screen run against that tree FAILS with 4 SPLIT-SHA findings naming all four.
+#
+# Grouped by whatever <owner>/<repo> each call references, so nothing here names an
+# organisation, and a repo with several shared dependencies is held to the rule once per
+# dependency. Three rules: SPLIT-SHA (two callers, two commits), VERSION-SKEW (one commit
+# wearing two `# version` labels) and NO-VERSION (a bare sha, against PUBLISHING.md rule 9).
+#
+# NOT COVERED, DELIBERATELY, AND SAID OUT LOUD RATHER THAN IMPLIED: a tag or branch pin,
+# which `pinned-uses` owns -- two screens on one rule is how they drift apart; whether a sha
+# exists upstream or which tag it peels to, which needs the network and is preflight-refs'
+# job; and a stale PROSE paragraph, which is what #272 actually left behind and which no
+# rule separates from the legitimate historical discussion in those same comments.
+#
+# Fewer than two pins in every group is VOID (exit 2), never a pass -- agreement is vacuous
+# where nothing existed to disagree, and this repo's own pre-sha-pinning commits are exactly
+# that population. Exit 0 PASS, 1 FAIL, 2 VOID.
+	python3 -I scripts/check-reusable-pin-agreement.py --self-test && \
+		python3 -I scripts/check-reusable-pin-agreement.py
 
 check-committed-credentials:   # no plaintext credential value in any tracked file
 # WHY THIS EXISTS WHEN THE ORG ALREADY SCANS. It does: `security / filesystem` runs

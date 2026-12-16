@@ -274,12 +274,18 @@ repo calls 2.3.0 as of that date, so the publisher it runs is the fixed one, and
 finally applies to it. The reading discriminates (it separated 1.11.0 from 1.12.0), so it is
 not a failed grep. The lesson that held throughout: re-measure the PIN of the release-oci a
 repo calls, never the PR number, because a merged fix nothing calls changes nothing. The pin has since moved to 3.5.1
-(#180, 2026-12-05) and then to 3.8.1 (#228), which pins publish-chart at the same main
-commit `cf6280d1`, so the property below carries over unchanged. It keeps the fix and the `--connect-timeout 10 --max-time 30` on the
-wait loop's curls -- but 3.5.1 (and 3.8.1) pins publish-chart at a **main commit** (`cf6280d1`,
-2026-12-01) rather than a charts tag, so that property can no longer be cleared by reading
-a charts version. It was verified by probing the file at three refs, counting timeout
-flags: charts 1.13.2 gives 0, charts 1.14.1 gives 2, `cf6280d1` gives 2.
+(#180, 2026-12-05), then to 3.8.1 (#228), then to 3.10.2 (#272, merged 2026-12-14). 3.8.1
+pinned publish-chart at the same main commit `cf6280d1` as 3.5.1, so the property carried
+over without a new reading; **3.10.2 moved it to `0b56eaea` (main 2026-12-07)**, so it was
+re-probed on 2026-12-16 instead of being carried over again. It keeps the fix and the `--connect-timeout 10 --max-time 30` on the
+wait loop's curls -- but every release-oci from 3.5.1 on pins publish-chart at a **main
+commit** rather than a charts tag, so that property can no longer be cleared by reading
+a charts version. Verified by probing the file at four refs, counting timeout
+flags: charts 1.13.2 gives 0, charts 1.14.1 gives 4, `cf6280d1` gives 4, `0b56eaea` gives 4.
+The 1.14.1 figure was recorded as 2 when this was first written because the unit was bounded
+curls rather than flags: there are 2 curls and each carries both flags. Same bytes, same
+reading, two units -- stated because a reader who greps and gets 4 against a recorded 2 has
+every reason to think something regressed.
 
 What was NOT shown: this repo's own job record was 10 green runs of 18, 2 skipped, 6 before
 it existed, and it never failed. Nobody ever ran a positive control against the live job. The
@@ -292,7 +298,7 @@ CompositionDefinition), because the chart renders per instance.
 
 ```
 git tag 1.2.3 && git push --tags
-      └─ release-chart.yaml / release           → krateo-platformops/.github release-oci 3.8.1, which runs
+      └─ release-chart.yaml / release           → krateo-platformops/.github release-oci 3.10.2, which runs
                                                    mode (decides dry-run vs publish and the commit, once,
                                                      for every job below -- new in 3.x),
                                                    index-preflight (token present, no whitespace),
@@ -467,7 +473,7 @@ JOB's conclusion, not a RUN's. What moved since:
 - **A defect found in a file that is not ours.**
   `krateo-platformops/.github/.github/workflows/release-oci.yaml:354`, **at ref
   `5da09934` (3.5.1), which was this repo's pin when this was measured (it is now
-  3.8.1, `b963a32a`, and this citation was NOT re-measured at 3.8.1)**, is the other exact hit and is a
+  3.10.2, `2be040f3`, and this citation was re-measured at neither 3.8.1 nor 3.10.2)**, is the other exact hit and is a
   comment, not a reader: a migration note telling a repo that adopts the shared release to
   pass `charts_publish_token: secrets.CHARTS_PUBLISH_TOKEN`.
 
@@ -670,8 +676,8 @@ path" above. It was a detector that ran after the publish: it read the URL the i
 pipeline that used the consumer's credentials rather than the publisher's, and its
 purpose was to make an unfetchable entry loud on the first release instead of silent until
 someone tried to install. That job is now the publisher's (release-oci 2.3.0 at charts
-1.13.2 when it was deleted; this repo is now on 3.8.1 (3.5.1 until #228), whose publish-chart pin is the main
-commit `cf6280d1`, which still carries #53 and still bounds the wait loop's curls --
+1.13.2 when it was deleted; this repo is now on 3.10.2 (3.8.1 until #272), whose publish-chart pin is the main
+commit `0b56eaea`, which still carries #53 and still bounds the wait loop's curls --
 verified by probe, since there is no charts version number to read; PUBLISHING.md rule 8). The script is in git history before the deletion commit.
 
 Both were exercised before shipping, each branch with a control:
