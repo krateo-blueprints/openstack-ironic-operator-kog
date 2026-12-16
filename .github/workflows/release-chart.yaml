@@ -60,8 +60,9 @@ jobs:
   # blueprints-token-preflight, publish, publish-blueprints-channel). Its own jobs are
   # index-preflight, verify-images, release-preflight, package-and-push, collect and
   # publish-index at 3.5.1; 3.8.1 splits publish-index into publish-index-blueprints,
-  # -pages and -operators and adds index-report (job list read from the 3.8.1 file,
-  # not exercised here). release-preflight runs hack/release-preflight, which still gates the
+  # -pages and -operators and adds index-report. That list was re-read at 3.10.2 and is
+  # unchanged (publish-index, -blueprints, -pages, -operators, index-report); it is still
+  # not exercised here. release-preflight runs hack/release-preflight, which still gates the
   # chart versions before anything is pushed.
   #
   # Pinned by FULL COMMIT SHA with the version in the comment, per the org publishing
@@ -69,10 +70,34 @@ jobs:
   # PACKAGES_TOKEN.
   #
   # ONE VERSION OF krateo-platformops/.github PER REPOSITORY. This call, security.yml,
-  # lint.yaml and release-notes.yaml all sit at 3.8.1 (b963a32a): a shared internal script
-  # called at two versions is what that rule exists to prevent. NOTHING ENFORCES THIS --
-  # it is this comment plus Dependabot's grouping, which happens to move all four at once.
-  # A bump that split them would pass every check in this repository.
+  # lint.yaml and release-notes.yaml all sit at 3.10.2 (2be040f3, the sha pinned below): a
+  # shared internal script called at two versions is what that rule exists to prevent.
+  #
+  # IT IS NOW ENFORCED, by scripts/check-reusable-pin-agreement.py on the `check:` line. It
+  # groups every sha-pinned reusable call by <owner>/<repo> and requires one commit per
+  # group, so it holds for any shared reusable repository and names none. Its positive
+  # control is this repository's own history, not a synthetic mutation: at a19b488 (#146)
+  # release-oci sat at 2.1.0 (aa90d48e) while security.yml, lint.yaml and release-notes.yaml
+  # stayed at 2.0.0 (7da11cb6) -- a migration moved the caller it was about and left the
+  # other three behind, which is the only shape this defect has ever taken here.
+  #
+  # THIS PARAGRAPH SAID 3.8.1 UNTIL 2026-12-16, two days after #272 moved all four pins to
+  # 3.10.2. Nothing was broken by that: the four `uses:` lines moved together, which is the
+  # property that matters, and the new screen passes on them. But the one artifact that
+  # recorded the invariant was the one that went stale, and #272 left sixteen other mentions
+  # of 3.8.1 in this file and in docs/ behind it. A stale prose assertion is NOT screenable
+  # -- these comments legitimately discuss 2.3.2 and 3.5.1 as history, and no rule separates
+  # recording what we moved from from asserting what we are on. So write it the way this
+  # paragraph now is: name the sha the file itself pins, right next to the version.
+  #
+  # 3.8.1 -> 3.10.2 (#272) DID NOT TOUCH THE CONTRACT AT ALL. The whole `on:` block of
+  # release-oci.yaml -- every workflow_call input, output and secret, with its type, default
+  # and required-ness -- is BYTE-IDENTICAL at the two tags, 70 lines each. index_channel is
+  # still the only required input and is still passed. THE INSTRUMENT WAS CALIBRATED BEFORE
+  # THE RESULT WAS BELIEVED: the same diff across 3.5.1 -> 3.8.1 differs, exactly as the note
+  # below documents, so "identical" here is a reading and not a failed comparison. The
+  # empty-dry_run refusal ("Pass auto, true or false") is still present at 3.10.2, so the
+  # dry_run default declared further down remains load-bearing. Measured 2026-12-16.
   #
   # 3.5.1 -> 3.8.1 (#228) WAS A MINOR BUMP AND THE CONTRACT DID NOT BREAK. Callee
   # workflow_call inputs and secrets were parsed at both tags and compared against what
@@ -125,11 +150,26 @@ jobs:
   #   charts 1.14.1  -> 2   known present, the control
   #   cf6280d1       -> 2   what 3.5.1 pins
   #
-  # 3.8.1 (#228) pins publish-chart at the SAME commit, cf6280d1 (grep of release-oci.yaml
-  # at 3.8.1: the publish-chart `uses:` lines, plus release-preflight and index-gate, all
-  # read cf6280d1bd70b0bce31eea55cfb7d2aebd5102fc # main 2026-12-01). Same commit, same
-  # file, so the probe above was not re-run and need not be; it is now called by four
-  # publish-index-* jobs rather than one.
+  # 3.8.1 (#228) pinned publish-chart at the SAME commit, cf6280d1, so the probe was not
+  # re-run then and did not need to be. 3.10.2 (#272) MOVED IT: release-oci.yaml at 3.10.2
+  # pins publish-chart at 0b56eaea58ab925c2955cd613805a51ff6721dc9 # main 2026-12-07. The
+  # conclusion above therefore did NOT carry over, and the probe was re-run on 2026-12-16
+  # against the commit actually pinned, controls included:
+  #
+  #   charts 1.13.2  -> 0   known absent, the negative control
+  #   charts 1.14.1  -> 4   known present, the positive control
+  #   cf6280d1       -> 4   what 3.8.1 pinned
+  #   0b56eaea       -> 4   what 3.10.2 pins
+  #
+  # THE UNIT MOVED, THE READING DID NOT. The table above records 2 for charts 1.14.1 and
+  # cf6280d1 where this one records 4 for the same bytes. Both are right: there are 2
+  # bounded curls and each carries both `--connect-timeout 10` and `--max-time 30`, so
+  # counting curls gives 2 and grepping the flag names gives 4. Counted line by line at
+  # 0b56eaea (publish-chart.yaml:321 and :407); at the other refs only the flag count was
+  # re-measured. Written down because a reader who greps and gets 4 against a recorded 2
+  # has every reason to think something regressed. The #53 diagnostic ("index still lacks")
+  # is present at all four refs. So the property holds at the new pin, and publish-chart is
+  # now called by four publish-index-* jobs rather than one.
   #
   # So the property holds. But note what the pin no longer tells you: the next bump cannot
   # be cleared by reading a charts VERSION number, because there is not one. Re-run that
@@ -139,8 +179,15 @@ jobs:
   # of the cooldown as a mistake to revert.
   #
   # Verify the commit with
-  #   git ls-remote https://github.com/krateo-platformops/.github.git 'refs/tags/3.8.1^{}'
-  # -- the `^{}` is load-bearing: it peels an annotated tag to the commit.
+  #   git ls-remote https://github.com/krateo-platformops/.github.git 'refs/tags/3.10.2'
+  # and NOT with 'refs/tags/3.10.2^{}', which returns NOTHING. `^{}` peels an ANNOTATED tag;
+  # 3.10.2 is a LIGHTWEIGHT tag, so the peel has nothing to resolve and prints an empty
+  # result that reads exactly like "this pin does not exist". 3.8.1 was annotated, which is
+  # why this recipe carried `^{}` and worked. Measured 2026-12-16: `^{}` gives b963a32a for
+  # 3.8.1 and nothing for 3.10.2, while the unpeeled ref gives
+  # 2be040f314ed41a61699a6af4b7cc3d401d8845a -- the sha pinned below. Ask for the unpeeled
+  # ref, which is right for both kinds, and keep a tag that cannot exist as the control:
+  # 'refs/tags/99.99.99' prints no lines, so an empty result means absent, not unreachable.
   #
   # `permissions` is explicit on the CALLING job although the workflow already sets it: a
   # called workflow's permissions are capped at its caller's, and a run that asks for more
@@ -190,8 +237,8 @@ jobs:
 
   # `verify-channel-entry` stood here until 2026-11-28 and was deleted with
   # hack/verify-channel-entry.py: release-oci 2.3.0 ran publish-chart at charts 1.13.2,
-  # which carries krateo-blueprints/charts#53 (this repo is now on 3.8.1, whose publish-chart
-  # pin, as at 3.5.1, is the main commit cf6280d1 rather than a charts tag -- the condition still holds,
+  # which carries krateo-blueprints/charts#53 (this repo is now on 3.10.2, whose publish-chart
+  # pin is the main commit 0b56eaea rather than a charts tag -- the condition still holds,
   # verified by probing that file for the #53 diagnostic and the bounded curls, not by
   # reading a version number), so the publisher's own anonymous
   # `helm pull` check is no longer vacuous (PUBLISHING.md rule 8, "Callers don't need
