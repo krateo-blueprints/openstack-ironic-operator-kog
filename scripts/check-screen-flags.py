@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Every screen's mode flag must accept both spellings and REFUSE anything else.
+r"""Every screen's mode flag must accept both spellings and REFUSE anything else.
 
 THE DEFECT THIS PREVENTS, and it is measured rather than imagined. This repo spelled
 the self-test flag `--selftest` on 7 screens and `--self-test` on 11. The screens that
