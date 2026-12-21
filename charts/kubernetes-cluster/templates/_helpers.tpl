@@ -273,6 +273,13 @@ services:
 {{- printf "%s-workload-kubeconfig" .Values.clusterName -}}
 {{- end -}}
 
+{{/* Image of the drain Job. Upstream publishes kubectl for every Kubernetes release, so the
+     default follows k8sVersion and stays inside the supported version skew. */}}
+{{- define "kubernetes-cluster.drainImage" -}}
+{{- $w := default (dict) .Values.workers -}}
+{{- default (printf "registry.k8s.io/kubectl:%s" .Values.k8sVersion) $w.drainImage -}}
+{{- end -}}
+
 {{/* Has the drain Job for a given worker completed successfully?
      Looked up live so the workers template can gate undeploy on it. */}}
 {{- define "kubernetes-cluster.workerDrainComplete" -}}

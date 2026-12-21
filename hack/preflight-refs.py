@@ -12,7 +12,7 @@ values. Matching text finds them all.
 
 Exit 1 if any reference is unresolvable.
 """
-import base64, json, os, re, sys, urllib.error, urllib.request
+import base64, glob, json, os, re, sys, urllib.error, urllib.request
 
 TIMEOUT = 25
 
@@ -20,6 +20,10 @@ TIMEOUT = 25
 OCI = re.compile(r'oci://([a-z0-9.-]+)/([a-zA-Z0-9._/-]+)')
 # host/path:tag — an image. Requires a dot in the host so `foo/bar:baz` in prose is skipped.
 IMG = re.compile(r'\b([a-z0-9-]+(?:\.[a-z0-9-]+)+)/([a-zA-Z0-9._/-]+):([a-zA-Z0-9._-]+)\b')
+# `image: name:tag` / `image: org/name:tag` with no registry host. IMG needs a dot in the host,
+# so these Docker Hub references were skipped without a word: `bitnami/kubectl:1.31` stayed in a
+# shipped chart after its tag was removed (#281). Anchored on the `image:` key, never on prose.
+BARE_IMG = re.compile(r'^\s*(?:-\s+)?image:\s*["\']?([a-z0-9_-]+(?:/[a-z0-9._-]+)?):([a-zA-Z0-9._-]+)["\']?\s*(?:#.*)?$')
 VERSION_NEAR = re.compile(r'version:\s*"?([0-9]+\.[0-9]+\.[0-9]+[^"\s]*)"?')
 
 # Anything templated, placeholder, or obviously not a literal.
@@ -171,7 +175,11 @@ def split_image(lines, idx):
 def scan(root):
     charts, images = set(), set()
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [d for d in dirnames if d not in (".git", "node_modules", "charts")]
+        # `charts/` is skipped only INSIDE a chart, where it holds vendored dependencies. A
+        # top-level `charts/` is the repository's own source; skipping it by name alone meant
+        # this check never read the charts it exists to guard (#281).
+        skip = {".git", "node_modules"} | ({"charts"} if "Chart.yaml" in filenames else set())
+        dirnames[:] = [d for d in dirnames if d not in skip]
         for fn in filenames:
             if not fn.endswith((".yaml", ".yml", ".tpl", ".json")):
                 continue
@@ -200,6 +208,9 @@ def scan(root):
                 sp = split_image(lines, i)
                 if sp:
                     images.add((sp[0], sp[1], sp[2], rel, i + 1))
+                bm = BARE_IMG.match(line)
+                if bm and not SKIP.search(line):
+                    images.add(("docker.io", bm.group(1), bm.group(2), rel, i + 1))
                 for m in IMG.finditer(line):
                     host, path, tag = m.group(1), m.group(2), m.group(3)
                     if SKIP.search(m.group(0)) or host.endswith((".krateo.dev", ".svc")):
@@ -218,17 +229,37 @@ def scan(root):
     return charts, images
 
 
+def own_charts(root):
+    """(name, version) of every chart this repository itself publishes, i.e. charts/*/Chart.yaml.
+
+    A chart bundles a compositiondefinition.yaml that pins its OWN version, which exists only
+    once the release tag is pushed. That one 404 is expected before a release.
+    """
+    out = set()
+    for p in glob.glob(os.path.join(root, "charts", "*", "Chart.yaml")):
+        text = open(p, encoding="utf-8").read()
+        n = re.search(r'^name:\s*["\']?([^"\'\s#]+)', text, re.M)
+        v = re.search(r'^version:\s*["\']?([^"\'\s#]+)', text, re.M)
+        if n and v:
+            out.add((n.group(1), v.group(1)))
+    return out
+
+
 def main():
     root = sys.argv[1] if len(sys.argv) > 1 else "."
     charts, images = scan(root)
-    bad = []
+    own = own_charts(root)
+    bad, waiting = [], 0
 
     print("chart references (%d)" % len(charts))
     for host, path, ver, rel, ln in sorted(charts):
         code = registry_get(host, path, ver)
         ok = code == 200
-        print("  %-4s %s/%s:%s   (%s:%d)" % ("OK" if ok else "FAIL", host, path, ver, rel, ln))
-        if not ok:
+        pending = code == 404 and (path.rsplit("/", 1)[-1], ver) in own
+        print("  %-4s %s/%s:%s   (%s:%d)%s" % ("OK" if ok else "PEND" if pending else "FAIL", host, path,
+              ver, rel, ln, "  not published yet: this repository's own version" if pending else ""))
+        waiting += pending
+        if not ok and not pending:
             bad.append(("chart", "%s/%s:%s" % (host, path, ver), rel, ln, code))
 
     print()
@@ -249,7 +280,7 @@ def main():
         print("A reference that does not resolve here fails at provisioning time instead,")
         print("as an ImagePullBackOff or a composition that reports Ready=True and deploys nothing.")
         return 1
-    print("all references resolve")
+    print("all references resolve" + (", except %d waiting for this repository's next release" % waiting if waiting else ""))
     return 0
 
 
