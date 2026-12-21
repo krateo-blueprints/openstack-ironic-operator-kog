@@ -42,17 +42,16 @@ spec:
       restartPolicy: OnFailure
       containers:
         - name: drain
-          image: bitnami/kubectl:1.31
-          command:
-            - /bin/sh
-            - -c
+          image: {{ include "kubernetes-cluster.drainImage" $ | quote }}
+          # No shell: the upstream kubectl image is distroless and has none.
+          command: ["kubectl"]
           args:
-            - >-
-              kubectl drain {{ $w.nodeName | quote }}
-              --ignore-daemonsets
-              --delete-emptydir-data
-              --timeout={{ default "5m" (default (dict) $.Values.workers).drainTimeout }}
-              --kubeconfig /workload/kubeconfig
+            - drain
+            - {{ $w.nodeName | quote }}
+            - --ignore-daemonsets
+            - --delete-emptydir-data
+            - {{ printf "--timeout=%s" (default "5m" (default (dict) $.Values.workers).drainTimeout) | quote }}
+            - --kubeconfig=/workload/kubeconfig
           volumeMounts:
             - name: workload-kc
               mountPath: /workload

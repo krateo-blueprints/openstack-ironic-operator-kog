@@ -583,6 +583,14 @@
           "description": "How long to wait for a removed worker's pods to be evicted before releasing the hardware anyway -- for example 5m.",
           "title": "Drain timeout"
         },
+        "drainImage": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Container image that drains a removed worker, for example from a private mirror. Needs kubectl on its PATH. Leave empty to use the upstream Kubernetes kubectl image at this cluster's own version.",
+          "title": "Drain image"
+        },
         "nodes": {
           "type": [
             "array",

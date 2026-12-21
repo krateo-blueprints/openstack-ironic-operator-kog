@@ -282,6 +282,10 @@ controlPlane:
 # the BH and KOG fires DELETE on the Ironic node.
 workers:
   drainTimeout: 5m
+  # Image of the Job that drains a worker listed in `removed`. Any image with `kubectl` on
+  # its PATH; no shell needed. Empty means the upstream image at this cluster's own version,
+  # e.g. registry.k8s.io/kubectl:v1.36.6. Set it to pull from a mirror.
+  drainImage:
   nodes:
   removed:
 
