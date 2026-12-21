@@ -71,7 +71,24 @@ spec:
       storage: true
       schema: {openAPIV3Schema: {type: object, x-kubernetes-preserve-unknown-fields: true}}
 C
-kubectl wait --for condition=Established --timeout 60s crd/baremetalhosts.composition.krateo.io >/dev/null || void "CRD not established"
+# The chart also LOOKS UP the control plane's BaremetalNode (the rendezvous values). Helm's
+# lookup errors on a kind the apiserver does not serve, so it has to exist; no object of it
+# does, which is the state of a cluster whose bootstrap CP has published nothing yet.
+kubectl apply -f - >/dev/null <<'C' || void "BaremetalNode CRD"
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata: {name: baremetalnodes.baremetal.ogen.krateo.io}
+spec:
+  group: baremetal.ogen.krateo.io
+  scope: Namespaced
+  names: {kind: BaremetalNode, plural: baremetalnodes, singular: baremetalnode}
+  versions:
+    - name: v1-0-0
+      served: true
+      storage: true
+      schema: {openAPIV3Schema: {type: object, x-kubernetes-preserve-unknown-fields: true}}
+C
+kubectl wait --for condition=Established --timeout 60s crd/baremetalhosts.composition.krateo.io crd/baremetalnodes.baremetal.ogen.krateo.io >/dev/null || void "CRDs not established"
 
 # The drain credential. In a lab the bootstrap CP publishes it; here it is kind's admin
 # kubeconfig, aimed at the in-cluster Service name, which is in the apiserver's certificate.

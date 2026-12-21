@@ -1,4 +1,4 @@
-# The kubernetes-cluster drain path on a real apiserver (#285). tests/charts/drain-gate/run.sh
+# The kubernetes-cluster drain path on a real apiserver (#285). tests/drain-gate/run.sh
 # drives the chart the way cdc does (helm install, then upgrades) on a two-node kind cluster,
 # and drains kind's real worker node.
 #
@@ -12,13 +12,13 @@ on:
     branches: [main]
     paths:
       - charts/kubernetes-cluster/**
-      - tests/charts/drain-gate/**
+      - tests/drain-gate/**
       - .github/workflows/drain-gate.yaml
   push:
     branches: [main]
     paths:
       - charts/kubernetes-cluster/**
-      - tests/charts/drain-gate/**
+      - tests/drain-gate/**
       - .github/workflows/drain-gate.yaml
   workflow_dispatch:
 
@@ -47,12 +47,12 @@ jobs:
           echo "${KIND_SHA256}  /tmp/kind" | sha256sum -c -
           sudo install -m 0755 /tmp/kind /usr/local/bin/kind
       - name: Fixed chart must pass
-        run: bash tests/charts/drain-gate/run.sh charts/kubernetes-cluster
+        run: bash tests/drain-gate/run.sh charts/kubernetes-cluster
       - name: Control - the broken chart must fail at step 2
         run: |
           mkdir -p /tmp/broken
           git archive "refs/tags/${BROKEN_TAG}" charts/kubernetes-cluster | tar -x -C /tmp/broken
-          rc=0; bash tests/charts/drain-gate/run.sh /tmp/broken/charts/kubernetes-cluster > /tmp/broken.log 2>&1 || rc=$?
+          rc=0; bash tests/drain-gate/run.sh /tmp/broken/charts/kubernetes-cluster > /tmp/broken.log 2>&1 || rc=$?
           cat /tmp/broken.log
           # 1 = a finding. 0 would mean the test cannot see the bug; 2 means it never looked.
           [ "$rc" = 1 ] || { echo "::error::control exited $rc, want 1"; exit 1; }
