@@ -54,56 +54,48 @@ Swap `providers.default` for `openAI`, `gemini`, `azureOpenAI`, or
 auto-creates a `ModelConfig` named `default-model-config` matching
 whichever provider you pick.
 
-### 2. ModelConfig: Gemini on Vertex AI (what this repo ships)
+### 2. Choose a model provider
 
-The Agent here references a `ModelConfig` named **`vertex-gemini`** of
-kind `GeminiVertexAI` (see [`modelconfig-vertex-gemini.yaml`](./modelconfig-vertex-gemini.yaml)).
-We use Vertex rather than the chart's auto-created provider so the
-agent runs on GCP-managed Gemini with service-account auth.
-
-**One-time GCP prep:**
-
-1. Enable the Vertex AI API on your GCP project.
-2. Create a service account (e.g. `kagent-vertex`) with role
-   **`roles/aiplatform.user`** (displayed as "Agent Platform User" in
-   the current GCP UI — same role ID, recent rebrand).
-3. Download a JSON key for the service account.
-
-**Create the secret** kagent will mount as `/creds/key.json`:
+This repo ships no provider. The Agent references **`default-model-config`**,
+the `ModelConfig` the kagent chart creates for the `providers.default` you
+installed it with. Create the Secret that provider expects and nothing here
+needs editing. For the Anthropic example above:
 
 ```bash
-kubectl -n kagent create secret generic kagent-vertex \
-  --from-file=key.json=$HOME/Downloads/<your-sa-key>.json
+kubectl -n kagent create secret generic kagent-anthropic \
+  --from-literal=ANTHROPIC_API_KEY='sk-ant-...'
 ```
 
-**Edit and apply the `ModelConfig`**, setting `projectID` and `location`
-to your GCP project + region:
+| `providers.default` | secret name        | secret key          |
+|---------------------|--------------------|---------------------|
+| `anthropic`         | `kagent-anthropic` | `ANTHROPIC_API_KEY` |
+| `openAI`            | `kagent-openai`    | `OPENAI_API_KEY`    |
+| `gemini`            | `kagent-gemini`    | `GOOGLE_API_KEY`    |
 
-```bash
-$EDITOR kagent/modelconfig-vertex-gemini.yaml   # set projectID and location
-kubectl apply -f kagent/modelconfig-vertex-gemini.yaml
+#### Through an LLM gateway
+
+On a Krateo platform, models are reached through its LLM gateway, which holds
+the provider credentials. Any OpenAI-compatible endpoint works the same way:
+apply a `ModelConfig` like this one and set `spec.declarative.modelConfig` in
+[`agent-ironic-expert.yaml`](./agent-ironic-expert.yaml) to its name.
+
+```yaml
+apiVersion: kagent.dev/v1alpha2
+kind: ModelConfig
+metadata:
+  name: llm-gateway
+  namespace: kagent
+spec:
+  provider: OpenAI                 # the API the gateway speaks, not the model behind it
+  model: <model-name>
+  openAI:
+    baseUrl: http://<gateway-host>/llm/v1
+  apiKeySecret: llm-gateway        # a Secret you create in this namespace
+  apiKeySecretKey: OPENAI_API_KEY
 ```
 
-The kagent controller's translator auto-injects
-`GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION`,
-`GOOGLE_GENAI_USE_VERTEXAI=true`, and
-`GOOGLE_APPLICATION_CREDENTIALS=/creds/key.json` into the agent pod, and
-mounts the `kagent-vertex` secret as a volume at `/creds/`. No further
-auth wiring required.
-
-#### Alternative providers
-
-| `spec.provider`     | secret name        | secret key            | notes                          |
-|---------------------|--------------------|-----------------------|--------------------------------|
-| `Anthropic`         | `kagent-anthropic` | `ANTHROPIC_API_KEY`   | direct Anthropic API           |
-| `OpenAI`            | `kagent-openai`    | `OPENAI_API_KEY`      |                                |
-| `Gemini`            | `kagent-gemini`    | `GOOGLE_API_KEY`      | AI Studio (not Vertex)         |
-| `GeminiVertexAI`    | `kagent-vertex`    | `key.json` (file)     | this repo                      |
-| `AnthropicVertexAI` | same shape         | `key.json` (file)     | Claude via Vertex Model Garden |
-
-Edit `spec.declarative.modelConfig` in
-[`agent-ironic-expert.yaml`](./agent-ironic-expert.yaml) if you swap
-providers.
+kagent supports more providers; see its
+[documentation](https://kagent.dev/docs/kagent/supported-providers).
 
 ### 3. Built-in `kagent-tool-server`
 
