@@ -164,12 +164,23 @@ expect "drain Job" "$(job)" absent
 kubectl -n "$NS" get baremetalhosts.v0-8-2.composition.krateo.io "$BH" -o json | jq -S .spec > "$work/bh-normal.json"
 
 # The canary: an ordinary Deployment pod on the target node, which a real drain must evict.
-kubectl -n "$NS" create deployment canary --image=registry.k8s.io/pause:3.10 >/dev/null || void "canary"
-kubectl -n "$NS" patch deployment canary --type=merge \
-  -p "{\"spec\":{\"template\":{\"spec\":{\"nodeSelector\":{\"kubernetes.io/hostname\":\"$W\"}}}}}" >/dev/null || void "canary pin"
+# Created already pinned: a create-then-patch leaves the first, unpinned pod running beside it.
+kubectl -n "$NS" apply -f - >/dev/null <<D || void "canary"
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: canary}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: canary}}
+  template:
+    metadata: {labels: {app: canary}}
+    spec:
+      nodeSelector: {kubernetes.io/hostname: "$W"}
+      containers: [{name: pause, image: "registry.k8s.io/pause:3.10"}]
+D
 kubectl -n "$NS" rollout status deployment/canary --timeout=120s >/dev/null || void "canary never ran on $W"
 canary_on_w() { kubectl -n "$NS" get pods -l app=canary --field-selector "spec.nodeName=$W,status.phase=Running" -o name | wc -l | tr -d ' '; }
-[ "$(canary_on_w)" = 1 ] || void "canary is not running on $W"
+[ "$(canary_on_w)" = 1 ] || { kubectl -n "$NS" get pods -o wide; void "want 1 canary pod Running on $W, got $(canary_on_w)"; }
 kubectl cordon "$W" >/dev/null || void "cordon $W"   # the harness artifact above; not what the drain proves
 
 step=2; up removed
