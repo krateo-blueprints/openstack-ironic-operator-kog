@@ -11,7 +11,8 @@
 #
 # ONE HARNESS ARTIFACT, stated: in a lab the drain Job runs in the MANAGEMENT cluster and drains
 # a node of the WORKLOAD cluster. Here both are one kind cluster, so a Job scheduled onto the node
-# it drains would evict itself (measured: the first run of this script timed out exactly so). The
+# it drains would evict itself (inferred, not measured: the first run timed out at the drain with
+# no pod logs, on a cluster whose only schedulable node was the target). The
 # target is therefore cordoned before the Job exists, which keeps the Job on the other worker; the
 # canary's eviction is what proves the drain itself ran.
 #
