@@ -1,0 +1,60 @@
+# The kubernetes-cluster drain path on a real apiserver (#285). tests/charts/drain-gate/run.sh
+# drives the chart the way cdc does (helm install, then upgrades) on a two-node kind cluster,
+# and drains kind's real worker node.
+#
+# TWO ARMS, and the second is what makes the first worth anything: the same script against
+# the chart published BEFORE the fix must FAIL, at the step the fix closes. A test that also
+# passes on the broken chart has not tested the fix.
+name: drain-gate
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - charts/kubernetes-cluster/**
+      - tests/charts/drain-gate/**
+      - .github/workflows/drain-gate.yaml
+  push:
+    branches: [main]
+    paths:
+      - charts/kubernetes-cluster/**
+      - tests/charts/drain-gate/**
+      - .github/workflows/drain-gate.yaml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  drain-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      KIND_VERSION: v0.33.0
+      KIND_SHA256: aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d
+      # The last release whose drain path has the #285 gaps. Its chart must FAIL step 2.
+      BROKEN_TAG: "0.3.18"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: azure/setup-helm@v5
+        with:
+          version: v3.19.0
+      - name: Install kind (hash-pinned)
+        run: |
+          curl -fsSL --retry 3 -o /tmp/kind "https://github.com/kubernetes-sigs/kind/releases/download/${KIND_VERSION}/kind-linux-amd64"
+          echo "${KIND_SHA256}  /tmp/kind" | sha256sum -c -
+          sudo install -m 0755 /tmp/kind /usr/local/bin/kind
+      - name: Fixed chart must pass
+        run: bash tests/charts/drain-gate/run.sh charts/kubernetes-cluster
+      - name: Control - the broken chart must fail at step 2
+        run: |
+          mkdir -p /tmp/broken
+          git archive "refs/tags/${BROKEN_TAG}" charts/kubernetes-cluster | tar -x -C /tmp/broken
+          rc=0; bash tests/charts/drain-gate/run.sh /tmp/broken/charts/kubernetes-cluster > /tmp/broken.log 2>&1 || rc=$?
+          cat /tmp/broken.log
+          # 1 = a finding. 0 would mean the test cannot see the bug; 2 means it never looked.
+          [ "$rc" = 1 ] || { echo "::error::control exited $rc, want 1"; exit 1; }
+          grep -q '^FAIL (step 2): BaremetalHost while draining: got absent, want normal$' /tmp/broken.log \
+            || { echo "::error::control failed for a different reason than #285 step 2"; exit 1; }

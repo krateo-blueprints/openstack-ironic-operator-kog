@@ -292,6 +292,20 @@ services:
 {{- end -}}
 {{- end -}}
 
+{{/* #285: is the undeploy gate for a removed worker open? Either the drain Job has
+     succeeded, or the worker's live BaremetalHost already carries spec.undeploy: true.
+     The second arm is a LATCH: the Job is not permanent (ttlSecondsAfterFinished, or a
+     user deleting it), and before 0.17.7 its disappearance closed the gate again while
+     the blade was part-way through undeploy, dropping the BaremetalHost from the render. */}}
+{{- define "kubernetes-cluster.workerUndeployOpen" -}}
+{{- if include "kubernetes-cluster.workerDrainComplete" . -}}true{{- else -}}
+{{- $ns   := include "kubernetes-cluster.lifecycleNamespace" . -}}
+{{- $name := printf "%s-worker-%s" .Values.clusterName .workerName -}}
+{{- $bh   := lookup (include "kubernetes-cluster.lifecycleApiVersion" .) (include "kubernetes-cluster.lifecycleKind" .) $ns $name -}}
+{{- if $bh -}}{{- if eq (toString (default (dict) $bh.spec).undeploy) "true" -}}true{{- end -}}{{- end -}}
+{{- end -}}
+{{- end -}}
+
 {{/* Management-cluster CA bundle for the CP's `kubectl patch` against the
      management API. Tries the auto-projected `kube-root-ca.crt` ConfigMap
      in the SA namespace first (root-ca-cert-publisher controller, k8s 1.20+),

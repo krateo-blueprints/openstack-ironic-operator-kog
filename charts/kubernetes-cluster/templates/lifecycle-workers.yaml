@@ -19,8 +19,21 @@
 {{- $kubeadmReady := include "kubernetes-cluster.kubeadmPkiReady" . -}}
 {{- $lcNs := include "kubernetes-cluster.lifecycleNamespace" . -}}
 {{- $cluster := .Values.clusterName -}}
+{{- /* #285: a worker in workers.removed[] whose drain has NOT finished renders here, through
+       the SAME block as workers.nodes[], so its BaremetalHost stays byte-identical while it
+       drains. Before 0.17.7 it rendered nowhere until the drain Job succeeded, and an entry
+       that leaves the render is DELETED (measured 2026-11-04, see the v0.13.21 note below):
+       `helm uninstall`, then DELETE against an active Ironic node, which Ironic refuses. */ -}}
+{{- $removedAll := default (list) (default (dict) .Values.workers).removed -}}
+{{- $draining := list -}}
+{{- range $w := $removedAll -}}
+{{- $gateCtx := dict "Values" $.Values "Release" $.Release "Capabilities" $.Capabilities "workerName" $w.nodeName -}}
+{{- if not (include "kubernetes-cluster.workerUndeployOpen" $gateCtx) -}}
+{{- $draining = append $draining $w -}}
+{{- end -}}
+{{- end -}}
 {{- if $kubeadmReady -}}
-{{- $workers := default (list) (default (dict) .Values.workers).nodes -}}
+{{- $workers := concat (default (list) (default (dict) .Values.workers).nodes) $draining -}}
 {{- range $idx, $w := $workers }}
 ---
 apiVersion: {{ include "kubernetes-cluster.lifecycleApiVersion" $ }}
@@ -95,13 +108,16 @@ spec:
 {{- end }}
 {{- end }}
 
-{{- /* Removed workers: render BH with spec.undeploy: true once drain
-       has completed. The image + driver_info etc. stay set (BH chart
-       expects them) — the undeploy gate is the only behaviour change. */}}
+{{- /* Removed workers: render BH with spec.undeploy: true once the undeploy
+       gate is open (workerUndeployOpen: the drain Job succeeded, OR this
+       BaremetalHost already carries undeploy: true). The image + driver_info
+       etc. stay set (BH chart expects them) — the undeploy gate is the only
+       behaviour change. Until the gate opens, the worker renders above with
+       its normal spec. */}}
 {{- $removed := default (list) (default (dict) .Values.workers).removed -}}
 {{- range $idx, $w := $removed }}
 {{- $drainCtx := dict "Values" $.Values "Release" $.Release "Capabilities" $.Capabilities "workerName" $w.nodeName -}}
-{{- $drainDone := include "kubernetes-cluster.workerDrainComplete" $drainCtx -}}
+{{- $drainDone := include "kubernetes-cluster.workerUndeployOpen" $drainCtx -}}
 {{- if $drainDone }}
 ---
 apiVersion: {{ include "kubernetes-cluster.lifecycleApiVersion" $ }}

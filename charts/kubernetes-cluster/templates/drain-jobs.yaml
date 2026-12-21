@@ -7,6 +7,13 @@
 #   - skip render if the workload kubeconfig Secret isn't published yet
 #   - skip render if the Job for this worker already exists (Helm would
 #     try to recreate immutable fields otherwise)
+#   - skip render once the worker's undeploy gate is open (#285): a Job that
+#     ttlSecondsAfterFinished removed must not come back and drain again
+#
+# `helm.sh/resource-policy: keep` (#285): the Job is rendered ONCE, so the next
+# upgrade no longer lists it. Without keep, Helm deletes a resource that leaves
+# the manifest, which would kill a drain in progress and close the undeploy gate.
+# ttlSecondsAfterFinished still cleans it up an hour after it finishes.
 #
 # The Job's name is `drain-<clusterName>-<nodeName>` so the
 # workerDrainComplete helper can look it up.
@@ -19,7 +26,8 @@
 {{- range $idx, $w := $removed }}
 {{- $jobName := printf "drain-%s-%s" $cluster $w.nodeName -}}
 {{- $existing := lookup "batch/v1" "Job" $lcNs $jobName -}}
-{{- if not $existing }}
+{{- $gateCtx := dict "Values" $.Values "Release" $.Release "Capabilities" $.Capabilities "workerName" $w.nodeName -}}
+{{- if and (not $existing) (not (include "kubernetes-cluster.workerUndeployOpen" $gateCtx)) }}
 ---
 apiVersion: batch/v1
 kind: Job
@@ -30,6 +38,8 @@ metadata:
     kubernetescluster.ogen.krateo.io/cluster: {{ $cluster | quote }}
     kubernetescluster.ogen.krateo.io/role: drain
     kubernetescluster.ogen.krateo.io/worker: {{ $w.nodeName | quote }}
+  annotations:
+    helm.sh/resource-policy: keep
 spec:
   ttlSecondsAfterFinished: 3600
   backoffLimit: 3

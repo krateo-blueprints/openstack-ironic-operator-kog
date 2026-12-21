@@ -46,7 +46,13 @@ type: application
 # `workers.removed[]` could never complete (#281). It is now upstream's kubectl at the cluster's
 # own version, overridable with the new optional `workers.drainImage`. Verified by rendering and
 # by running the command in that image; NOT yet by draining a live worker.
-version: 0.17.6
+# 0.17.7: a worker moved to `workers.removed[]` lost its BaremetalHost while it drained, and the
+# drain Job, rendered once, was dropped by the next upgrade, closing the undeploy gate again (#285).
+# The worker now keeps its normal BaremetalHost until the drain succeeds; undeploy latches on the
+# live BaremetalHost; the Job carries `helm.sh/resource-policy: keep`. Verified by
+# tests/charts/drain-gate on a kind cluster (real helm upgrades, a real drained node), which fails
+# on 0.17.6 at step 2. NOT yet by draining a lab worker.
+version: 0.17.7
 appVersion: "1.0"
 
 home: https://github.com/krateo-blueprints/openstack-ironic-operator-kog
