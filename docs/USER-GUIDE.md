@@ -725,8 +725,17 @@ all gated by Helm `lookup`:
      kubernetescluster.ogen.krateo.io/role=drain --tail=200
    ```
 
+   Until the drain succeeds, the worker's BaremetalHost keeps rendering
+   with its normal spec, so nothing about the blade changes while it
+   drains (#285; before chart 0.17.7 it dropped out of the render, which
+   deletes it). The Job carries `helm.sh/resource-policy: keep`, so later
+   reconciles do not delete it mid-drain.
+
 3. **Once the drain Job's `status.succeeded == 1`, the chart re-renders
-   the worker's BaremetalHost with `spec.undeploy: true`.** This uses
+   the worker's BaremetalHost with `spec.undeploy: true`.** From then on
+   the undeploy is latched on the live BaremetalHost: the Job being
+   cleaned up an hour later (`ttlSecondsAfterFinished`) neither stops the
+   undeploy nor starts a second drain. This uses
    the v0.3.4 widened undeploy gate from `charts/baremetal-host`
    ({active, deploy failed, clean failed, wait call-back, deploying}),
    walking the blade through Ironic's clean cycle back to `available`.
