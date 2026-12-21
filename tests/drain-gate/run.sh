@@ -5,9 +5,15 @@
 # WHY A CLUSTER. Offline `helm template` returns empty from every lookup, so the worker
 # BaremetalHost never renders (kubeadmPkiReady is a lookup) and no arm below can be observed.
 #
-# THE REMOVED WORKER IS A REAL NODE: kind's own worker. The drain Job really runs
+# THE REMOVED WORKER IS A REAL NODE: one of kind's two workers. The drain Job really runs
 # `kubectl drain` against it, so "the drain succeeded" is a Job the Job controller completed,
-# not a status this script wrote.
+# not a status this script wrote, and a canary pod pinned to that node must be evicted.
+#
+# ONE HARNESS ARTIFACT, stated: in a lab the drain Job runs in the MANAGEMENT cluster and drains
+# a node of the WORKLOAD cluster. Here both are one kind cluster, so a Job scheduled onto the node
+# it drains would evict itself (measured: the first run of this script timed out exactly so). The
+# target is therefore cordoned before the Job exists, which keeps the Job on the other worker; the
+# canary's eviction is what proves the drain itself ran.
 #
 # Steps, each followed by an assertion on the live BaremetalHost and drain Job:
 #   1  worker in workers.nodes[] (install + one upgrade: the PKI Secret is the 2-pass gate)
@@ -32,6 +38,10 @@ fail()  { echo "FAIL (step $step): $*"; dump; exit 1; }
 dump()  {
   echo "--- live objects"; kubectl -n "$NS" get baremetalhosts.v0-8-2.composition.krateo.io,jobs -o wide 2>&1 | sed 's/^/  /'
   echo "--- helm"; helm -n "$NS" history "$REL" 2>&1 | tail -5 | sed 's/^/  /'
+  echo "--- drain Job and pods"; kubectl -n "$NS" describe job "${JOB:-none}" 2>&1 | tail -25 | sed 's/^/  /'
+  kubectl -n "$NS" get pods -o wide 2>&1 | sed 's/^/  /'
+  kubectl -n "$NS" logs -l kubernetescluster.ogen.krateo.io/role=drain --tail=30 2>&1 | sed 's/^/  /'
+  kubectl -n "$NS" get events --sort-by=.lastTimestamp 2>&1 | tail -15 | sed 's/^/  /'
 }
 cleanup() { kind delete cluster --name "$CL" >/dev/null 2>&1 || true; rm -rf "$work"; }
 trap cleanup EXIT
@@ -47,11 +57,13 @@ apiVersion: kind.x-k8s.io/v1alpha4
 nodes:
   - role: control-plane
   - role: worker
+  - role: worker
 K
 kind create cluster --name "$CL" --image "$KIND_NODE_IMAGE" --config "$work/kind.yaml" --kubeconfig "$KUBECONFIG" --wait 180s \
   > "$work/kind.log" 2>&1 || { tail -20 "$work/kind.log"; void "kind create failed"; }
 W="$(kubectl get nodes -l '!node-role.kubernetes.io/control-plane' -o jsonpath='{.items[0].metadata.name}')"
-[ -n "$W" ] || void "no kind worker node"
+W2="$(kubectl get nodes -l '!node-role.kubernetes.io/control-plane' -o jsonpath='{.items[1].metadata.name}')"
+[ -n "$W" ] && [ -n "$W2" ] || void "kind did not create two worker nodes"
 echo "removed worker = kind node $W"
 
 kubectl create namespace "$NS" >/dev/null || void "namespace"
@@ -150,6 +162,15 @@ expect "BaremetalHost" "$(bh)" normal
 expect "drain Job" "$(job)" absent
 kubectl -n "$NS" get baremetalhosts.v0-8-2.composition.krateo.io "$BH" -o json | jq -S .spec > "$work/bh-normal.json"
 
+# The canary: an ordinary Deployment pod on the target node, which a real drain must evict.
+kubectl -n "$NS" create deployment canary --image=registry.k8s.io/pause:3.10 >/dev/null || void "canary"
+kubectl -n "$NS" patch deployment canary --type=merge \
+  -p "{\"spec\":{\"template\":{\"spec\":{\"nodeSelector\":{\"kubernetes.io/hostname\":\"$W\"}}}}}" >/dev/null || void "canary pin"
+kubectl -n "$NS" rollout status deployment/canary --timeout=120s >/dev/null || void "canary never ran on $W"
+canary_on_w() { kubectl -n "$NS" get pods -l app=canary --field-selector "spec.nodeName=$W,status.phase=Running" -o name | wc -l | tr -d ' '; }
+[ "$(canary_on_w)" = 1 ] || void "canary is not running on $W"
+kubectl cordon "$W" >/dev/null || void "cordon $W"   # the harness artifact above; not what the drain proves
+
 step=2; up removed
 expect "BaremetalHost while draining" "$(bh)" normal
 kubectl -n "$NS" get baremetalhosts.v0-8-2.composition.krateo.io "$BH" -o json | jq -S .spec > "$work/bh-draining.json"
@@ -162,7 +183,8 @@ expect "drain Job resource-policy" "$(kubectl -n "$NS" get job "$JOB" -o jsonpat
 step=3
 kubectl -n "$NS" wait --for=condition=complete --timeout=240s "job/$JOB" >/dev/null \
   || { kubectl -n "$NS" logs "job/$JOB" --tail=30 2>&1; fail "the drain Job did not complete"; }
-expect "node $W unschedulable" "$(kubectl get node "$W" -o jsonpath='{.spec.unschedulable}')" true
+expect "drain Job ran on" "$(kubectl -n "$NS" get pods -l kubernetescluster.ogen.krateo.io/role=drain -o jsonpath='{.items[0].spec.nodeName}')" "$W2"
+expect "canary pods still running on $W" "$(canary_on_w)" 0
 
 step=4; up removed
 expect "BaremetalHost after the drain" "$(bh)" undeploy
