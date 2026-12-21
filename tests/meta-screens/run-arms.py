@@ -64,11 +64,7 @@ def write(path, text, mode=None):
 
 
 def run(argv, cwd):
-    # -W ignore::SyntaxWarning: check-screen-flags.py's docstring holds an unescaped `\d`,
-    # which a recent Python compiles with a SyntaxWarning on stderr BEFORE the usage line.
-    # That is a defect in the subject (reported, not pinned), and it would otherwise shift
-    # every stderr assertion by two lines.
-    r = subprocess.run([PY, "-I", "-W", "ignore::SyntaxWarning"] + argv, cwd=cwd,
+    r = subprocess.run([PY, "-I"] + argv, cwd=cwd,
                        capture_output=True, text=True, timeout=600)
     return r.returncode, r.stdout, r.stderr
 
@@ -335,7 +331,7 @@ def sort_arm_body(subj, c, names, as_subject=None):
     if unsorted_order is None or unsorted_order == ["scripts/%s.py" % n for n in sorted(names)]:
         c.fails.append(VOID_SORT)
         return False
-    r = subprocess.run([PY, "-s", "-W", "ignore::SyntaxWarning", os.path.join(root, "scripts", FLAGS)],
+    r = subprocess.run([PY, "-s", os.path.join(root, "scripts", FLAGS)],
                        cwd=root, capture_output=True, text=True, env=seeded_env())
     c.seen("sorted", r.returncode, r.stdout, r.stderr)
     got = [ln.split()[1] for ln in r.stdout.split("\n") if ln.startswith("    ok ")]
@@ -576,7 +572,7 @@ DRIVER = ("import importlib.util, json, sys\n"
 def call(subj, expr):
     root = tmp()
     path = subj.install(root)
-    r = subprocess.run([PY, "-I", "-W", "ignore::SyntaxWarning", "-c", DRIVER, path, expr], cwd=root, capture_output=True, text=True, timeout=300)
+    r = subprocess.run([PY, "-I", "-c", DRIVER, path, expr], cwd=root, capture_output=True, text=True, timeout=300)
     if r.returncode != 0:
         return None, r.stdout, r.stderr
     return json.loads(r.stdout.strip().splitlines()[-1]), r.stdout, r.stderr
@@ -744,7 +740,7 @@ REVERSED_LISTDIR = ("import os, runpy, sys\n_l = os.listdir\n"
 def wired_run(c, label, root, as_name=SELF_NAME, reverse_listdir=False):
     path = os.path.join(root, "scripts", as_name)
     if reverse_listdir:
-        r = subprocess.run([PY, "-I", "-W", "ignore::SyntaxWarning", "-c", REVERSED_LISTDIR, path],
+        r = subprocess.run([PY, "-I", "-c", REVERSED_LISTDIR, path],
                            cwd=root, capture_output=True, text=True, timeout=600)
         rc, out, err = r.returncode, r.stdout, r.stderr
     else:
