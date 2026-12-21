@@ -42,7 +42,11 @@ type: application
 # `lifecycleApiVersion` to baremetal-host 0.8.1 (v0-8-1), which the child bump requires.
 # 0.17.5: default `lifecycleApiVersion` moves to baremetal-host 0.8.2 (v0-8-2), which the child
 # bump requires. No input changes.
-version: 0.17.5
+# 0.17.6: the drain Job's image (bitnami/kubectl:1.31) was removed from its registry, so
+# `workers.removed[]` could never complete (#281). It is now upstream's kubectl at the cluster's
+# own version, overridable with the new optional `workers.drainImage`. Verified by rendering and
+# by running the command in that image; NOT yet by draining a live worker.
+version: 0.17.6
 appVersion: "1.0"
 
 home: https://github.com/krateo-blueprints/openstack-ironic-operator-kog

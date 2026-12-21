@@ -139,21 +139,10 @@ kubectl -n kagent create secret generic kagent-anthropic \
   --from-literal=ANTHROPIC_API_KEY='sk-ant-...'
 ```
 
-For **Gemini on Vertex AI** (what this repo ships in
-[`kagent/modelconfig-vertex-gemini.yaml`](../kagent/modelconfig-vertex-gemini.yaml)),
-mount a GCP service-account JSON instead:
-
-```bash
-kubectl -n kagent create secret generic kagent-vertex \
-  --from-file=key.json=$HOME/Downloads/<your-sa-key>.json
-
-$EDITOR kagent/modelconfig-vertex-gemini.yaml  # set projectID + location
-kubectl apply -f kagent/modelconfig-vertex-gemini.yaml
-```
-
-See [`kagent/README.md`](../kagent/README.md) for the provider matrix
-(Anthropic, OpenAI, Gemini, GeminiVertexAI, AnthropicVertexAI) and the
-GCP service-account prep walkthrough.
+The agent uses `default-model-config`, so it runs on whichever provider you
+chose and nothing in this repo needs editing. To reach models through an LLM
+gateway instead, as on a Krateo platform, see
+[`kagent/README.md`](../kagent/README.md#through-an-llm-gateway).
 
 ### Apply the agent and talk to it
 

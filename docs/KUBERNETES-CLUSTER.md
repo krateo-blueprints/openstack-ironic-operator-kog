@@ -413,6 +413,7 @@ spec:
 spec:
   workers:
     drainTimeout: 5m
+    # drainImage: registry.example.com/kubectl:v1.36.6   # optional mirror; default is upstream kubectl at k8sVersion
     nodes:
       - nodeName: blade10
         nodeUuid: fcae4724-…

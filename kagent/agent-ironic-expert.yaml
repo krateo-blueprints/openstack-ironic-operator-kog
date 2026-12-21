@@ -5,8 +5,8 @@
 #
 # Apply order:
 #   1. Install kagent (https://kagent.dev) into the cluster.
-#   2. Apply a kagent ModelConfig (Anthropic / OpenAI / Vertex / ...).
-#      Default name expected here: kagent-default
+#   2. Choose a model provider. This Agent uses `default-model-config`, the
+#      ModelConfig the kagent chart creates for the provider you install it with.
 #   3. kubectl apply -f kagent/agent-ironic-expert.yaml
 #
 # The Agent expects the built-in kagent-tool-server (k8s_* tools) to be present.
@@ -32,7 +32,7 @@ spec:
   type: Declarative
   declarative:
     runtime: python
-    modelConfig: vertex-gemini
+    modelConfig: default-model-config
     promptTemplate:
       dataSources:
         - kind: ConfigMap
