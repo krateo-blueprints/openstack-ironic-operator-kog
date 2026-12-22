@@ -711,6 +711,22 @@ spec:
         fieldMapping:
           - inPath: node_id
             inCustomResource: spec.node_id
+        # #288: Ironic answers 409 NodeLocked when another operation still holds
+        # the node's exclusive lock -- e.g. the clean that just reached
+        # `available` (two of seven blades, 2026-12-22). The lock is taken before
+        # any work starts (ironic/conductor/task_manager.py), so this answer means
+        # nothing happened. Without this declaration the controller cannot tell
+        # it from "maybe it happened", the findby cannot answer for a
+        # transition, and the CR parks at CreateOutcomeUnresolved for good.
+        # Body shape, from Ironic's source: ParsableErrorMiddleware wraps the
+        # fault as {"error_message": "<JSON of {faultcode, faultstring,
+        # debuginfo}>"}; the message is NodeLocked's _msg_fmt in
+        # ironic/common/exception.py. Anchored at both ends on purpose: any other
+        # 409 (e.g. NodeAssociated) stays unclassified. Needs oasgen >= 1.20.0;
+        # scripts/check-conflict-not-created.py runs it against Ironic-shaped
+        # bodies.
+        conflictNotCreatedBody:
+          inline: '.error_message | fromjson? | .faultstring // "" | test("^Node \\S+ is locked by host \\S+, please retry after the current operation is completed\\.$")'
       # THE VERB THE CHART'S "the update RDC already performs" REFERS TO.
       # It did not exist until 2026-11-07, so that sentence performed nothing
       # and no power drift was ever corrected.
