@@ -14,13 +14,17 @@ TWO ASSERTIONS
    declares `conflictNotCreatedBody` with an inline program.
 2. BEHAVIOUR: every declared program is RUN against bodies built the way Ironic builds them
    (ParsableErrorMiddleware wraps the fault as {"error_message": "<JSON of {faultcode,
-   faultstring, debuginfo}>"}): it must yield exactly `true` for NodeLocked and anything else for
-   every other answer -- another 409, the lock text not at the start or with more after it, a
-   plain-text error_message, a body without one. Only `true` counts, as in the controller.
+   faultstring, debuginfo}>"}): it must yield EXACTLY ONE literal `true` for NodeLocked and
+   EXACTLY ONE literal `false` for every other answer -- another 409, the lock text not at the start
+   or with more after it, a plain-text error_message, a non-string or non-object, a body without
+   one. "Not true" is not enough: the engine (oasgen jqengine.Run) treats NO output -- what
+   `fromjson?` gives on plain text -- or more than one output as an ERROR, and the controller then
+   logs at WARN that the declaration is broken. That 409 is still left unclassified, so it is safe,
+   but the log is false. So the program must be TOTAL: `[...] | any(...)` makes it one boolean.
 
-ENGINE: the controller runs gojq; this runs jq. Every construct the programs here use (fromjson?,
-//, test with \\S and anchors) behaves the same in both. A program using something they disagree
-on would be measured with the wrong engine -- keep the programs to that common subset.
+ENGINE: the controller runs gojq; this runs jq. Every construct the programs here use (`?`,
+strings, fromjson, any/1, test with \\S and anchors) behaves the same in both. A program using
+something they disagree on would be measured with the wrong engine -- keep to that common subset.
 
 THREE OUTCOMES, DISTINCT EXIT CODES, VOID EVALUATED FIRST
   0  PASS
@@ -74,8 +78,11 @@ CASES = [
     ("error_message is plain text, not a JSON fault",
      json.dumps({"error_message": LOCKED % ("7f5fd2d8", "conductor-1")}), False),
     ("error_message is not a string", json.dumps({"error_message": 5}), False),
+    ("error_message is JSON but not an object", json.dumps({"error_message": "5"}), False),
+    ("faultstring is null", json.dumps({"error_message": json.dumps({"faultstring": None})}), False),
     ("no error_message", json.dumps({"faultstring": LOCKED % ("7f5fd2d8", "conductor-1")}), False),
     ("empty object", "{}", False),
+    ("body is an array, not an object", "[]", False),
 ]
 
 
@@ -125,11 +132,15 @@ def transition_verbs(repo, files):
 
 
 def run_program(jq, program, body):
-    """-> the program's output, stripped; None when jq errored. Only 'true' classifies."""
+    """-> 'true' or 'false' when the program yields exactly one boolean, else a description of
+    what the engine would treat as an error (jq failed, no output, several outputs, not a boolean)."""
     r = subprocess.run([jq, "-c", program], input=body.encode(), capture_output=True, timeout=10)
     if r.returncode != 0:
-        return None
-    return r.stdout.decode().strip()
+        return "error: " + (r.stderr.decode().strip().splitlines() or ["jq failed"])[0]
+    outs = [l for l in r.stdout.decode().splitlines() if l.strip()]
+    if len(outs) != 1:
+        return "error: %d outputs" % len(outs)
+    return outs[0] if outs[0] in ("true", "false") else "error: not a boolean: " + outs[0][:40]
 
 
 def findings(repo, files, jq):
@@ -148,9 +159,9 @@ def findings(repo, files, jq):
             continue
         for label, body, want in CASES:
             got = run_program(jq, inline, body)
-            if (got == "true") != want:
-                out.append("%s: %s -> %r, want %s" % (where, label, got,
-                                                      "true" if want else "anything but true"))
+            if got != ("true" if want else "false"):
+                out.append("%s: %s -> %s, want %s" % (where, label, got,
+                                                      "true" if want else "false"))
     return out
 
 
@@ -168,13 +179,17 @@ def run(repo, files=None, out=sys.stdout, jq="auto"):
             print("FAIL  " + line, file=out)
         return FAIL
     print("PASS -- every node-state create verb classifies Ironic's NodeLocked 409 as nothing "
-          "created, and nothing else (%d bodies each)." % len(CASES), file=out)
+          "created and nothing else, with one boolean on every body (%d bodies each)."
+          % len(CASES), file=out)
     return PASS
 
 
 # ---------------------------------------------------------------- self-test
-GOOD = (r'.error_message | fromjson? | .faultstring // "" | test("^Node \\S+ is locked by host '
-        r'\\S+, please retry after the current operation is completed\\.$")')
+GOOD = (r'[.error_message? | strings | fromjson? | .faultstring? | strings] | any(test("^Node '
+        r'\\S+ is locked by host \\S+, please retry after the current operation is completed\\.$"))')
+# What #290 first shipped: anchored, safe, NOT total -- no output on a plain-text error_message.
+NOT_TOTAL = (r'.error_message | fromjson? | .faultstring // "" | test("^Node \\S+ is locked by host '
+             r'\\S+, please retry after the current operation is completed\\.$")')
 
 
 def manifest(program, path="/v1/nodes/{node_id}/states/provision", action="create"):
@@ -215,9 +230,13 @@ def selftest():
         FAIL, "NodeLocked, uuid")
     arm("a program that always errors misses NodeLocked",
         manifest('error("boom")'), FAIL, "NodeLocked, uuid")
+    arm("#290's first, non-total program fails: no output on plain text",
+        manifest(NOT_TOTAL), FAIL, "error_message is plain text, not a JSON fault -> error: 0 outputs")
     assert GOOD.count("fromjson?") == 1
-    arm("an error on one body counts as not true (strict fromjson)",
-        manifest(GOOD.replace("fromjson?", "fromjson")), PASS, "PASS")
+    arm("an error on one body fails, it is not a false (strict fromjson)",
+        manifest(GOOD.replace("fromjson?", "fromjson")), FAIL, "-> error: ")
+    arm("two outputs fail, as in the engine", manifest("true, false"), FAIL, "error: 2 outputs")
+    arm("a non-boolean output fails", manifest('"yes"'), FAIL, "not a boolean")
     arm("a non-state create is out of scope (VOID: nothing to cover)",
         manifest(None, path="/v1/ports"), VOID, "zero create verbs")
     arm("a state verb that is not create is out of scope",

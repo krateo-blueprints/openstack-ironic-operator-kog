@@ -722,11 +722,15 @@ spec:
         # fault as {"error_message": "<JSON of {faultcode, faultstring,
         # debuginfo}>"}; the message is NodeLocked's _msg_fmt in
         # ironic/common/exception.py. Anchored at both ends on purpose: any other
-        # 409 (e.g. NodeAssociated) stays unclassified. Needs oasgen >= 1.20.0;
+        # 409 (e.g. NodeAssociated) stays unclassified. TOTAL on purpose: the
+        # [...] | any(...) form yields exactly one boolean for every JSON body.
+        # The engine treats no output (what `fromjson?` gives on a plain-text
+        # error_message) or two outputs as an error and logs that the declaration
+        # is broken. Needs oasgen >= 1.20.0;
         # scripts/check-conflict-not-created.py runs it against Ironic-shaped
         # bodies.
         conflictNotCreatedBody:
-          inline: '.error_message | fromjson? | .faultstring // "" | test("^Node \\S+ is locked by host \\S+, please retry after the current operation is completed\\.$")'
+          inline: '[.error_message? | strings | fromjson? | .faultstring? | strings] | any(test("^Node \\S+ is locked by host \\S+, please retry after the current operation is completed\\.$"))'
       # THE VERB THE CHART'S "the update RDC already performs" REFERS TO.
       # It did not exist until 2026-11-07, so that sentence performed nothing
       # and no power drift was ever corrected.
