@@ -1388,7 +1388,10 @@ write_files:
       set +e
       LOG=/var/log/publish-stage.log
       log() { echo "[$(date -Iseconds)] $*" >> "$LOG" 2>/dev/null; }
-      STAGE="${1:-unknown}"
+      # v0.17.8: a stage can now carry a failure reason, which is free text, and
+      # it is spliced into a JSON string below. Keep only characters that need no
+      # escaping, so no reason can break the PATCH body, and bound the length.
+      STAGE=$(printf '%s' "${1:-unknown}" | LC_ALL=C tr -c 'A-Za-z0-9._:/=+-' '_' | cut -c1-200)
       KEYSTONE_URL="{{ .Values.ironicAuth.authUrl }}"
       IRONIC_URL="{{ .Values.ironicAuth.ironicUrl }}"
       NODE_UUID="$(cat /etc/kubernetes/node-uuid 2>/dev/null)"
@@ -1595,6 +1598,24 @@ write_files:
       exec >> /var/log/cp-init.log 2>&1
       set -x
       date
+      # v0.17.8: report WHERE this script stopped, not only how far it got.
+      #
+      # cp_stage used to be written only on success, at four points, so a
+      # script that died or hung after one of them left that marker standing
+      # for good: "kubeadm-init-ok" read the same for a healthy cluster still
+      # installing its CNI and for one whose CNI step had failed an hour ago.
+      # The log that says which is on the blade, which nothing outside it can
+      # read. Now every exit other than success publishes
+      #   failed-after-<last stage>-line-<N>-exit-<rc>
+      # N is the line of the failing command in the RENDERED cp-init.sh (render
+      # the chart with the cluster's values to read it), or "unknown" when the
+      # command failed inside a function or the script chose to `exit 1`; the
+      # script's own message for that is in /var/log/cp-init.log. Success ends
+      # with cp-init-done.
+      CP_STAGE=start CP_FAIL_LINE="" CP_REPORTED=""
+      stage() { CP_STAGE="$1"; bash /etc/kubernetes/publish-stage.sh "$1"; }
+      trap 'CP_FAIL_LINE=$LINENO' ERR
+      trap 'rc=$?; [ "$rc" = 0 ] || [ -n "$CP_REPORTED" ] || bash /etc/kubernetes/publish-stage.sh "failed-after-${CP_STAGE}-line-${CP_FAIL_LINE:-unknown}-exit-${rc}"' EXIT
       # Pin --apiserver-advertise-address to the default-route source IP
       # so kube-apiserver doesn't autodetect at startup. With dual-NIC
       # blades the autodetection occasionally races the route table and
@@ -1716,7 +1737,7 @@ write_files:
       test -n "$DERIVED_VIP" \
         || { echo "no free address among the top candidates of ${ADVERTISE_IP}/${VIP_PLEN} — abort rather than guess"; exit 1; }
       echo "$DERIVED_VIP:6443" > /etc/kubernetes/cp-endpoint
-      bash /etc/kubernetes/publish-stage.sh vip-derived-$DERIVED_VIP
+      stage vip-derived-$DERIVED_VIP
       chmod 0644 /etc/kubernetes/cp-endpoint
       /etc/kubernetes/write-kube-vip-manifest.sh "$DERIVED_VIP" "$VIP_IFACE_DERIVE"
 {{- end }}
@@ -1749,7 +1770,7 @@ write_files:
       chmod 0600 /etc/kubernetes/kubeadm-init.yaml
       # Skip cert generation phases — chart-baked PKI is already on disk.
       # Kubeadm will detect existing CAs and only generate leaf certs.
-      bash /etc/kubernetes/publish-stage.sh kubeadm-init-start
+      stage kubeadm-init-start
       kubeadm init --upload-certs \
         {{- if (.Values.cni).kubeProxyReplacement }}
         {{- /* Never install kube-proxy rather than install-then-delete:
@@ -1758,7 +1779,7 @@ write_files:
         --skip-phases=addon/kube-proxy \
         {{- end }}
         --config /etc/kubernetes/kubeadm-init.yaml
-      bash /etc/kubernetes/publish-stage.sh kubeadm-init-ok
+      stage kubeadm-init-ok
       mkdir -p /root/.kube
       cp /etc/kubernetes/admin.conf /root/.kube/config
       # CNI install. Two paths, selected by .Values.cni.install.
@@ -1768,6 +1789,8 @@ write_files:
       # single attempt at the wrong moment leaves the cluster CNI-less,
       # and all nodes (CP + workers) stay NotReady forever.
       export KUBECONFIG=/etc/kubernetes/admin.conf
+      stage cni-install-start
+      CNI_OK=""
       {{- if eq (.Values.cni.install | default "flannel") "cilium" }}
       # CILIUM — installed with HELM, not a manifest, because that is
       # Cilium's canonical install path. The single-file quick-install.yaml
@@ -1780,11 +1803,18 @@ write_files:
       # installs whatever is newest at blade-boot time, which makes the
       # cluster a function of the day it was built.
       HELM_VER={{ .Values.cni.helmVersion | default "v3.16.4" | quote }}
-      curl -fsSL "https://get.helm.sh/helm-${HELM_VER}-linux-amd64.tar.gz" -o /tmp/helm.tgz
+      #
+      # v0.17.8: every network step here is bounded. Unbounded, a stalled
+      # download held this script -- and the drain-credential publish queued
+      # behind it in runcmd -- for as long as the connection stayed open, with
+      # nothing published to say so. A bound turns a hang into a failure the
+      # EXIT trap above reports.
+      curl -fsSL --retry 3 --connect-timeout 20 --max-time 300 \
+        "https://get.helm.sh/helm-${HELM_VER}-linux-amd64.tar.gz" -o /tmp/helm.tgz
       tar -xzf /tmp/helm.tgz -C /tmp
       install -m 0755 /tmp/linux-amd64/helm /usr/local/bin/helm
-      helm repo add cilium https://helm.cilium.io/
-      helm repo update
+      timeout 300 helm repo add cilium https://helm.cilium.io/
+      timeout 300 helm repo update
       for i in $(seq 1 12); do
         # ipam.mode=kubernetes makes Cilium allocate from the podCIDR
         # kubeadm already assigned to each Node, instead of its own
@@ -1839,24 +1869,42 @@ write_files:
              {{- end }}
              --set k8sServiceHost="$CILIUM_K8S_HOST" \
              --set k8sServicePort="$CILIUM_K8S_PORT" \
-             --wait --timeout 10m; then
+             --wait --timeout 10m 2>&1 | tee /tmp/cni-attempt.log; then
           echo "CNI (cilium) installed on attempt $i"
-          bash /etc/kubernetes/publish-stage.sh cilium-installed
+          CNI_OK=yes
+          stage cilium-installed
           break
         fi
+        # v0.17.8: say which attempt failed and helm's last line, so a CNI that
+        # never comes up is visible without logging into the blade.
+        bash /etc/kubernetes/publish-stage.sh "cilium-attempt-$i-of-12-failed:$(grep -v '^[[:space:]]*$' /tmp/cni-attempt.log | tail -1 | cut -c1-120)"
         echo "CNI install attempt $i failed; sleeping 10s"
         sleep 10
       done
       {{- else }}
       for i in $(seq 1 12); do
-        if kubectl apply -f {{ .Values.cni.manifestUrl }}; then
+        if kubectl apply --request-timeout=120s -f {{ .Values.cni.manifestUrl }} 2>&1 | tee /tmp/cni-attempt.log; then
           echo "CNI applied on attempt $i"
+          CNI_OK=yes
+          stage cni-applied
           break
         fi
+        bash /etc/kubernetes/publish-stage.sh "cni-attempt-$i-of-12-failed:$(grep -v '^[[:space:]]*$' /tmp/cni-attempt.log | tail -1 | cut -c1-120)"
         echo "CNI apply attempt $i failed; sleeping 10s"
         sleep 10
       done
       {{- end }}
+      # v0.17.8: twelve failed attempts used to fall out of the loop and end the
+      # script with exit 0, a cluster with no CNI and no marker saying so. Every
+      # node then stays NotReady for good. Fail, and keep the last attempt's
+      # reason as the marker rather than overwriting it.
+      if [ -z "$CNI_OK" ]; then
+        echo "CNI not installed after 12 attempts -- abort"
+        bash /etc/kubernetes/publish-stage.sh "cni-failed-12-attempts:$(grep -v '^[[:space:]]*$' /tmp/cni-attempt.log | tail -1 | cut -c1-120)"
+        CP_REPORTED=yes
+        exit 1
+      fi
+      stage cp-init-done
   - path: /etc/kubernetes/publish-drain-kubeconfig.sh
     permissions: "0755"
     content: |

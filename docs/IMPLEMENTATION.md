@@ -3878,6 +3878,11 @@ Per key, from `_helpers.tpl` (read):
   planes and of workers.
 - `cp_stage`. Progress marker, one writer script invoked many times. Not secret. Read by the
   management side (the bridge mirrors it); no blade reads it.
+  Since 0.17.8 it also reports failure: `cp-init.sh`'s EXIT trap writes
+  `failed-after-<stage>-line-<N>-exit-<rc>`, each failed CNI attempt writes its number and the
+  tool's last line, and a successful run ends at `cp-init-done`. `publish-stage.sh` reduces
+  the value to `[A-Za-z0-9._:/=+-]`, at most 200 characters, because a reason is free text
+  spliced into a JSON string. Screened by `scripts/check-cp-stage-reporting.py`.
 - `deployed_configdrive_hash`. A digest, not a credential. Written by every role (the script
   is shared), looking its node up by hostname. Deliberately not mirrored by the bridge
   (§9.25 above); a receiver must not change which copy is current.
