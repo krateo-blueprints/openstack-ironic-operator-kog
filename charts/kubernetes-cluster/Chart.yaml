@@ -52,7 +52,15 @@ type: application
 # live BaremetalHost; the Job carries `helm.sh/resource-policy: keep`. Verified by
 # tests/drain-gate on a kind cluster (real helm upgrades, a real drained node), which fails
 # on 0.17.6 at step 2. NOT yet by draining a lab worker.
-version: 0.17.7
+# 0.17.8: the bootstrap CP now reports WHERE cp-init.sh stopped. Ironic's `cp_stage` used to be
+# written only on success, so a script that died or hung after `kubeadm-init-ok` left that
+# marker standing for good (seen on the lab: four hours, no drain credential, no CNI). Any
+# failing exit now publishes `failed-after-<stage>-line-<N>-exit-<rc>`; each failed CNI attempt
+# publishes its number and the tool's last line; twelve failures abort with
+# `cni-failed-12-attempts:<reason>` instead of exiting 0 with no CNI; success ends with
+# `cp-init-done`; the Cilium downloads are bounded. Verified by scripts/check-cp-stage-reporting.py,
+# which executes the rendered scripts with stubbed tools. NOT yet on a lab blade.
+version: 0.17.8
 appVersion: "1.0"
 
 home: https://github.com/krateo-blueprints/openstack-ironic-operator-kog
