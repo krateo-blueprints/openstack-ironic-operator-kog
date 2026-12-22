@@ -29,6 +29,7 @@ THREE OUTCOMES, DISTINCT EXIT CODES, VOID EVALUATED FIRST
              a `ref` program this screen cannot read). NOT A PASS.
 Reads git's TRACKED set; needs no cluster. `--self-test` proves every arm can fire.
 """
+import argparse
 import json
 import os
 import re
@@ -238,11 +239,11 @@ def selftest():
 
 
 def main():
-    if sys.argv[1:] == ["--self-test"]:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--self-test", "--selftest", dest="selftest", action="store_true")
+    a = ap.parse_args()
+    if a.selftest:
         return selftest()
-    if sys.argv[1:]:
-        print("usage: check-conflict-not-created.py [--self-test]", file=sys.stderr)
-        return VOID
     return run(ROOT)
 
 
