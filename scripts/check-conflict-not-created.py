@@ -1,0 +1,251 @@
+#!/usr/bin/env python3
+"""A node-state transition must say that Ironic's NodeLocked 409 means nothing happened (#288).
+
+WHAT IT GUARDS
+Ironic takes a node's exclusive lock before it starts a power change or a provisioning
+transition, and answers 409 NodeLocked when another operation still holds it. That answer means
+nothing happened. A create verb that does not say so leaves the controller unable to tell it from
+"maybe it happened"; a transition's findby cannot answer that question, so the CR parks at
+CreateOutcomeUnresolved for good (two of seven blades, 2026-12-22). oasgen >= 1.20.0 lets the
+verb declare it with `conflictNotCreatedBody`, a jq predicate over the 409 body.
+
+TWO ASSERTIONS
+1. COVERAGE: every `create` verb whose path is a node state endpoint (/v1/nodes/{x}/states/...)
+   declares `conflictNotCreatedBody` with an inline program.
+2. BEHAVIOUR: every declared program is RUN against bodies built the way Ironic builds them
+   (ParsableErrorMiddleware wraps the fault as {"error_message": "<JSON of {faultcode,
+   faultstring, debuginfo}>"}): it must yield exactly `true` for NodeLocked and anything else for
+   every other answer -- another 409, the lock text not at the start or with more after it, a
+   plain-text error_message, a body without one. Only `true` counts, as in the controller.
+
+ENGINE: the controller runs gojq; this runs jq. Every construct the programs here use (fromjson?,
+//, test with \\S and anchors) behaves the same in both. A program using something they disagree
+on would be measured with the wrong engine -- keep the programs to that common subset.
+
+THREE OUTCOMES, DISTINCT EXIT CODES, VOID EVALUATED FIRST
+  0  PASS
+  1  FAIL  -- a transition verb without the declaration, or a program that misclassifies a body
+  3  VOID  -- the instrument could not measure (no jq, no RestDefinitions, no transition verbs,
+             a `ref` program this screen cannot read). NOT A PASS.
+Reads git's TRACKED set; needs no cluster. `--self-test` proves every arm can fire.
+"""
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+try:
+    import yaml
+except ImportError:
+    print("check-conflict-not-created: PyYAML missing -- VOID, NOT a pass", file=sys.stderr)
+    sys.exit(3)
+
+PASS, FAIL, VOID = 0, 1, 3
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+STATE_PATH = re.compile(r"^/v1/nodes/\{[^}]+\}/states/[a-z_]+$")
+
+
+def ironic_409(faultstring):
+    """A 409 body exactly as Ironic's API returns it."""
+    fault = json.dumps({"faultcode": "Client", "faultstring": faultstring, "debuginfo": None})
+    return json.dumps({"error_message": fault})
+
+
+LOCKED = "Node %s is locked by host %s, please retry after the current operation is completed."
+# (label, body, must the program yield true?)
+CASES = [
+    ("NodeLocked, uuid and short host",
+     ironic_409(LOCKED % ("7f5fd2d8-bdb0-4b4b-9633-d86d8d502f24", "conductor-1")), True),
+    ("NodeLocked, dotted host name",
+     ironic_409(LOCKED % ("0b6e1f0c-3c55-4f0e-9d0a-2f3c1b7f9e11", "ironic-0.ironic.svc")), True),
+    ("NodeAssociated, another 409",
+     ironic_409("Node 7f5fd2d8-bdb0-4b4b-9633-d86d8d502f24 is associated with instance "
+                "1c2d3e4f-0000-4000-8000-000000000001."), False),
+    ("PortAlreadyExists, another 409",
+     ironic_409("A port with MAC address 52:54:00:aa:bb:cc already exists."), False),
+    ("lock text not at the start",
+     ironic_409("Retry later: " + LOCKED % ("7f5fd2d8", "conductor-1")), False),
+    ("lock text with more after it",
+     ironic_409(LOCKED % ("7f5fd2d8", "conductor-1") + " Also something else."), False),
+    ("error_message is plain text, not a JSON fault",
+     json.dumps({"error_message": LOCKED % ("7f5fd2d8", "conductor-1")}), False),
+    ("error_message is not a string", json.dumps({"error_message": 5}), False),
+    ("no error_message", json.dumps({"faultstring": LOCKED % ("7f5fd2d8", "conductor-1")}), False),
+    ("empty object", "{}", False),
+]
+
+
+class Void(Exception):
+    pass
+
+
+def tracked_restdefinition_files(repo):
+    r = subprocess.run(["git", "-C", repo, "ls-files", "-z"], capture_output=True)
+    if r.returncode != 0:
+        raise Void("git ls-files failed in %s: %s" % (repo, r.stderr.decode()[:200]))
+    out = []
+    for rel in r.stdout.decode().split("\0"):
+        if not rel.endswith((".yaml", ".yml")):
+            continue
+        try:
+            text = open(os.path.join(repo, rel), encoding="utf-8").read()
+        except OSError:
+            continue
+        if re.search(r"^kind: RestDefinition\s*$", text, re.M):
+            out.append(rel)
+    return out
+
+
+def transition_verbs(repo, files):
+    """-> list of (file, name, verb) for every create verb on a node state endpoint."""
+    found, n_rds = [], 0
+    for rel in files:
+        full = rel if os.path.isabs(rel) else os.path.join(repo, rel)
+        try:
+            docs = list(yaml.safe_load_all(open(full, encoding="utf-8")))
+        except (yaml.YAMLError, OSError) as e:
+            raise Void("%s: YAML/IO error: %s" % (rel, str(e).splitlines()[0]))
+        for d in docs:
+            if not (isinstance(d, dict) and d.get("kind") == "RestDefinition"):
+                continue
+            n_rds += 1
+            res = (d.get("spec") or {}).get("resource") or {}
+            for v in res.get("verbsDescription") or []:
+                if v.get("action") == "create" and STATE_PATH.match(str(v.get("path", ""))):
+                    found.append((rel, (d.get("metadata") or {}).get("name", "?"), v))
+    if n_rds == 0:
+        raise Void("zero RestDefinitions found")
+    if not found:
+        raise Void("zero create verbs on a node state endpoint: coverage would pass vacuously")
+    return found
+
+
+def run_program(jq, program, body):
+    """-> the program's output, stripped; None when jq errored. Only 'true' classifies."""
+    r = subprocess.run([jq, "-c", program], input=body.encode(), capture_output=True, timeout=10)
+    if r.returncode != 0:
+        return None
+    return r.stdout.decode().strip()
+
+
+def findings(repo, files, jq):
+    out = []
+    for rel, name, v in transition_verbs(repo, files):
+        where = "%s (%s) create %s" % (rel, name, v.get("path"))
+        prog = v.get("conflictNotCreatedBody")
+        if not prog:
+            out.append("%s: no conflictNotCreatedBody, so a NodeLocked 409 parks the CR" % where)
+            continue
+        if prog.get("ref"):
+            raise Void("%s: a `ref` program; this screen runs inline programs only" % where)
+        inline = prog.get("inline") or ""
+        if not inline:
+            out.append("%s: conflictNotCreatedBody has no inline program" % where)
+            continue
+        for label, body, want in CASES:
+            got = run_program(jq, inline, body)
+            if (got == "true") != want:
+                out.append("%s: %s -> %r, want %s" % (where, label, got,
+                                                      "true" if want else "anything but true"))
+    return out
+
+
+def run(repo, files=None, out=sys.stdout, jq="auto"):
+    jq = shutil.which("jq") if jq == "auto" else jq
+    try:
+        if not jq:
+            raise Void("jq not on PATH")
+        f = findings(repo, files if files is not None else tracked_restdefinition_files(repo), jq)
+    except Void as e:                                   # VOID FIRST
+        print("VOID (exit %d): %s -- this is NOT a pass." % (VOID, e), file=out)
+        return VOID
+    if f:
+        for line in f:
+            print("FAIL  " + line, file=out)
+        return FAIL
+    print("PASS -- every node-state create verb classifies Ironic's NodeLocked 409 as nothing "
+          "created, and nothing else (%d bodies each)." % len(CASES), file=out)
+    return PASS
+
+
+# ---------------------------------------------------------------- self-test
+GOOD = (r'.error_message | fromjson? | .faultstring // "" | test("^Node \\S+ is locked by host '
+        r'\\S+, please retry after the current operation is completed\\.$")')
+
+
+def manifest(program, path="/v1/nodes/{node_id}/states/provision", action="create"):
+    verb = {"action": action, "method": "PUT", "path": path}
+    if program is not None:
+        verb["conflictNotCreatedBody"] = {"inline": program}
+    return yaml.safe_dump({"kind": "RestDefinition", "metadata": {"name": "t"},
+                           "spec": {"resource": {"verbsDescription": [verb]}}})
+
+
+def selftest():
+    import io
+    fails = []
+
+    def arm(label, text, want_rc, want_text, jq="auto"):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "rd.yaml")
+            open(p, "w").write(text)
+            buf = io.StringIO()
+            rc = run(d, [p], buf, jq=jq)
+            ok = rc == want_rc and want_text in buf.getvalue()
+            print("  %-58s %s" % (label, "ok" if ok else "FAILED (rc=%d)\n%s" % (rc, buf.getvalue())))
+            if not ok:
+                fails.append(label)
+
+    if not shutil.which("jq"):
+        print("self-test: jq not on PATH -- VOID, NOT a pass")
+        return VOID
+    arm("the anchored NodeLocked program passes", manifest(GOOD), PASS, "PASS")
+    arm("a verb without the declaration fails", manifest(None), FAIL, "no conflictNotCreatedBody")
+    arm("`true` fails: it accepts another 409", manifest("true"), FAIL, "NodeAssociated")
+    arm("`false` fails: it misses NodeLocked", manifest("false"), FAIL, "NodeLocked, uuid")
+    arm("an unanchored program fails on a prefixed lock text",
+        manifest(r'.error_message | fromjson? | .faultstring // "" | test("is locked by host")'),
+        FAIL, "lock text not at the start")
+    arm("a program reading the outer body only fails",
+        manifest(r'.error_message // "" | test("^Node \\S+ is locked")'),
+        FAIL, "NodeLocked, uuid")
+    arm("a program that always errors misses NodeLocked",
+        manifest('error("boom")'), FAIL, "NodeLocked, uuid")
+    assert GOOD.count("fromjson?") == 1
+    arm("an error on one body counts as not true (strict fromjson)",
+        manifest(GOOD.replace("fromjson?", "fromjson")), PASS, "PASS")
+    arm("a non-state create is out of scope (VOID: nothing to cover)",
+        manifest(None, path="/v1/ports"), VOID, "zero create verbs")
+    arm("a state verb that is not create is out of scope",
+        manifest(None, action="update"), VOID, "zero create verbs")
+    arm("no jq is VOID, not a pass", manifest(GOOD), VOID, "jq not on PATH", jq=None)
+    with tempfile.TemporaryDirectory() as d:
+        buf = io.StringIO()
+        rc = run(d, [], buf)
+        ok = rc == VOID and "zero RestDefinitions" in buf.getvalue()
+        print("  %-58s %s" % ("zero RestDefinitions is VOID", "ok" if ok else "FAILED"))
+        if not ok:
+            fails.append("zero RestDefinitions")
+    ok = len({PASS, FAIL, VOID}) == 3
+    print("  %-58s %s" % ("exit codes PASS/FAIL/VOID are pairwise distinct", "ok" if ok else "FAILED"))
+    if not ok:
+        fails.append("exit codes")
+    print("self-test: %d failure(s)" % len(fails))
+    return FAIL if fails else PASS
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--self-test", "--selftest", dest="selftest", action="store_true")
+    a = ap.parse_args()
+    if a.selftest:
+        return selftest()
+    return run(ROOT)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
