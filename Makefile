@@ -524,7 +524,31 @@ KRATEO_CORE_VERSION ?= 2.13.158
 # for its whole life) and host load1 was 32 against a gate of 8 with all three slots busy.
 # Until that install runs, the lab is still on 0.99.0 and this pin is ahead of it rather than
 # behind -- which is the safe direction.
-KRATEO_OASGEN_VERSION ?= 1.8.5
+# 1.20.0 adopted 2026-12-22, Diego's call: it is the first release with
+# `conflictNotCreatedBody` (oasgen-provider#1330, part 1 of #1317), which lets a create verb say
+# that Ironic's NodeLocked 409 means nothing happened. Without it a transition issued while
+# Ironic still holds the node lock parks for good (#288; two of seven blades on 2026-12-22).
+# Verified before changing the pin, with the anonymous ghcr.io token (helm and buildx on the Mac
+# failed authorisation for EVERY version, 1.8.5 included, so they measured nothing). Index
+# digests are sha256 of the raw index, the same method as above; it reproduced 1.8.5's and
+# 1.8.3's recorded digests byte-exact, and 9.99.99 answered 404:
+#   oasgen-provider          1.20.0  sha256:f1964cdfb6a66a1e04019e0e8beea06742dbc1086978313fcc41b0ed4c571b99
+#   rest-dynamic-controller  1.20.0  sha256:10dc425562cf41393ca33cdf194c144a68c9f8fbae2927dfd1cc54b88f71c869
+# The charts were pulled too: oasgen-provider 1.20.0 at 26900 bytes (1.8.5 at 25219, matching
+# the number recorded above) and oasgen-provider-crds 1.20.0, whose RestDefinition CRD declares
+# conflictNotCreatedBody. 1.20.0 still ships `image.tag: ""` and `rdc.image.tag: ""` with the
+# same repositories and appVersion == version, and its values differ from 1.8.5's only in
+# comments.
+# Breaking changes 1.8.6..1.20.0, read against this repo: findby query parameters are no longer
+# auto-filled (1.9.0) -- our seven findby verbs declare none, so at most an implicit filter stops
+# being sent, which widens the list rather than narrowing it; pageNumber needs an end signal
+# (1.14.0), a string status.observedGeneration is refused (1.16.0) and allowlist entries with
+# userinfo are refused (1.19.0/1.20.0) -- none of the three is used here. 1.16.0 also makes a
+# rollback past provider-runtime v1.28.0 unsafe (deletes hang on the new finalizer name), so
+# this pin must not be lowered on a cluster that ran it.
+# NO CI JOB INSTALLS THIS PIN: the proof that 1.20.0 works with these RestDefinitions is the
+# lab run, which installs it with `make krateo-up`.
+KRATEO_OASGEN_VERSION ?= 1.20.0
 # Kept explicit and equal rather than letting the chart default it. The 0.54.1
 # chart ships `rdc.image.tag: ""`, the helm idiom for "use appVersion", so the
 # default would resolve to the same thing -- but silently, and a future chart
@@ -536,7 +560,7 @@ KRATEO_OASGEN_VERSION ?= 1.8.5
 # provider pin that had the same defect and was fixed hours earlier. I corrected one
 # pin and did not audit its neighbour: checks on the value you changed pass by
 # construction, and the damage is in what you inherited.
-KRATEO_RDC_VERSION    ?= 1.8.5
+KRATEO_RDC_VERSION    ?= 1.20.0
 # Both pins VERIFIED ON THE LAB 2026-11-12: provider and all seven generated
 # controllers rolled to 0.61.0, 32 CRs survived uid-for-uid at 32/32 Ready, and the
 # running pod's imageID matched the index digest verified before install.
@@ -1192,9 +1216,9 @@ check-core-provider-upgrade-path:   # pinning core-provider >= 2.13.159 without 
 check-spec-update-path:   # a settable spec field on a kind with no `update` verb is silently unappliable
 # A kind that exposes settable spec fields and declares no `update` action has nothing to
 # call when a user edits one: the edit changes nothing and the CR keeps reading healthy.
-# oasgen 1.8.2 made SpecChangeNoUpdateVerb able to fire. The install pin is now 1.8.5
-# (2026-12-06; 1.8.3 was adopted 2026-12-05), but the LAB still runs 0.99.0 until that install
-# actually runs, so it stays latent there until then -- the pin moving is not the lab moving.
+# oasgen 1.8.2 made SpecChangeNoUpdateVerb able to fire. The install pin is now 1.20.0
+# (2026-12-22; 1.8.5 from 2026-12-06, 1.8.3 from 2026-12-05). A pin moving is not a cluster
+# moving: only a cluster installed by `make krateo-up` at this pin runs it.
 # 1.8.5 MATTERS TO THIS CONDITION IN PARTICULAR: it fixes a condition being set and then
 # discarded by the status write. So from 1.8.2 to 1.8.4 this condition could fire and be dropped
 # before anything could read it -- "able to fire" was necessary and NOT sufficient.
