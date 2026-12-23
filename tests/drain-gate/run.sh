@@ -30,6 +30,7 @@
 set -uo pipefail
 
 CHART="${1:?usage: run.sh CHART_DIR}"
+HERE="$(cd "$(dirname "$0")" && pwd)"
 CL="dg-$$"; NS=dg; REL=dg; CLUSTER=kt
 KIND_NODE_IMAGE="kindest/node:v1.34.0"; K8S="v1.34.0"
 work="$(mktemp -d)"; export KUBECONFIG="$work/kubeconfig"
@@ -47,7 +48,7 @@ dump()  {
 cleanup() { kind delete cluster --name "$CL" >/dev/null 2>&1 || true; rm -rf "$work"; }
 trap cleanup EXIT
 
-for t in kind kubectl helm; do command -v "$t" >/dev/null || void "$t is not on PATH"; done
+for t in kind kubectl helm jq python3; do command -v "$t" >/dev/null || void "$t is not on PATH"; done
 [ -f "$CHART/Chart.yaml" ] || void "$CHART is not a chart"
 echo "chart: $(awk '/^version:/{print $2; exit}' "$CHART/Chart.yaml") at $CHART"
 
@@ -103,12 +104,6 @@ spec:
 C
 kubectl wait --for condition=Established --timeout 60s crd/baremetalhosts.composition.krateo.io crd/baremetalnodes.baremetal.ogen.krateo.io >/dev/null || void "CRDs not established"
 
-# The drain credential. In a lab the bootstrap CP publishes it; here it is kind's admin
-# kubeconfig, aimed at the in-cluster Service name, which is in the apiserver's certificate.
-kind get kubeconfig --name "$CL" | sed -E 's#server: https://.*#server: https://kubernetes.default.svc#' > "$work/workload.kc"
-kubectl -n "$NS" create secret generic "$CLUSTER-workload-kubeconfig" --from-file=kubeconfig="$work/workload.kc" >/dev/null \
-  || void "workload kubeconfig Secret"
-
 worker_yaml() {  # the same entry, wherever it is listed
   cat <<V
       - nodeName: "$W"
@@ -158,6 +153,44 @@ expect() {  # expect <what> <got> <want>
   echo "  ok  step $step: $1 = $2"
 }
 
+# The drain credential, minted the way the bootstrap CP mints it. In a lab
+# publish-drain-kubeconfig.sh applies a ServiceAccount, a ClusterRole scoped to what
+# `kubectl drain` needs, a binding and a token Secret. drain-identity.py takes that manifest
+# from the chart's own rendered cpUserData. Until 2026-12-23 this was kind's ADMIN kubeconfig,
+# so a verb missing from that ClusterRole could never fail the gate, and the first real drain
+# failed on exactly that (apps/daemonsets get).
+values none > "$work/values.yaml"
+python3 "$HERE/drain-identity.py" "$CHART" "$work/values.yaml" > "$work/drain-identity.yaml" || void "drain identity not extracted"
+kubectl apply -f "$work/drain-identity.yaml" >/dev/null || void "drain identity not applied"
+TOKSEC="$(kubectl get -f "$work/drain-identity.yaml" -o jsonpath='{range .items[?(@.kind=="Secret")]}{.metadata.namespace}/{.metadata.name}{end}')"
+TOKEN=""
+for _ in $(seq 1 30); do
+  TOKEN="$(kubectl -n "${TOKSEC%/*}" get secret "${TOKSEC#*/}" -o jsonpath='{.data.token}' | base64 -d)"
+  [ -n "$TOKEN" ] && break; sleep 2
+done
+[ -n "$TOKEN" ] || void "the drain token Secret $TOKSEC never populated"
+CA="$(kubectl -n "${TOKSEC%/*}" get secret "${TOKSEC#*/}" -o jsonpath='{.data.ca\.crt}')"
+# Aimed at the in-cluster Service name, which is in the apiserver's certificate.
+cat > "$work/workload.kc" <<KC
+apiVersion: v1
+kind: Config
+clusters: [{name: workload, cluster: {server: "https://kubernetes.default.svc", certificate-authority-data: "$CA"}}]
+users: [{name: drainer, user: {token: "$TOKEN"}}]
+contexts: [{name: drainer, context: {cluster: workload, user: drainer}}]
+current-context: drainer
+KC
+# Prove the Secret will hold THAT identity and not a broader one: it may patch nodes (the
+# positive control for this probe) and may not read secrets. Checked from outside the cluster
+# with the same token, since kubernetes.default.svc only resolves inside it.
+sed -E "s#server: \"https://kubernetes.default.svc\"#server: \"$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')\"#" \
+  "$work/workload.kc" > "$work/workload-outside.kc"
+[ "$(kubectl --kubeconfig "$work/workload-outside.kc" auth can-i patch nodes)" = yes ] || void "the drain identity cannot patch nodes"
+[ "$(kubectl --kubeconfig "$work/workload-outside.kc" auth can-i get secrets --all-namespaces)" = no ] \
+  || void "the drain identity can read secrets: the gate would not be testing the scoped role"
+kubectl -n "$NS" create secret generic "$CLUSTER-workload-kubeconfig" --from-file=kubeconfig="$work/workload.kc" >/dev/null \
+  || void "workload kubeconfig Secret"
+echo "  drain credential: the chart's own scoped ServiceAccount ($TOKSEC)"
+
 step=1; up nodes; up nodes
 expect "BaremetalHost" "$(bh)" normal
 expect "drain Job" "$(job)" absent
@@ -193,8 +226,25 @@ expect "drain Job" "$(job)" present
 expect "drain Job resource-policy" "$(kubectl -n "$NS" get job "$JOB" -o jsonpath='{.metadata.annotations.helm\.sh/resource-policy}')" keep
 
 step=3
-kubectl -n "$NS" wait --for=condition=complete --timeout=240s "job/$JOB" >/dev/null \
-  || { kubectl -n "$NS" logs "job/$JOB" --tail=30 2>&1; fail "the drain Job did not complete"; }
+# Polled rather than `kubectl wait`, keeping every drain pod's log as it goes: a chart whose
+# Job restarts in place (restartPolicy OnFailure, <= 0.17.8) deletes the pod and its log at
+# the backoff limit, and the reason a drain failed is what this gate must be able to print.
+state=""
+for _ in $(seq 1 240); do
+  state="$(kubectl -n "$NS" get job "$JOB" -o jsonpath='{range .status.conditions[?(@.status=="True")]}{.type} {end}')"
+  for p in $(kubectl -n "$NS" get pods -l "job-name=$JOB" -o name); do
+    for prev in "" --previous; do
+      kubectl -n "$NS" logs "$p" $prev 2>/dev/null >> "$work/drain-pods.log"
+    done
+  done
+  case " $state" in *" Complete "*|*" Failed "*) break ;; esac
+  sleep 1
+done
+case " $state" in
+  *" Complete "*) ;;
+  *) echo "--- drain pod logs (deduplicated)"; awk '!seen[$0]++' "$work/drain-pods.log" 2>/dev/null | tail -30 | sed 's/^/  /'
+     fail "the drain Job did not complete (conditions: ${state:-none})" ;;
+esac
 expect "drain Job ran on" "$(kubectl -n "$NS" get pods -l kubernetescluster.ogen.krateo.io/role=drain -o jsonpath='{.items[0].spec.nodeName}')" "$W2"
 expect "canary pods still running on $W" "$(canary_on_w)" 0
 

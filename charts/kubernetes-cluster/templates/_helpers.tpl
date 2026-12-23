@@ -1953,8 +1953,19 @@ write_files:
 
       # Exactly the verbs `kubectl drain` issues: cordon is a node patch,
       # eviction is a create on the pods/eviction subresource, and it lists
-      # pods to decide what to evict. Nothing else. In particular NO secrets,
-      # no configmaps, no exec.
+      # pods to decide what to evict. With --ignore-daemonsets it also GETs
+      # the owning DaemonSet of every DaemonSet pod on the node
+      # (k8s.io/kubectl pkg/drain/filters.go, daemonSetFilter); a forbidden
+      # answer there fails the drain before any eviction. Every worker runs
+      # DaemonSet pods (the CNI, kube-proxy), so without that rule no drain
+      # can succeed. The first real one (lab, 2026-12-23, 0.17.8) cordoned
+      # the node and failed in 37s; this is the only call drain makes that
+      # the role did not grant. Nothing else. In particular NO secrets, no
+      # configmaps, no exec.
+      #
+      # Existing clusters keep the ClusterRole they were built with: this
+      # runs once from cloud-init, and a userData change never redeploys an
+      # active blade. See docs/KUBERNETES-CLUSTER.md for the one-time fix.
       log "creating the drain-scoped SA, ClusterRole and binding"
       kubectl apply -f - <<EOT
       apiVersion: v1
@@ -1977,6 +1988,9 @@ write_files:
         - apiGroups: [""]
           resources: ["pods/eviction"]
           verbs: ["create"]
+        - apiGroups: ["apps"]
+          resources: ["daemonsets"]
+          verbs: ["get"]
       ---
       apiVersion: rbac.authorization.k8s.io/v1
       kind: ClusterRoleBinding
