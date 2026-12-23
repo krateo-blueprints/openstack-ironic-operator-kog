@@ -60,7 +60,17 @@ type: application
 # `cni-failed-12-attempts:<reason>` instead of exiting 0 with no CNI; success ends with
 # `cp-init-done`; the Cilium downloads are bounded. Verified by scripts/check-cp-stage-reporting.py,
 # which executes the rendered scripts with stubbed tools. NOT yet on a lab blade.
-version: 0.17.8
+# 0.17.9: the drain ServiceAccount the bootstrap CP mints may now GET DaemonSets. `kubectl drain
+# --ignore-daemonsets` GETs the owner of every DaemonSet pod on the node and fails on a forbidden
+# answer, and every worker runs DaemonSet pods, so no drain could succeed: the first real one
+# (lab, 2026-12-23, 0.17.8) cordoned the worker and failed in 37s. The drain Job now uses
+# restartPolicy Never, so a failed attempt keeps its pod and log (OnFailure let the Job
+# controller delete both at the backoff limit, which is why that failure left no error text).
+# tests/drain-gate now drains with the chart's own scoped identity instead of kind's admin and
+# fails on 0.17.8 at step 3. Clusters built earlier keep their ClusterRole (cloud-init runs
+# once); docs/KUBERNETES-CLUSTER.md has the one-time fix. Also: 0.17.8's cp_stage reporting
+# reached `cp-init-done` on the lab twice (2026-12-23). No input changes.
+version: 0.17.9
 appVersion: "1.0"
 
 home: https://github.com/krateo-blueprints/openstack-ironic-operator-kog

@@ -59,12 +59,12 @@ Register `baremetal-host` **first**, then this one:
 helm pull oci://ghcr.io/krateo-blueprints/charts/baremetal-host --version 0.8.2
 kubectl apply -f compositiondefinition.yaml     # from inside that chart
 
-helm pull oci://ghcr.io/krateo-blueprints/charts/kubernetes-cluster --version 0.17.8
+helm pull oci://ghcr.io/krateo-blueprints/charts/kubernetes-cluster --version 0.17.9
 kubectl apply -f compositiondefinition.yaml     # from inside this chart
 ```
 
-The chart version *is* the served apiVersion: `0.17.8` is served as
-`composition.krateo.io/v0-17-8`. Registering a new version does not unserve the old
+The chart version *is* the served apiVersion: `0.17.9` is served as
+`composition.krateo.io/v0-17-9`. Registering a new version does not unserve the old
 ones: every chart version stays served, and storage moves to a permissive internal
 `vacuum` version. An old version is instead removed from the CRD once nothing
 references it any more (no other CompositionDefinition, no composition still labelled
@@ -125,7 +125,7 @@ served, so this is clean — which is the second reason step 1 comes first.
 A three-node control plane with three workers:
 
 ```yaml
-apiVersion: composition.krateo.io/v0-17-8
+apiVersion: composition.krateo.io/v0-17-9
 kind: KubernetesCluster
 metadata:
   name: lab-ha
