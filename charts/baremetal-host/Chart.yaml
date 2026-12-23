@@ -19,7 +19,8 @@ type: application
 # these bytes would overwrite what consumers hold. (0.8.1 is tagged but NOT yet published:
 # 0.3.15's two release runs died with 0 jobs in a GitHub Actions outage on 2026-12-07 and
 # are to be re-dispatched. Published at the time of writing is 0.8.0.)
-version: 0.8.2
+# 0.8.3: reword error messages. Screened by scripts/check-fail-messages-fixed.py. No input changes.
+version: 0.8.3
 appVersion: "1.0"
 
 home: https://github.com/krateo-blueprints/openstack-ironic-operator-kog

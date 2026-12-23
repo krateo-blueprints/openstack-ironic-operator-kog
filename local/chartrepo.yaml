@@ -92,7 +92,7 @@ spec:
             # kept the path in step; that false promise is what let it rot, and it cost
             # the 0.8.2 lab upgrade one full queued run.
             httpGet:
-              path: /baremetal-host-0.8.2.tgz
+              path: /baremetal-host-0.8.3.tgz
               port: 80
             initialDelaySeconds: 2
             periodSeconds: 10

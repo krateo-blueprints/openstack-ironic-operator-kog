@@ -1410,10 +1410,9 @@ check-drain-kubeconfig-publishing:   # the bootstrap CP must publish its drain c
 
 check-fail-messages-fixed:   # a chart's error messages carry nothing from a field (0.17.11)
 # Static: every `fail` / `required` message must be a string literal, or a printf whose only
-# arguments are .Chart.Name/.Chart.Version/.Release.Name/.Release.Namespace. baremetal-host joins
-# this list with its own rewording. Exit 0 PASS, 1 FAIL, 3 VOID (= NOT a pass); self-test first.
+# arguments are .Chart.Name/.Chart.Version/.Release.Name/.Release.Namespace. Both charts. Exit 0 PASS, 1 FAIL, 3 VOID (= NOT a pass); self-test first.
 	python3 -I scripts/check-fail-messages-fixed.py --self-test && \
-		python3 -I scripts/check-fail-messages-fixed.py charts/kubernetes-cluster
+		python3 -I scripts/check-fail-messages-fixed.py charts/kubernetes-cluster charts/baremetal-host
 
 check-conflict-not-created:   # a node-state create must classify Ironic's NodeLocked 409 as nothing created (#288)
 # Runs every declared conflictNotCreatedBody program in jq against 409 bodies built the way

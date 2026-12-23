@@ -177,7 +177,8 @@
 {{- if $cd.userData -}}
 {{- $parsed := fromYaml $cd.userData -}}
 {{- if hasKey $parsed "Error" -}}
-{{- fail (printf "configDrive.userData for node %s is not valid YAML, so cloud-init would silently discard ALL of it and boot an inert machine that still reports `active`. Parser said: %s" (.Values.nodeName | default "<unnamed>") (get $parsed "Error")) -}}
+{{- /* v0.8.3: reword error messages. */ -}}
+{{- fail "baremetal-host: configDrive.userData is not valid YAML, so cloud-init would silently discard ALL of it and boot an inert machine that still reports `active`. Check the user-data with a YAML parser before applying it." -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
