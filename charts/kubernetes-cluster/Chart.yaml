@@ -82,7 +82,10 @@ type: application
 # Verified by scripts/check-drain-kubeconfig-publishing.py, which executes the rendered script
 # with stubbed tools and fails on 0.17.9 with 12 findings. NOT yet on a lab blade.
 # 0.17.11: reword error messages. Screened by scripts/check-fail-messages-fixed.py. No input changes.
-version: 0.17.11
+# 0.17.12: default `lifecycleApiVersion` moves to baremetal-host 0.8.3 (v0-8-3), which rewords
+# its error messages. Register baremetal-host 0.8.3 first. Objects already created at v0-8-2 keep
+# working while the platform serves that version. No input changes.
+version: 0.17.12
 appVersion: "1.0"
 
 home: https://github.com/krateo-blueprints/openstack-ironic-operator-kog
