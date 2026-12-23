@@ -70,7 +70,18 @@ type: application
 # fails on 0.17.8 at step 3. Clusters built earlier keep their ClusterRole (cloud-init runs
 # once); docs/KUBERNETES-CLUSTER.md has the one-time fix. Also: 0.17.8's cp_stage reporting
 # reached `cp-init-done` on the lab twice (2026-12-23). No input changes.
-version: 0.17.9
+# 0.17.10: the bootstrap CP publishes its drain credential through a slow start, and says why
+# when it cannot. On the lab (2026-12-23, run 6, 0.17.9) blade01 reached cp-init-done and
+# published its join data but never drain_kubeconfig, and only the blade's own log could say
+# whether the token wait (60s) or the Ironic PATCH (5 attempts, ~2.5 min) had given up.
+# publish-drain-kubeconfig.sh now retries the apply (60 x 10s; its result was never checked),
+# waits 120 x 5s for the token, retries the PATCH on 429/409/5xx/no answer for >= 900s honouring
+# Retry-After (any other answer fails at once), and publishes
+# `drain-kubeconfig-failed:<step>:<reason>` to cp_stage on any failure (EXIT trap included).
+# publish-join.sh now runs before it, so bring-up never waits behind the drain credential.
+# Verified by scripts/check-drain-kubeconfig-publishing.py, which executes the rendered script
+# with stubbed tools and fails on 0.17.9 with 12 findings. NOT yet on a lab blade.
+version: 0.17.10
 appVersion: "1.0"
 
 home: https://github.com/krateo-blueprints/openstack-ironic-operator-kog

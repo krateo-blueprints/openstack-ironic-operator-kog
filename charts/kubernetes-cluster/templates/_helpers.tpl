@@ -1947,6 +1947,24 @@ write_files:
       date
       log() { echo "[$(date -Iseconds)] $*"; }
 
+      # v0.17.10: say WHY this script stopped, where it can be read without a
+      # login. It used to log only here, on the blade, and exit 1: on the lab
+      # (2026-12-23, run 6) blade01 reached cp-init-done, published its join
+      # data, and never published drain_kubeconfig, and nothing outside the
+      # blade said whether the token wait or the Ironic PATCH had given up.
+      # Any failure now publishes `drain-kubeconfig-failed:<step>:<reason>` to
+      # cp_stage (an EXIT trap covers the exits nobody planned). Success
+      # publishes no stage: `cp-init-done` stays the healthy terminal marker
+      # and the drain_kubeconfig key itself is the proof.
+      DK_STEP=start DK_REPORTED=""
+      fail() {  # fail <step>:<reason>  -- publish it, then exit 1
+        DK_REPORTED=yes
+        log "FATAL: $*"
+        bash /etc/kubernetes/publish-stage.sh "drain-kubeconfig-failed:$*"
+        exit 1
+      }
+      trap 'rc=$?; [ "$rc" = 0 ] || [ -n "$DK_REPORTED" ] || bash /etc/kubernetes/publish-stage.sh "drain-kubeconfig-failed:${DK_STEP}:exit-${rc}"' EXIT
+
       export KUBECONFIG=/etc/kubernetes/admin.conf
       SA_NS=kube-system
       SA_NAME={{ printf "%s-drainer" .Values.clusterName | quote }}
@@ -1967,7 +1985,13 @@ write_files:
       # runs once from cloud-init, and a userData change never redeploys an
       # active blade. See docs/KUBERNETES-CLUSTER.md for the one-time fix.
       log "creating the drain-scoped SA, ClusterRole and binding"
-      kubectl apply -f - <<EOT
+      # v0.17.10: written to a file and applied in a bounded retry loop. The
+      # apply ran once and its result was never checked, so an apiserver busy
+      # with the replicas joining turned into a 60s token wait that could not
+      # succeed. The manifest itself is unchanged.
+      DK_STEP=apply
+      MANIFEST=/etc/kubernetes/drain-identity.yaml
+      cat > "$MANIFEST" <<EOT
       apiVersion: v1
       kind: ServiceAccount
       metadata:
@@ -2018,20 +2042,33 @@ write_files:
           kubernetes.io/service-account.name: ${SA_NAME}
       EOT
 
-      # The token is populated asynchronously by the token controller.
+      # Bounded at 60 attempts, 10s apart (10 min). Counted, not timed, so
+      # scripts/check-drain-kubeconfig-publishing.py can run it with sleep stubbed.
+      APPLIED=""
+      for i in $(seq 1 60); do
+        if OUT=$(kubectl apply -f "$MANIFEST" 2>&1); then APPLIED=yes; break; fi
+        log "kubectl apply attempt $i failed: $(printf '%s' "$OUT" | tail -1)"
+        sleep 10
+      done
+      [ -n "$APPLIED" ] || fail "apply:$(printf '%s' "$OUT" | tail -1 | cut -c1-120)"
+      log "applied: $(printf '%s' "$OUT" | tr '\n' ' ')"
+
+      # The token is populated asynchronously by the token controller, which
+      # runs in kube-controller-manager -- the component that loses its lease
+      # under CPU contention while the replicas join. v0.17.10: 120 attempts,
+      # 5s apart (10 min), instead of 60s.
+      DK_STEP=token
       TOKEN=""
-      for i in $(seq 1 30); do
+      for i in $(seq 1 120); do
         TOKEN=$(kubectl -n "$SA_NS" get secret "${SA_NAME}-token" -o jsonpath='{.data.token}' 2>/dev/null | base64 -d 2>/dev/null || true)
         [ -n "$TOKEN" ] && break
-        sleep 2
+        sleep 5
       done
-      if [ -z "$TOKEN" ]; then
-        log "FATAL: the SA token Secret never populated after 60s"
-        exit 1
-      fi
+      [ -n "$TOKEN" ] || fail "token:${SA_NAME}-token-not-populated-after-600s"
       CA=$(kubectl -n "$SA_NS" get secret "${SA_NAME}-token" -o jsonpath='{.data.ca\.crt}')
       log "drain SA token minted (len=${#TOKEN})"
 
+      DK_STEP=kubeconfig
       # Server address: prefer the derived VIP this node published, so the
       # kubeconfig survives the bootstrap node being replaced. Falls back to
       # this node's own advertise address for single-CP clusters.
@@ -2077,27 +2114,46 @@ write_files:
       NODE_UUID="{{ include "kubernetes-cluster.bootstrapNodeUuid" . }}"
       AUTH_BODY='{"auth":{"identity":{"methods":["password"],"password":{"user":{"name":"{{ .Values.ironicAuth.username }}","password":"{{ .Values.ironicAuth.password }}","domain":{"name":"{{ .Values.ironicAuth.userDomain }}"}}}},"scope":{"system":{"all":true}}}}'
 
-      for attempt in 1 2 3 4 5; do
+      # v0.17.10: retried while Ironic says "later" -- 429 (this lab's Ironic
+      # has answered 429), 409 (node locked), 5xx, or no answer -- for at least
+      # 15 minutes of waiting, honouring Retry-After; any other answer fails at
+      # once with the status and the start of the body. It used to be 5
+      # attempts in about 2.5 minutes for every failure alike.
+      DK_STEP=publish
+      WAITED=0 attempt=0 LAST=""
+      while :; do
+        attempt=$((attempt + 1))
+        d=$((attempt * 10)); [ "$d" -gt 60 ] && d=60
         TOKEN_K=$(curl -sS -i --max-time 15 -H "Content-Type: application/json" -d "$AUTH_BODY" "${KEYSTONE_URL}/v3/auth/tokens" 2>/dev/null \
           | grep -i '^X-Subject-Token:' | awk '{print $2}' | tr -d '\r')
         if [ -z "$TOKEN_K" ]; then
-          log "keystone auth failed (attempt ${attempt}); retrying in $((attempt * 10))s"
-          sleep $((attempt * 10)); continue
+          LAST="keystone-auth-failed"
+        else
+          CODE=$(curl -sS --max-time 20 -o /tmp/pdk.out -D /tmp/pdk.hdr -w '%{http_code}' \
+            -H "X-Auth-Token: ${TOKEN_K}" \
+            -H "X-OpenStack-Ironic-API-Version: 1.109" \
+            -H "Content-Type: application/json-patch+json" \
+            --request PATCH --data "$PATCH" \
+            "${IRONIC_URL}/v1/nodes/${NODE_UUID}" 2>/dev/null)
+          case "${CODE:-000}" in
+            2??)
+              log "drain kubeconfig published to Ironic node.extra.drain_kubeconfig (attempt ${attempt})"
+              exit 0 ;;
+            429|409|5??|000)
+              LAST="ironic-http-${CODE:-000}"
+              RA=$(grep -i '^Retry-After:' /tmp/pdk.hdr 2>/dev/null | head -1 | tr -dc '0-9')
+              if [ -n "$RA" ]; then d=$RA; fi
+              [ "$d" -gt 120 ] && d=120
+              [ "$d" -lt 5 ] && d=5 ;;
+            *)
+              fail "publish:ironic-http-${CODE}:$(head -c 120 /tmp/pdk.out 2>/dev/null | tr '\n' ' ')" ;;
+          esac
         fi
-        if curl -fsSL --max-time 20 \
-          -H "X-Auth-Token: ${TOKEN_K}" \
-          -H "X-OpenStack-Ironic-API-Version: 1.109" \
-          -H "Content-Type: application/json-patch+json" \
-          --request PATCH --data "$PATCH" \
-          "${IRONIC_URL}/v1/nodes/${NODE_UUID}" > /tmp/pdk.out 2>&1; then
-          log "drain kubeconfig published to Ironic node.extra.drain_kubeconfig"
-          exit 0
-        fi
-        log "publish attempt ${attempt} failed; sleeping $((attempt * 10))s"
-        sleep $((attempt * 10))
+        [ "$WAITED" -lt 900 ] || fail "publish:${LAST}-after-${attempt}-attempts"
+        log "publish attempt ${attempt}: ${LAST}; retrying in ${d}s"
+        sleep "$d"
+        WAITED=$((WAITED + d))
       done
-      log "publish-drain-kubeconfig failed after 5 attempts -- see /tmp/pdk.out"
-      exit 1
 {{- include "kubernetes-cluster.kubeadmPkiWriteFiles" . | nindent 2 }}
 {{- include "kubernetes-cluster.kubeadmInitWriteFiles" . | nindent 2 }}
 {{- include "kubernetes-cluster.publishDeployedHashWriteFiles" (dict "ctx" . "builder" "kubernetes-cluster.cpUserData") | nindent 2 }}
@@ -2112,8 +2168,11 @@ runcmd:
   - bash /etc/kubernetes/publish-deployed-hash.sh
   - /etc/kubernetes/install-k8s.sh
   - /etc/kubernetes/cp-init.sh
-  - /etc/kubernetes/publish-drain-kubeconfig.sh
+  # v0.17.10: publish-join BEFORE the drain credential. Nothing in the join
+  # needs it, and the drain publisher now waits up to ~35 minutes when the
+  # apiserver or Ironic is slow; bring-up must not wait behind it.
   - /etc/kubernetes/publish-join.sh
+  - /etc/kubernetes/publish-drain-kubeconfig.sh
   - systemctl daemon-reload
   - systemctl enable --now kubeadm-token-refresh.timer
 {{- if (default (dict) .Values.conformance).install }}

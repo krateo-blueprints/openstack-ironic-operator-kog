@@ -3,7 +3,7 @@
 
 In a lab the drain credential is minted on the bootstrap CP by publish-drain-kubeconfig.sh:
 a ServiceAccount, a ClusterRole scoped to what `kubectl drain` needs, a binding and a
-long-lived token Secret, all inside one `kubectl apply -f - <<EOT ... EOT` heredoc. The drain
+long-lived token Secret, all inside one `<<EOT ... EOT` heredoc. The drain
 gate used kind's ADMIN kubeconfig instead, so no missing verb in that ClusterRole could ever
 fail it; the first real drain (lab run 2026-12-23) failed on exactly that.
 
@@ -80,9 +80,11 @@ def main():
 
     sa_ns = one(r'^SA_NS=(\S+)$', content, "SA_NS=")
     sa_name = one(r'^SA_NAME=(\S+)$', content, "SA_NAME=").strip('"\'')
-    m = re.findall(r'^kubectl apply -f - <<EOT\n(.*?)^EOT$', content, re.M | re.S)
+    # <= 0.17.9 piped the heredoc into `kubectl apply -f -`; 0.17.10 writes it to a file and
+    # applies that in a retry loop. Both forms, because the CI controls render older charts.
+    m = re.findall(r'^(?:kubectl apply -f - |cat > \S+ )<<EOT\n(.*?)^EOT$', content, re.M | re.S)
     if len(m) != 1:
-        void("the `kubectl apply -f - <<EOT` heredoc matched %d times, want 1" % len(m))
+        void("the identity manifest heredoc matched %d times, want 1" % len(m))
     body = m[0]
     for var, val in (("${SA_NAME}", sa_name), ("${SA_NS}", sa_ns)):
         if var not in body:
