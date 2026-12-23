@@ -81,7 +81,8 @@ type: application
 # publish-join.sh now runs before it, so bring-up never waits behind the drain credential.
 # Verified by scripts/check-drain-kubeconfig-publishing.py, which executes the rendered script
 # with stubbed tools and fails on 0.17.9 with 12 findings. NOT yet on a lab blade.
-version: 0.17.10
+# 0.17.11: reword error messages. Screened by scripts/check-fail-messages-fixed.py. No input changes.
+version: 0.17.11
 appVersion: "1.0"
 
 home: https://github.com/krateo-blueprints/openstack-ironic-operator-kog

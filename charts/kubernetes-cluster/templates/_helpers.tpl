@@ -21,7 +21,8 @@
        That is the safe direction but the message tells an operator nothing, so
        say it plainly instead. Measured both ways before and after. */}}
 {{- if and (hasKey $na "allowPasswordAuth") (not (kindIs "bool" $na.allowPasswordAuth)) }}
-{{- fail (printf "nodeAccess.allowPasswordAuth must be a boolean true or false, got %s %q. A quoted value (--set-string, --set-file, or \"false\" in a values file) is not accepted: it would otherwise decide whether a plaintext password is written into cloud-init." (kindOf $na.allowPasswordAuth) (printf "%v" $na.allowPasswordAuth)) }}
+{{- /* v0.17.11: reword error messages. */}}
+{{- fail "kubernetes-cluster: nodeAccess.allowPasswordAuth must be the boolean true or false, not a quoted string. A quoted value (--set-string, --set-file, or \"false\" in a values file) is refused because this setting decides whether a plaintext password is written into cloud-init." }}
 {{- end }}
 {{- $pwAuth := and (eq true $na.allowPasswordAuth) (ne $pw "") }}
 ssh_pwauth: {{ $pwAuth }}
