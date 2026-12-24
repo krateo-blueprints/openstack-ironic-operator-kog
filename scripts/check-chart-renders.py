@@ -301,7 +301,7 @@ def stray_guards(guards, values):
             if c in values and v not in values[c]]
 
 
-def selftest():
+def _selftest_arms():
     cases, failures = [], []
 
     def case(n, ok):
@@ -310,6 +310,26 @@ def selftest():
             failures.append(n)
 
     kinds = {"BaremetalNode": "baremetal.ogen.krateo.io/v1-0-0"}
+
+    # #233: named arms for two guards whose removal used to show only as a crash.
+    def audit_named(label, text):
+        try:
+            return audit("c", text, kinds)
+        except Exception as e:  # noqa: BLE001
+            msg = "%s (audit raised %s: %s)" % (label, type(e).__name__, e)
+            print("  FAIL " + msg)   # printed now: a later arm may crash before the summary
+            case(msg, False)
+            return None, None
+    f0, _ = audit_named("an undeclared kind is a named finding",
+                        "apiVersion: baremetal.ogen.krateo.io/v1-0-0\nkind: Undeclared\nmetadata:\n  name: a\n")
+    if f0 is not None:
+        case("an undeclared kind is a named finding",
+             any("renders kind 'Undeclared', which NO RestDefinition declares" in m for _c, m in f0))
+    f0, o0 = audit_named("a non-mapping document is skipped",
+                         "just a string\n---\napiVersion: baremetal.ogen.krateo.io/v1-0-0\n"
+                         "kind: BaremetalNode\nmetadata:\n  name: a\n")
+    if f0 is not None:
+        case("a non-mapping document is skipped", f0 == [] and o0 == ["BaremetalNode"])
 
     good = "apiVersion: baremetal.ogen.krateo.io/v1-0-0\nkind: BaremetalNode\nmetadata:\n  name: a\n"
     f, ours = audit("c", good, kinds)
@@ -575,6 +595,16 @@ def selftest():
 
 
 _WANT_SELFTEST = False
+
+def selftest():
+    """Run the arms; an exception an arm did not expect becomes a named FAIL line, not a
+    traceback (#233). The named arms at the top of _selftest_arms() say which rule broke."""
+    try:
+        return _selftest_arms()
+    except Exception as e:  # noqa: BLE001 -- the point is to name ANY unexpected crash
+        print("SELF-TEST FAILED: an arm raised %s: %s -- see the FAIL lines above" % (type(e).__name__, e))
+        return 1
+
 
 if __name__ == "__main__":
     # MODE FLAGS: both spellings accepted, anything else REFUSED.
