@@ -294,6 +294,7 @@ def _tree():
     for d in ("manifests", "oas", "scripts"):
         os.makedirs(os.path.join(t, d))
     for d in ("manifests", "oas"):
+        # unsorted on purpose (#247): copies files into a fixture tree; order-free
         for f in os.listdir(os.path.join(REPO, d)):
             if f.startswith(("restdefinition-", "ironic-")) and f.endswith(".yaml"):
                 shutil.copy(os.path.join(REPO, d, f), os.path.join(t, d, f))
@@ -389,6 +390,7 @@ def self_test():
         shutil.rmtree(t, ignore_errors=True)
     t = _tree()
     try:
+        # unsorted on purpose (#247): removes every file; order-free
         for f in os.listdir(os.path.join(t, "manifests")):
             os.remove(os.path.join(t, "manifests", f))
         buf = []

@@ -243,6 +243,7 @@ def selftest():
         shutil.rmtree(tmp, ignore_errors=True)
 
     # ---- the real repo ----
+    # unsorted on purpose (#247): only tested for non-emptiness
     real = [os.path.dirname(c) for c in glob.glob(os.path.join(REPO, "charts", "*", "Chart.yaml"))]
     case("the real corpus is non-empty, so a pass is not vacuous", len(real) > 0)
     bh = os.path.join(REPO, "charts", "baremetal-host")

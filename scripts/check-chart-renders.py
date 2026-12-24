@@ -215,6 +215,7 @@ def chart_dirs():
     a saved one.
     """
     out = []
+    # sorted at the return (#247): chart order reaches the output; the self-test arm 'chart_dirs() is sorted whatever order the filesystem lists' observes it
     for root in CHART_ROOTS:
         out.extend(glob.glob(os.path.join(REPO, root)))
     return sorted(out)
@@ -310,6 +311,18 @@ def _selftest_arms():
             failures.append(n)
 
     kinds = {"BaremetalNode": "baremetal.ogen.krateo.io/v1-0-0"}
+
+    # #247: the filesystem's listing order differs between macOS and Linux, so an arm that
+    # merely creates files cannot see the sort. Make glob return REVERSE order, which is
+    # guaranteed to differ from sorted order whenever there are two charts or more.
+    _glob = glob.glob
+    glob.glob = lambda p, *a, **k: sorted(_glob(p, *a, **k), reverse=True)
+    try:
+        listed = chart_dirs()
+    finally:
+        glob.glob = _glob
+    case("chart_dirs() is sorted whatever order the filesystem lists",
+         len(listed) >= 2 and listed == sorted(listed))
 
     # #233: named arms for two guards whose removal used to show only as a crash.
     def audit_named(label, text):
