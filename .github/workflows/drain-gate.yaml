@@ -2,13 +2,18 @@
 # drives the chart the way cdc does (helm install, then upgrades) on a two-node kind cluster,
 # and drains kind's real worker node.
 #
-# THREE ARMS, and the controls are what make the first worth anything: the same script against
+# FIVE ARMS, and the controls are what make the first worth anything: the same script against
 # a chart from BEFORE each fix must FAIL, at the step that fix closes and for its reason. A test
 # that also passes on the broken chart has not tested the fix.
 #   - 0.3.18 (kubernetes-cluster 0.17.6): the #285 gaps, step 2.
 #   - b6fc87a (kubernetes-cluster 0.17.8): the drain ServiceAccount could not GET DaemonSets, so
 #     `kubectl drain --ignore-daemonsets` failed on the first DaemonSet pod; step 3. Found by the
 #     first real drain (lab, 2026-12-23); invisible here while the gate drained as kind's admin.
+#   - b19ebea (kubernetes-cluster 0.17.12): a removed worker's Node, cordoned by the drain,
+#     survived the undeploy, so the worker rejoined unschedulable (#297); step 8.
+#   - the fixed chart with `delete` taken off the drain identity's nodes rule: the delete-node
+#     Job must fail on that permission, at step 8. It proves the gate runs the Job with the
+#     chart's own scoped identity, not something broader.
 name: drain-gate
 
 on:
@@ -32,7 +37,7 @@ permissions:
 jobs:
   drain-gate:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       KIND_VERSION: v0.33.0
       KIND_SHA256: aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d
@@ -40,6 +45,8 @@ jobs:
       BROKEN_TAG: "0.3.18"
       # The last commit whose drain ServiceAccount lacks apps/daemonsets get. Its chart must FAIL step 3.
       RBAC_BROKEN_REF: b6fc87a682e26e560dd73203a5e2233ad496cdd9
+      # The last commit before #297's fix: no delete-node Job. Its chart must FAIL step 8.
+      NODE_KEPT_REF: b19ebea44b07591e81be1782ea835b595b224f0b
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -78,3 +85,28 @@ jobs:
           # The reason, not only the step: a drain that failed for any other cause proves nothing here.
           grep -q 'cannot get resource "daemonsets" in API group "apps"' /tmp/rbac-broken.log \
             || { echo "::error::the drain failed, but not on the DaemonSet GET"; exit 1; }
+      - name: Control - the chart that keeps the drained Node must fail at step 8
+        run: |
+          mkdir -p /tmp/node-kept
+          git archive "${NODE_KEPT_REF}" charts/kubernetes-cluster | tar -x -C /tmp/node-kept
+          rc=0; bash tests/drain-gate/run.sh /tmp/node-kept/charts/kubernetes-cluster > /tmp/node-kept.log 2>&1 || rc=$?
+          cat /tmp/node-kept.log
+          [ "$rc" = 1 ] || { echo "::error::control exited $rc, want 1"; exit 1; }
+          grep -q '^FAIL (step 8): delete-node Job once the undeploy finished: got absent, want present$' /tmp/node-kept.log \
+            || { echo "::error::control failed for a different reason than #297"; exit 1; }
+      - name: Control - the fixed chart without `delete` on nodes must fail at step 8, on that permission
+        run: |
+          mkdir -p /tmp/no-delete
+          cp -R charts/kubernetes-cluster /tmp/no-delete/
+          f=/tmp/no-delete/kubernetes-cluster/templates/_helpers.tpl
+          # Exactly one rule changes, or the control tests nothing.
+          [ "$(grep -c 'verbs: \["get", "list", "patch", "delete"\]' "$f")" = 1 ] || { echo "::error::the nodes rule is not where this control expects it"; exit 1; }
+          sed -i 's/verbs: \["get", "list", "patch", "delete"\]/verbs: ["get", "list", "patch"]/' "$f"
+          [ "$(grep -c 'verbs: \["get", "list", "patch"\]' "$f")" = 1 ] || { echo "::error::the sed did not take"; exit 1; }
+          rc=0; bash tests/drain-gate/run.sh /tmp/no-delete/kubernetes-cluster > /tmp/no-delete.log 2>&1 || rc=$?
+          cat /tmp/no-delete.log
+          [ "$rc" = 1 ] || { echo "::error::control exited $rc, want 1"; exit 1; }
+          grep -q '^FAIL (step 8): the delete-node Job did not complete' /tmp/no-delete.log \
+            || { echo "::error::control did not fail at the delete-node Job"; exit 1; }
+          grep -q 'cannot delete resource "nodes"' /tmp/no-delete.log \
+            || { echo "::error::the delete-node Job failed, but not on the nodes delete permission"; exit 1; }

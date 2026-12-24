@@ -307,6 +307,20 @@ services:
 {{- end -}}
 {{- end -}}
 
+{{/* #297: has a removed worker's undeploy FINISHED? Its undeploy gate is open AND its
+     BaremetalNode reports provision_state `available`. Ironic powers the machine off when it
+     tears the deployment down, so from here on the old kubelet is gone and deleting the
+     workload Node is final: the next Node of that name is the one a fresh `kubeadm join`
+     registers, without the cordon the drain left on the old one. Earlier (active, deleting,
+     cleaning) the old kubelet may still run and would keep the old object alive. */}}
+{{- define "kubernetes-cluster.workerUndeployFinished" -}}
+{{- if include "kubernetes-cluster.workerUndeployOpen" . -}}
+{{- $ns   := include "kubernetes-cluster.lifecycleNamespace" . -}}
+{{- $node := lookup (include "kubernetes-cluster.nodeApiVersion" .) "BaremetalNode" $ns .workerName -}}
+{{- if $node -}}{{- if eq (dig "status" "provision_state" "" $node) "available" -}}true{{- end -}}{{- end -}}
+{{- end -}}
+{{- end -}}
+
 {{/* Management-cluster CA bundle for the CP's `kubectl patch` against the
      management API. Tries the auto-projected `kube-root-ca.crt` ConfigMap
      in the SA namespace first (root-ca-cert-publisher controller, k8s 1.20+),
@@ -1979,8 +1993,10 @@ write_files:
       # DaemonSet pods (the CNI, kube-proxy), so without that rule no drain
       # can succeed. The first real one (lab, 2026-12-23, 0.17.8) cordoned
       # the node and failed in 37s; this is the only call drain makes that
-      # the role did not grant. Nothing else. In particular NO secrets, no
-      # configmaps, no exec.
+      # the role did not grant. One more, not from drain: `delete` on nodes,
+      # for the Job that deletes a removed worker's Node once its undeploy has
+      # finished (#297), so a re-added worker registers a fresh, uncordoned
+      # Node. Nothing else. In particular NO secrets, no configmaps, no exec.
       #
       # Existing clusters keep the ClusterRole they were built with: this
       # runs once from cloud-init, and a userData change never redeploys an
@@ -2006,7 +2022,7 @@ write_files:
       rules:
         - apiGroups: [""]
           resources: ["nodes"]
-          verbs: ["get", "list", "patch"]
+          verbs: ["get", "list", "patch", "delete"]
         - apiGroups: [""]
           resources: ["pods"]
           verbs: ["get", "list"]

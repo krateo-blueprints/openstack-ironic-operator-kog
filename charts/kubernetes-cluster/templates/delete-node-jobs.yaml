@@ -1,0 +1,79 @@
+# #297: one Job per worker in spec.workers.removed[] whose undeploy has FINISHED. It deletes
+# the worker's Node from the workload cluster, using the same drain-scoped kubeconfig Secret
+# as the drain Job.
+#
+# Why: the drain cordons the Node, and the Node object survives the undeploy. When the worker
+# is listed in workers.nodes[] again, its fresh kubelet re-registers onto that old object and
+# keeps the cordon, so the worker rejoins and takes no workloads. With the old object gone,
+# `kubeadm join` registers a new Node, schedulable like any other new worker.
+#
+# Gates:
+#   - skip render if the workload kubeconfig Secret isn't published yet
+#   - skip render until the undeploy has finished (workerUndeployFinished): the BaremetalNode
+#     reports `available`, so Ironic has torn the deployment down and the old kubelet is gone.
+#     Deleting the Node any earlier would let that kubelet keep or re-create the old object.
+#   - skip render if the Job for this worker already exists
+#
+# `helm.sh/resource-policy: keep`, as for the drain Job: the next upgrade no longer lists the
+# Job, and without keep Helm would delete it mid-run. ttlSecondsAfterFinished removes it an hour
+# after it finishes; while the entry stays in workers.removed[] the next reconcile then renders
+# it again, and `--ignore-not-found` makes that second delete a no-op.
+#
+# Clusters built before this Job existed have a drain identity without `delete` on nodes, so
+# the Job fails Forbidden there (see docs/KUBERNETES-CLUSTER.md).
+{{- $lcNs := include "kubernetes-cluster.lifecycleNamespace" . -}}
+{{- $cluster := .Values.clusterName -}}
+{{- $kcSecretName := include "kubernetes-cluster.workloadKubeconfigSecretName" . -}}
+{{- $kcSecret := lookup "v1" "Secret" $lcNs $kcSecretName -}}
+{{- $removed := default (list) (default (dict) .Values.workers).removed -}}
+{{- if and $kcSecret $removed }}
+{{- range $idx, $w := $removed }}
+{{- $jobName := printf "delete-node-%s-%s" $cluster $w.nodeName -}}
+{{- $existing := lookup "batch/v1" "Job" $lcNs $jobName -}}
+{{- $gateCtx := dict "Values" $.Values "Release" $.Release "Capabilities" $.Capabilities "workerName" $w.nodeName -}}
+{{- if and (not $existing) (include "kubernetes-cluster.workerUndeployFinished" $gateCtx) }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $jobName | quote }}
+  namespace: {{ $lcNs | quote }}
+  labels:
+    kubernetescluster.ogen.krateo.io/cluster: {{ $cluster | quote }}
+    kubernetescluster.ogen.krateo.io/role: delete-node
+    kubernetescluster.ogen.krateo.io/worker: {{ $w.nodeName | quote }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  ttlSecondsAfterFinished: 3600
+  backoffLimit: 3
+  template:
+    metadata:
+      labels:
+        kubernetescluster.ogen.krateo.io/cluster: {{ $cluster | quote }}
+        kubernetescluster.ogen.krateo.io/role: delete-node
+    spec:
+      # Never, as for the drain Job: each attempt keeps its own pod and log.
+      restartPolicy: Never
+      containers:
+        - name: delete-node
+          image: {{ include "kubernetes-cluster.drainImage" $ | quote }}
+          # No shell: the upstream kubectl image is distroless and has none.
+          command: ["kubectl"]
+          args:
+            - delete
+            - node
+            - {{ $w.nodeName | quote }}
+            - --ignore-not-found
+            - --kubeconfig=/workload/kubeconfig
+          volumeMounts:
+            - name: workload-kc
+              mountPath: /workload
+              readOnly: true
+      volumes:
+        - name: workload-kc
+          secret:
+            secretName: {{ $kcSecretName | quote }}
+{{- end }}
+{{- end }}
+{{- end }}
