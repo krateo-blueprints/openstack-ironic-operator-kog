@@ -14,19 +14,26 @@
 # changed screens' arms), so the first nightly may report RATCHET-SLACK: lower to its
 # proposal.
 environment: github-actions
-commit: 514eb0353e34170be11b4c0ab3f4100032c8b10e
-run: 47653519310
+commit: a209085aefad0da162dc3247ad4d0b56c816f37a
+run: 51662140807
 survivors:
+  check-absolute-home-paths.py: 0
+  check-action-pins.py: 0
   check-blueprint-metadata.py: 14
+  check-bmc-secret-in-status.py: 0
   check-bmc-secret-passthrough.py: 9
-  check-chart-renders.py: 1
+  check-chart-renders.py: 0
   check-chart-version-form.py: 9
-  check-chart-version-moved.py: 4
+  check-chart-version-moved.py: 0
   check-charts-render-something.py: 1
   check-committed-credentials.py: 2
+  check-conflict-not-created.py: 0
   check-core-provider-upgrade-path.py: 11
+  check-cp-stage-reporting.py: 0
   check-defaulted-optional-objects.py: 5
+  check-drain-kubeconfig-publishing.py: 0
   check-example-manifests.py: 61
+  check-fail-messages-fixed.py: 0
   check-findby-identifier-in-item.py: 18
   check-findby-reachability.py: 10
   check-findby-resolves.py: 4
@@ -37,13 +44,16 @@ survivors:
   check-oasgen-path-forms.py: 0
   check-properties-fixture.py: 3
   check-publisher-keys-covered.py: 9
+  check-release-notes-fallback.py: 0
   check-release-table.py: 1
   check-restdefinition-shape.py: 67
-  check-retired-key-instructions.py: 4
+  check-retired-key-instructions.py: 0
+  check-reusable-pin-agreement.py: 0
   check-schema-warnings.py: 5
   check-screen-flags.py: 15
   check-screens-are-wired.py: 4
   check-spec-field-has-an-update-path.py: 19
   check-transition-gates.py: 5
+  check-undeploy-blocked-marker.py: 0
   check-upstream-arm-drift.py: 0
   check-worker-node-ip.py: 17
