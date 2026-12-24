@@ -183,9 +183,10 @@ def audit(charts, moved_fn, old_version_fn, new_version_fn):
             continue
         moved = moved_fn(c)
         checked.append(c)
-        if old_v is None:
-            # New since the tag. Nothing published to overwrite.
-            continue
+        # A chart new since the tag has old_v None, which never equals new_v (not None here):
+        # nothing published to overwrite, so no finding. No separate `continue` guard -- it
+        # was redundant with this condition, and a guard whose removal changes nothing is a
+        # sweep survivor no arm can kill.
         if moved and old_v == new_v:
             findings.append((c, old_v, new_v,
                              "content changed since the tag but `version:` did NOT. A release "
@@ -257,10 +258,11 @@ def run():
 def _selftest_arms():
     cases, failures = [], []
 
+    # Expressions, not `if`s: the nightly sweep mutates every `if`, and a harness `if` is a
+    # survivor no arm can kill (a mutant that hides failures passes on a clean run).
     def case(name, ok):
         cases.append((name, ok))
-        if not ok:
-            failures.append(name)
+        failures.extend([] if ok else [name])
 
     # #233: named arms for guards whose removal used to show only as a crash. Each prints
     # its FAIL at once, because a later arm may crash before the summary is printed.
@@ -273,19 +275,19 @@ def _selftest_arms():
             why = "" if ok else "Void with another reason: %s" % e
         except Exception as e:  # noqa: BLE001
             ok, why = False, "raised %s: %s" % (type(e).__name__, e)
-        if not ok:
-            print("  FAIL %s (%s)" % (label, why))
+        _ = ok or print("  FAIL %s (%s)" % (label, why))
         case(label, ok)
 
     named("only HEAD's tag -> Void, not an IndexError",
           lambda: pick_tag(["0.3.9"], {"0.3.9": "aaa"}.get, "aaa"),
           want_void="every tag in this repository points at HEAD")
     named("is_published(None) -> False, not a TypeError", lambda: is_published(None) is False)
-    if shutil.which("helm"):
-        _nochart = tempfile.mkdtemp(prefix="vm-nochart-")
-        named("helm package failing -> Void, not a missing-tgz crash",
-              lambda: package_members(_nochart), want_void="helm package failed for ")
-        shutil.rmtree(_nochart, ignore_errors=True)
+    # Unconditional: the fixture arms below package with helm too, so a run without helm is
+    # already a failing self-test, and a guard here only hid this arm.
+    _nochart = tempfile.mkdtemp(prefix="vm-nochart-")
+    named("helm package failing -> Void, not a missing-tgz crash",
+          lambda: package_members(_nochart), want_void="helm package failed for ")
+    shutil.rmtree(_nochart, ignore_errors=True)
 
     V = {"a": "1.0.0", "b": "2.0.0", "c": "3.0.0"}
 
@@ -478,6 +480,30 @@ def _selftest_arms():
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
         with open(path, "w") as fh:
             fh.write(body)
+
+    # The fixture helpers' own guards. A decoy repository stands in for an inherited GIT_DIR
+    # (a hook, a worktree): in_dir() must strip it, or the fixture arms would commit into
+    # the decoy -- never the real tree, which is why the decoy exists.
+    decoy = tempfile.mkdtemp(prefix="vm-decoy-")
+    fixture_dir = tempfile.mkdtemp(prefix="vm-fixture-")
+    subprocess.run(["git", "init", "-q", decoy], check=True)
+    old_git_dir = os.environ.get("GIT_DIR")
+    os.environ["GIT_DIR"] = os.path.join(decoy, ".git")
+    try:
+        with in_dir(fixture_dir):
+            case("in_dir() strips an inherited GIT_DIR", "GIT_DIR" not in os.environ)
+            try:
+                git("definitely-not-a-git-command")
+                case("a failing fixture git command raises, naming itself", False)
+            except RuntimeError as e:
+                case("a failing fixture git command raises, naming itself",
+                     str(e).startswith("fixture git ('definitely-not-a-git-command',) failed: "))
+        case("in_dir() restores the inherited GIT_DIR on exit",
+             os.environ.get("GIT_DIR") == os.path.join(decoy, ".git"))
+    finally:
+        _ = os.environ.pop("GIT_DIR", None) if old_git_dir is None else os.environ.update(GIT_DIR=old_git_dir)
+        shutil.rmtree(decoy, ignore_errors=True)
+        shutil.rmtree(fixture_dir, ignore_errors=True)
 
     def chart(name, version="1.0.0", published=True, tmpl="a: 1\n"):
         put("charts/%s/Chart.yaml" % name,
