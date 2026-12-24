@@ -304,29 +304,43 @@ def run(chart_dir=CHART):
 
 
 def selftest():
+    """Counted expressions, not `if`s: the nightly sweep mutates every `if`, and a harness `if`
+    is a survivor no arm can kill (a mutant that hides failures passes on a clean run)."""
+    import types
     script, runcmd = render()
     bad = []
 
+    def check(label, ok, detail=""):
+        print("  %-64s %s" % (label, "ok" if ok else "FAILED\n" + detail))
+        bad.extend([] if ok else [label])
+
+    def dead(label):
+        raise SystemExit("self-test: mutant %r applies to nothing" % label)
+
     def arm(label, mut=None, mut_runcmd=None, want=FAIL, msg=None):
-        s, r = script, list(runcmd)
-        if mut:
-            if s.count(mut[0]) == 0:
-                raise SystemExit("self-test: mutant %r applies to nothing" % label)
-            s = s.replace(*mut)
-        if mut_runcmd:
-            r = mut_runcmd(r)
+        _ = mut and (script.count(mut[0]) or dead(label))
+        s = script.replace(*mut) if mut else script
+        r = mut_runcmd(list(runcmd)) if mut_runcmd else list(runcmd)
         buf = io.StringIO()
         rc = verdict(lambda: findings(s, r), out=buf)
-        ok = rc == want and (msg is None or msg in buf.getvalue())
-        print("  %-64s %s" % (label, "ok" if ok else "FAILED (rc=%d)\n%s" % (rc, buf.getvalue())))
-        if not ok:
-            bad.append(label)
+        check(label, rc == want and (msg is None or msg in buf.getvalue()), "rc=%d\n%s" % (rc, buf.getvalue()))
+
+    def voids(label, fn, want):
+        try:
+            fn()
+            check(label, False, "no Void raised")
+        except Void as e:
+            check(label, want in str(e), "reason %r" % (str(e),))
 
     def drain_first(r):
         j = next(i for i, x in enumerate(r) if "publish-join.sh" in x)
         d = next(i for i, x in enumerate(r) if "publish-drain-kubeconfig.sh" in x)
         r[j], r[d] = r[d], r[j]
         return r
+
+    def drain_twice(r):
+        d = next(x for x in r if "publish-drain-kubeconfig.sh" in x)
+        return r + [d]
 
     arm("the shipped script passes", want=PASS)
     arm("no EXIT trap report",
@@ -339,6 +353,8 @@ def selftest():
         ("for i in $(seq 1 60); do", "for i in $(seq 1 1); do"), msg="the apply gave up after")
     arm("the token wait is back to 60s",
         ("for i in $(seq 1 120); do", "for i in $(seq 1 12); do"), msg="the token wait gave up after")
+    arm("the token failure is reported under another step",
+        ('fail "token:', 'fail "tokn:'), msg="a token that never populates gave")
     arm("429 fails at once",
         ("429|409|5??|000)", "409|5??|000)"), msg="a slow start")
     arm("Retry-After is ignored",
@@ -347,28 +363,68 @@ def selftest():
         ("429|409|5??|000)", "[0-9][0-9][0-9])"), msg="Ironic 403 gave")
     arm("the publish wait is unbounded-short (5 attempts)",
         ('[ "$WAITED" -lt 900 ]', '[ "$attempt" -lt 5 ]'), msg="Ironic 429 for ever waited")
+    arm("the 429 give-up marker drops the HTTP status",
+        ('LAST="ironic-http-${CODE:-000}"', 'LAST="ironic-${CODE:-000}"'), msg="Ironic 429 for ever gave")
+    arm("the Keystone give-up marker drops its reason",
+        ('LAST="keystone-auth-failed"', 'LAST="keystone-down"'), msg="Keystone failing for ever gave")
+    arm("a Keystone failure gives up at once",
+        ('LAST="keystone-auth-failed"', 'LAST="keystone-auth-failed"; fail "publish:keystone-auth-failed"'),
+        msg="Keystone failing for ever waited")
     arm("publish-drain runs before publish-join", mut_runcmd=drain_first, msg="bring-up waits behind it")
-    ok = len({PASS, FAIL, VOID}) == 3
-    print("  %-64s %s" % ("exit codes PASS/FAIL/VOID are pairwise distinct", "ok" if ok else "FAILED"))
-    if not ok:
-        bad.append("exit codes")
+    arm("publish-drain named twice in runcmd is VOID", mut_runcmd=drain_twice, want=VOID,
+        msg="runcmd names publish-join.sh 1 and publish-drain-kubeconfig.sh 2 times, want 1 each")
+
+    # VOID paths, each by its reason.
+    voids("sub() that matches nothing is VOID", lambda: sub("abc", "x", "y"), "matched 0 times")
+    voids("sub() with the wrong count is VOID", lambda: sub("aa", "a", "b", 1), "matched 2 times")
+    _which, _run = shutil.which, subprocess.run
+    shutil.which = lambda name, *a, **k: None
+    try:
+        voids("no bash on PATH is VOID", bash, "bash is not on PATH")
+        voids("no helm on PATH is VOID", render, "helm is not on PATH")
+    finally:
+        shutil.which = _which
+    subprocess.run = lambda *a, **k: types.SimpleNamespace(returncode=0, stdout="3\n", stderr="")
+    try:
+        voids("bash 3 is VOID (the blades run bash 5)", bash, "bash on PATH is 3")
+    finally:
+        subprocess.run = _run
+    with tempfile.TemporaryDirectory() as td:
+        broken = os.path.join(td, "fails")
+        shutil.copytree(CHART, broken)
+        with open(os.path.join(broken, "templates", "zz-planted-fail.yaml"), "w") as f:
+            f.write('{{ fail "planted render failure" }}\n')
+        voids("a chart that fails to render is VOID naming helm", lambda: render(broken), "helm template failed")
+        moved = os.path.join(td, "moved")
+        shutil.copytree(CHART, moved)
+        hp = os.path.join(moved, "templates", "_helpers.tpl")
+        text = open(hp).read()
+        open(hp, "w").write(sub(text, "path: " + SCRIPT, "path: /etc/kubernetes/elsewhere.sh", 1))
+        voids("a render without the script is VOID, counting it", lambda: render(moved),
+              "0 write_files entries for " + SCRIPT)
+    check("exit codes PASS/FAIL/VOID are pairwise distinct", len({PASS, FAIL, VOID}) == 3)
     print("self-test: %d failure(s)" % len(bad))
     return FAIL if bad else PASS
 
 
-def main():
+def parser():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--self-test", "--selftest", dest="selftest", action="store_true")
     ap.add_argument("--chart", default=CHART, help="chart dir (default: this repo's kubernetes-cluster)")
-    a = ap.parse_args()
-    if a.selftest:
-        try:
-            return selftest()
-        except Void as e:
-            print("self-test VOID (exit %d): %s -- NOT a pass" % (VOID, e))
-            return VOID
+    return ap
+
+
+def main(a):
     return run(a.chart)
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    # The mode dispatch lives here, under the guard the nightly sweep skips.
+    _a = parser().parse_args()
+    if _a.selftest:
+        try:
+            sys.exit(selftest())
+        except Void as e:
+            print("self-test VOID (exit %d): %s -- NOT a pass" % (VOID, e))
+            sys.exit(VOID)
+    sys.exit(main(_a))
