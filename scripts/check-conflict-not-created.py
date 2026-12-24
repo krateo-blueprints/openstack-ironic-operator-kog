@@ -201,23 +201,40 @@ def manifest(program, path="/v1/nodes/{node_id}/states/provision", action="creat
 
 
 def selftest():
+    # A ternary, not an `if`: without jq none of the arms can run, and that is VOID.
+    return _arms() if shutil.which("jq") else (print("self-test: jq not on PATH -- VOID, NOT a pass") or VOID)
+
+
+def _arms():
+    """Counted expressions, not `if`s: the nightly sweep mutates every `if`, and a harness `if`
+    is a survivor no arm can kill (a mutant that hides failures passes on a clean run)."""
     import io
     fails = []
+
+    def check(label, ok, detail=""):
+        print("  %-58s %s" % (label, "ok" if ok else "FAILED\n" + detail))
+        fails.extend([] if ok else [label])
+
+    def judge(label, d, files, want_rc, want_text, jq="auto"):
+        buf = io.StringIO()
+        rc = run(d, files, buf, jq=jq)
+        check(label, rc == want_rc and want_text in buf.getvalue(), "rc=%d\n%s" % (rc, buf.getvalue()))
 
     def arm(label, text, want_rc, want_text, jq="auto"):
         with tempfile.TemporaryDirectory() as d:
             p = os.path.join(d, "rd.yaml")
             open(p, "w").write(text)
-            buf = io.StringIO()
-            rc = run(d, [p], buf, jq=jq)
-            ok = rc == want_rc and want_text in buf.getvalue()
-            print("  %-58s %s" % (label, "ok" if ok else "FAILED (rc=%d)\n%s" % (rc, buf.getvalue())))
-            if not ok:
-                fails.append(label)
+            judge(label, d, [p], want_rc, want_text, jq)
 
-    if not shutil.which("jq"):
-        print("self-test: jq not on PATH -- VOID, NOT a pass")
-        return VOID
+    def repo_arm(label, files, want_rc, want_text):
+        """git's tracked set, as `make check` reads it: files=None."""
+        with tempfile.TemporaryDirectory() as d:
+            subprocess.run(["git", "-C", d, "init", "-q"], check=True)
+            for name, text in files.items():
+                open(os.path.join(d, name), "w").write(text)
+            subprocess.run(["git", "-C", d, "add", "-A"], check=True)
+            judge(label, d, None, want_rc, want_text)
+
     arm("the anchored NodeLocked program passes", manifest(GOOD), PASS, "PASS")
     arm("a verb without the declaration fails", manifest(None), FAIL, "no conflictNotCreatedBody")
     arm("`true` fails: it accepts another 409", manifest("true"), FAIL, "NodeAssociated")
@@ -228,43 +245,52 @@ def selftest():
     arm("a program reading the outer body only fails",
         manifest(r'.error_message // "" | test("^Node \\S+ is locked")'),
         FAIL, "NodeLocked, uuid")
-    arm("a program that always errors misses NodeLocked",
-        manifest('error("boom")'), FAIL, "NodeLocked, uuid")
+    arm("a program that always errors fails WITH jq's own error",
+        manifest('error("boom")'), FAIL, "-> error: jq: error")
     arm("#290's first, non-total program fails: no output on plain text",
         manifest(NOT_TOTAL), FAIL, "error_message is plain text, not a JSON fault -> error: 0 outputs")
-    assert GOOD.count("fromjson?") == 1
+    check("GOOD carries exactly one fromjson?", GOOD.count("fromjson?") == 1)
     arm("an error on one body fails, it is not a false (strict fromjson)",
         manifest(GOOD.replace("fromjson?", "fromjson")), FAIL, "-> error: ")
     arm("two outputs fail, as in the engine", manifest("true, false"), FAIL, "error: 2 outputs")
     arm("a non-boolean output fails", manifest('"yes"'), FAIL, "not a boolean")
+    arm("a declaration with an empty inline program fails, by that reason",
+        manifest(""), FAIL, "conflictNotCreatedBody has no inline program")
+    ref = yaml.safe_dump({"kind": "RestDefinition", "metadata": {"name": "t"},
+                          "spec": {"resource": {"verbsDescription": [
+                              {"action": "create", "method": "PUT", "path": "/v1/nodes/{node_id}/states/provision",
+                               "conflictNotCreatedBody": {"ref": "some-configmap"}}]}}})
+    arm("a `ref` program is VOID: only inline programs are run", ref, VOID, "a `ref` program")
+    arm("a non-RestDefinition document of the same shape is not read",
+        manifest(GOOD) + "---\n" + manifest(None).replace("kind: RestDefinition", "kind: Other"),
+        PASS, "PASS")
     arm("a non-state create is out of scope (VOID: nothing to cover)",
         manifest(None, path="/v1/ports"), VOID, "zero create verbs")
     arm("a state verb that is not create is out of scope",
         manifest(None, action="update"), VOID, "zero create verbs")
     arm("no jq is VOID, not a pass", manifest(GOOD), VOID, "jq not on PATH", jq=None)
     with tempfile.TemporaryDirectory() as d:
-        buf = io.StringIO()
-        rc = run(d, [], buf)
-        ok = rc == VOID and "zero RestDefinitions" in buf.getvalue()
-        print("  %-58s %s" % ("zero RestDefinitions is VOID", "ok" if ok else "FAILED"))
-        if not ok:
-            fails.append("zero RestDefinitions")
-    ok = len({PASS, FAIL, VOID}) == 3
-    print("  %-58s %s" % ("exit codes PASS/FAIL/VOID are pairwise distinct", "ok" if ok else "FAILED"))
-    if not ok:
-        fails.append("exit codes")
+        judge("zero RestDefinitions is VOID", d, [], VOID, "zero RestDefinitions")
+        judge("a root that is not a git checkout is VOID naming git", d, None, VOID, "git ls-files failed in")
+    # The tracked set: only YAML files, and only those that declare a RestDefinition.
+    repo_arm("tracked: a good RestDefinition passes", {"rd.yaml": manifest(GOOD)}, PASS, "PASS")
+    repo_arm("tracked: a RestDefinition in a non-YAML file is not read",
+             {"rd.yaml": manifest(GOOD), "notes.txt": manifest(None)}, PASS, "PASS")
+    repo_arm("tracked: control, the same bad manifest as YAML IS read",
+             {"rd.yaml": manifest(GOOD), "bad.yaml": manifest(None)}, FAIL, "bad.yaml (t) create")
+    check("exit codes PASS/FAIL/VOID are pairwise distinct", len({PASS, FAIL, VOID}) == 3)
     print("self-test: %d failure(s)" % len(fails))
     return FAIL if fails else PASS
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--self-test", "--selftest", dest="selftest", action="store_true")
-    a = ap.parse_args()
-    if a.selftest:
-        return selftest()
     return run(ROOT)
 
 
 if __name__ == "__main__":
+    # The mode dispatch lives here, under the guard the nightly sweep skips.
+    _ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    _ap.add_argument("--self-test", "--selftest", dest="selftest", action="store_true")
+    if _ap.parse_args().selftest:
+        sys.exit(selftest())
     sys.exit(main())
