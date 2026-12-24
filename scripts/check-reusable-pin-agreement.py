@@ -262,12 +262,24 @@ def _plant(td, files):
 def self_test():
     cases, failures = 0, 0
 
+    # Counted expressions, not `if`s: the nightly sweep mutates every `if`, and a harness
+    # `if` is a survivor no arm can kill (a mutant that hides failures passes on a clean run).
     def check(label, cond):
         nonlocal cases, failures
         cases += 1
-        if not cond:
-            failures += 1
-            print("  FAIL case: %s" % label)
+        failures += 0 if cond else 1
+        _ = None if cond else print("  FAIL case: %s" % label)
+
+    def drive(result):
+        """report() for real, its stdout and stderr captured: -> (rc, printed)."""
+        _out, _err = sys.stdout, sys.stderr
+        sys.stdout = sys.stderr = io.StringIO()
+        try:
+            rc = report(*result)
+            printed = sys.stdout.getvalue()
+        finally:
+            sys.stdout, sys.stderr = _out, _err
+        return rc, printed
 
     SHA_A = "a" * 40
     SHA_B = "b" * 40
@@ -344,21 +356,24 @@ def self_test():
     # --- VOID: no workflows directory. ---
     with tempfile.TemporaryDirectory() as td:
         f, _, _, _, void = scan(td)
-        check("no workflows dir is VOID", void is not None and not f)
+        check("no workflows dir is VOID, for that reason",
+              (void or "").startswith("no %s directory" % WF_SUBDIR) and not f)
 
     # --- VOID: workflow files, but nothing sha-pinned (this repo before sha pinning). ---
     with tempfile.TemporaryDirectory() as td:
         f, _, _, _, void = scan(_plant(td, {
             "a.yaml": "    uses: krateo-platformops/.github/.github/workflows/x.yaml@2.0.0",
         }))
-        check("tag-pinned only is VOID, not a pass", void is not None and not f)
+        check("tag-pinned only is VOID, not a pass, for that reason",
+              (void or "").startswith("no sha-pinned reusable-workflow call in 1 workflow file") and not f)
 
     # --- VOID: one pin has nobody to disagree with. ---
     with tempfile.TemporaryDirectory() as td:
         f, _, _, _, void = scan(_plant(td, {
             "a.yaml": "    uses: o/r/.github/workflows/x.yaml@%s # 1.0.0" % SHA_A,
         }))
-        check("a single pin is VOID, not a pass", void is not None and not f)
+        check("a single pin is VOID, not a pass, for that reason",
+              (void or "").startswith("every slug is referenced exactly once") and not f)
 
     # --- VOID: every file unreadable. ---
     with tempfile.TemporaryDirectory() as td:
@@ -367,21 +382,37 @@ def self_test():
         with open(os.path.join(d, "a.yaml"), "wb") as fh:
             fh.write(b"\xff\xfe\x00bad")
         f, _, _, nu, void = scan(td)
-        check("all-undecodable is VOID", void is not None and nu == 1 and not f)
+        check("all-undecodable is VOID, for that reason",
+              void == "every workflow file failed to decode" and nu == 1 and not f)
 
     # --- VOID ordering: a VOID must not print a pass verdict. report() is called for
     # real here, so its output is captured: a passing self-test that prints "VOID:" reads
     # as a failure, and a check whose green looks red teaches people to ignore it.
     with tempfile.TemporaryDirectory() as td:
-        _out, _err = sys.stdout, sys.stderr
-        sys.stdout = sys.stderr = io.StringIO()
-        try:
-            rc = report(*scan(td))
-            printed = sys.stdout.getvalue()
-        finally:
-            sys.stdout, sys.stderr = _out, _err
+        rc, printed = drive(scan(td))
         check("VOID exits 2, distinct from FAIL(1) and PASS(0)", rc == 2)
-        check("a VOID prints no pass verdict", "ok:" not in printed)
+        check("a VOID prints no pass verdict", "ok:" not in printed and "VOID: " in printed)
+
+    # --- report(), the two verdicts a reader acts on, each by what it prints. ---
+    with tempfile.TemporaryDirectory() as td:
+        rc, printed = drive(scan(_plant(td, dict(A19B488))))
+        check("a finding exits 1", rc == 1)
+        check("a finding prints its FAIL lines and the remedy",
+              printed.count("FAIL SPLIT-SHA ") == 4 and "Move every caller" in printed and "ok:" not in printed)
+    with tempfile.TemporaryDirectory() as td:
+        root = _plant(td, {
+            "a.yaml": "    uses: o/r/.github/workflows/x.yaml@%s # 1.0.0" % SHA_A,
+            "b.yaml": "    uses: o/r/.github/workflows/y.yaml@%s # 1.0.0" % SHA_A,
+        })
+        rc, printed = drive(scan(root))
+        check("agreement exits 0 with the ok line and no undecodable line",
+              rc == 0 and "ok: 2 sha-pinned reusable call(s) in 2 workflow file(s)" in printed
+              and "could not be decoded" not in printed)
+        with open(os.path.join(root, WF_SUBDIR, "c.yaml"), "wb") as fh:
+            fh.write(b"\xff\xfe\x00bad")
+        rc, printed = drive(scan(root))
+        check("a pass with an undecodable file SAYS so",
+              rc == 0 and "1 workflow file(s) could not be decoded and were not read" in printed)
 
     # --- SELF: this repository's own run is not vacuous. ---
     f, pins, nf, nu, void = scan(REPO)
@@ -393,20 +424,20 @@ def self_test():
 
 
 def main():
-    args = sys.argv[1:]
-    # MODE FLAGS: both spellings, anything else REFUSED. A bare membership test silently
-    # runs the other mode on a typo and exits 0; see scripts/check-screen-flags.py.
-    _ALLOWED = {"--self-test", "--selftest"}
-    _unknown = [a for a in args if a not in _ALLOWED]
-    if _unknown:
-        sys.stderr.write("usage: %s [--self-test|--selftest]\n" % sys.argv[0])
-        sys.stderr.write("refusing unrecognised argument(s): %s\n" % " ".join(_unknown))
-        return 64
-    _WANT_SELFTEST = bool(_ALLOWED & set(args))
-    if _WANT_SELFTEST:
-        return self_test()
     return report(*scan(REPO))
 
 
 if __name__ == "__main__":
+    # MODE FLAGS: both spellings, anything else REFUSED. A bare membership test silently
+    # runs the other mode on a typo and exits 0; see scripts/check-screen-flags.py. Parsed
+    # here, under the guard the nightly sweep skips.
+    _ALLOWED = {"--self-test", "--selftest"}
+    _unknown = [a for a in sys.argv[1:] if a not in _ALLOWED]
+    if _unknown:
+        sys.stderr.write("usage: %s [--self-test|--selftest]\n" % sys.argv[0])
+        sys.stderr.write("refusing unrecognised argument(s): %s\n" % " ".join(_unknown))
+        sys.exit(64)
+    _WANT_SELFTEST = bool(_ALLOWED & set(sys.argv[1:]))
+    if _WANT_SELFTEST:
+        sys.exit(self_test())
     sys.exit(main())
