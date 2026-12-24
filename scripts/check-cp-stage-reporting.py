@@ -318,30 +318,42 @@ def run(chart_dir=CHART):
 
 
 def selftest():
+    """Counted expressions, not `if`s: the nightly sweep mutates every `if`, and a harness `if`
+    is a survivor no arm can kill (a mutant that hides failures passes on a clean run)."""
+    import io
+    import types
     ha, man = render(HA_SETS), render(MANIFEST_SETS)
     cp, ps = "/etc/kubernetes/cp-init.sh", "/etc/kubernetes/publish-stage.sh"
     bad = []
+
+    def check(label, ok, detail=""):
+        print("  %-64s %s" % (label, "ok" if ok else "FAILED\n" + detail))
+        bad.extend([] if ok else [label])
+
+    def dead(label):
+        raise SystemExit("self-test: mutant %r applies to nothing" % label)
 
     def arm(label, mutate_cp=None, mutate_ps=None, want=FAIL, msg=None):
         hits = [0]
 
         def apply(files, mut, key):
             g = dict(files)
-            if mut:
-                hits[0] += g[key].count(mut[0])
-                g[key] = g[key].replace(*mut)
+            hits[0] += g[key].count(mut[0]) if mut else 0
+            g[key] = g[key].replace(*mut) if mut else g[key]
             return g
         h = apply(apply(ha, mutate_cp, cp), mutate_ps, ps)
         m = apply(man, mutate_cp, cp)
-        if (mutate_cp or mutate_ps) and not hits[0]:
-            raise SystemExit("self-test: mutant %r applies to nothing" % label)
-        import io
+        _ = hits[0] or not (mutate_cp or mutate_ps) or dead(label)
         buf = io.StringIO()
         rc = verdict(lambda: findings(h, m), out=buf)
-        ok = rc == want and (msg is None or msg in buf.getvalue())
-        print("  %-64s %s" % (label, "ok" if ok else "FAILED (rc=%d)\n%s" % (rc, buf.getvalue())))
-        if not ok:
-            bad.append(label)
+        check(label, rc == want and (msg is None or msg in buf.getvalue()), "rc=%d\n%s" % (rc, buf.getvalue()))
+
+    def voids(label, fn, want):
+        try:
+            fn()
+            check(label, False, "no Void raised")
+        except Void as e:
+            check(label, want in str(e), "reason %r" % (str(e),))
 
     arm("the shipped scripts pass", want=PASS)
     arm("no EXIT trap: a failed download publishes nothing",
@@ -355,33 +367,70 @@ def selftest():
         ("  CP_REPORTED=yes\n", ""), msg="overwrote the CNI reason")
     arm("the reason is dropped from the attempt marker",
         ('failed:$(grep', 'failed$(true'), msg="does not carry the tool's last line")
+    arm("the final marker after twelve failures is renamed",
+        ('"cni-failed-12-attempts:', '"cni-gave-up:'), msg="the last marker after twelve failures is")
+    arm("no success marker after the retries succeed",
+        ("stage cilium-installed", "stage cilium-up"), msg="cilium: fail-twice-then-succeed gave")
+    arm("the failure is reported at a line that is not the download",
+        ("stage cni-install-start\n", "stage cni-install-start\nfalse\n"), msg="which is not the download")
     arm("an unbounded helm download",
         ("--max-time 300", ""), msg="no --max-time")
     arm("an unbounded helm repo update",
         ("timeout 300 helm repo update", "helm repo update"), msg="`helm repo update` is not bounded")
+    trap = next(l for l in ha[cp].split("\n") if l.startswith("trap 'rc=$?") and l.endswith(" EXIT"))
+    arm("the failure trap is not on EXIT", (trap, trap[:-len("EXIT")] + "HUP"),
+        msg="has no EXIT trap publishing failed-after-")
+    arm("no `stage cp-init-done` is a FINDING, not a VOID",
+        ("stage cp-init-done", "stage cp-init-finished"), msg="has no `stage cp-init-done`")
     arm("no marker reduction in publish-stage.sh",
         mutate_ps=("STAGE=$(printf '%s' \"${1:-unknown}\" | LC_ALL=C tr -c 'A-Za-z0-9._:/=+-' '_' | cut -c1-200)",
                    'STAGE="${1:-unknown}"'), msg="is not valid JSON")
-    ok = len({PASS, FAIL, VOID}) == 3
-    print("  %-64s %s" % ("exit codes PASS/FAIL/VOID are pairwise distinct", "ok" if ok else "FAILED"))
-    if not ok:
-        bad.append("exit codes")
+    arm("a different reduction (100 bytes) is caught by value",
+        mutate_ps=("cut -c1-200)", "cut -c1-100)"), msg="published as")
+    arm("publish-stage.sh that sends no PATCH body",
+        mutate_ps=('-d "[{\\"op\\"', '--data-raw "[{\\"op\\"'), msg="no PATCH sent for")
+
+    # VOID paths, each by its reason.
+    voids("a render without cp-init.sh is VOID", lambda: findings({}, man), "rendered cpUserData has no ")
+    voids("sub() that matches nothing is VOID", lambda: sub("abc", "x", "y"), "matched 0 times")
+    voids("sub() with the wrong count is VOID", lambda: sub("aa", "a", "b", 1), "matched 2 times")
+    _which, _run = shutil.which, subprocess.run
+    shutil.which = lambda name, *a, **k: None
+    try:
+        voids("no bash on PATH is VOID", bash, "bash is not on PATH")
+        voids("no helm on PATH is VOID", lambda: render(HA_SETS), "helm is not on PATH")
+    finally:
+        shutil.which = _which
+    subprocess.run = lambda *a, **k: types.SimpleNamespace(returncode=0, stdout="3\n", stderr="")
+    try:
+        voids("bash 3 is VOID (the blades run bash 5)", bash, "bash on PATH is 3")
+    finally:
+        subprocess.run = _run
+    import tempfile as _tf
+    with _tf.TemporaryDirectory() as td:
+        broken = os.path.join(td, "chart")
+        shutil.copytree(CHART, broken)
+        with open(os.path.join(broken, "templates", "zz-planted-fail.yaml"), "w") as f:
+            f.write('{{ fail "planted render failure" }}\n')
+        voids("a chart that fails to render is VOID naming helm", lambda: render(HA_SETS, broken),
+              "helm template failed")
+    check("exit codes PASS/FAIL/VOID are pairwise distinct", len({PASS, FAIL, VOID}) == 3)
     print("self-test: %d failure(s)" % len(bad))
     return FAIL if bad else PASS
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--self-test", "--selftest", dest="selftest", action="store_true")
-    a = ap.parse_args()
-    if a.selftest:
-        try:
-            return selftest()
-        except Void as e:
-            print("self-test VOID (exit %d): %s -- NOT a pass" % (VOID, e))
-            return VOID
     return run()
 
 
 if __name__ == "__main__":
+    # The mode dispatch lives here, under the guard the nightly sweep skips.
+    _ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    _ap.add_argument("--self-test", "--selftest", dest="selftest", action="store_true")
+    if _ap.parse_args().selftest:
+        try:
+            sys.exit(selftest())
+        except Void as e:
+            print("self-test VOID (exit %d): %s -- NOT a pass" % (VOID, e))
+            sys.exit(VOID)
     sys.exit(main())
