@@ -97,7 +97,10 @@ def run(root, out):
     reachable = 0
     bad = []
     for f in screens:
-        pat = re.compile(r"(?<![A-Za-z0-9_.-])(?:scripts/)?" + re.escape(f) + r"(?![A-Za-z0-9_-])")
+        # `.` is excluded on BOTH sides: a name with a dotted suffix (check-b.py.bak, .orig,
+        # .rej) is a different file and must not wire check-b.py. TARGET_RE above keeps `.`
+        # on purpose: it matches Makefile target NAMES, where a dot is legal (foo.o:).
+        pat = re.compile(r"(?<![A-Za-z0-9_.-])(?:scripts/)?" + re.escape(f) + r"(?![A-Za-z0-9_.-])")
         if pat.search(text):
             referenced += 1
         owners = sorted(t for t, body in targets.items() if any(pat.search(l) for l in body))
