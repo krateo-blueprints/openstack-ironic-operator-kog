@@ -178,11 +178,10 @@ def selftest():
 
     # control: the keys are really retired in every chart schema
     for key, _, _ in RETIRED:
-        hit = []
-        for d in sorted(os.listdir(os.path.join(REPO, "charts"))):
-            s = os.path.join(REPO, "charts", d, "values.schema.json")
-            if os.path.isfile(s) and re.search(r'"%s"\s*:' % key, open(s, encoding="utf-8").read()):
-                hit.append(d)
+        schemas = [(d, os.path.join(REPO, "charts", d, "values.schema.json"))
+                   for d in sorted(os.listdir(os.path.join(REPO, "charts")))]
+        hit = [d for d, s in schemas
+               if os.path.isfile(s) and re.search(r'"%s"\s*:' % key, open(s, encoding="utf-8").read())]
         # serviceAccountName is retired for managementCluster only; no chart schema declares it either
         case("schema control: %s is absent from every chart schema" % key, not hit, "declared in %s" % hit)
 
@@ -205,11 +204,12 @@ def selftest():
     # the same, read live from history: the whole pre-#218 file, not my transcription of it
     import subprocess
     g = subprocess.run(["git", "-C", REPO, "show", "c2d697c^:docs/USER-GUIDE.md"], capture_output=True, text=True)
-    if g.returncode == 0:
-        gf = [x for x in fails_for(g.stdout, "docs/USER-GUIDE.md") if "`apiUrl`" in x]
-        case("git show c2d697c^:docs/USER-GUIDE.md: the 3 live apiUrl instructions FAIL (line 584 is a death notice and passes)", len(gf) == 3, "%d: %s" % (len(gf), gf))
-    else:
-        print("note: c2d697c^ not in this clone (shallow?); the git-history arm did NOT run -- not counted as a pass")
+    # Expressions, not an `if`: a clone without that commit (shallow) skips the arm and SAYS
+    # so; the arm is not counted then, so the total moves and the skip is visible.
+    gf = [x for x in fails_for(g.stdout, "docs/USER-GUIDE.md") if "`apiUrl`" in x] if g.returncode == 0 else None
+    _ = (case("git show c2d697c^:docs/USER-GUIDE.md: the 3 live apiUrl instructions FAIL (line 584 is a death notice and passes)",
+              len(gf) == 3, "%d: %s" % (len(gf), gf)) if gf is not None else
+         print("note: c2d697c^ not in this clone (shallow?); the git-history arm did NOT run -- not counted as a pass"))
     real2 = "- CP cloud-init reaching `managementCluster.apiUrl` for the publish\n"
     case("REAL #218 text (line 1097) FAILS", len(fails_for(real2)) == 1)
     # mutants of a passing notice
@@ -274,6 +274,14 @@ def selftest():
         case("control: a bad line in an ORDINARY subdir FAILS",
              any(f.startswith("sub/docs/guide.md:") for f in fl3), str(fl3[:2]))
         case("control: nothing pruned yet", pruned3 == [], str(pruned3))
+        # SKIP_DIRS, both directions: the same line under node_modules/ is never read, and
+        # is not reported as a pruned checkout either (it has no .git).
+        os.makedirs(os.path.join(td, "node_modules", "docs"))
+        open(os.path.join(td, "node_modules", "docs", "guide.md"), "w").write(bad)
+        _, _, _, flsk, _, prsk = run(td)
+        case("SKIP_DIRS: a bad line under node_modules/ is not read",
+             not any(f.startswith("node_modules/") for f in flsk) and any(f.startswith("sub/docs/guide.md:") for f in flsk), str(flsk[:3]))
+        case("SKIP_DIRS: a skipped dir is not reported as a pruned checkout", prsk == [], str(prsk))
         open(os.path.join(td, "sub", ".git"), "w").write("gitdir: /elsewhere/.git/worktrees/x\n")
         _, _, pf, fl4, _, pruned4 = run(td)
         case("a .git FILE (worktree) prunes the dir: the same line no longer FAILS",
@@ -285,6 +293,31 @@ def selftest():
         _, _, _, fl5, _, pruned5 = run(td)
         case("a .git DIRECTORY (clone/submodule) prunes it too",
              not any(f.startswith("sub/docs/guide.md:") for f in fl5) and pruned5 == ["sub"], str(pruned5))
+    # main(): what the reader sees, for a pass, a finding with a pruned checkout, and a VOID
+    import contextlib
+    import io
+
+    def drive(root):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = main(root)
+        return rc, buf.getvalue()
+    with tempfile.TemporaryDirectory() as td:
+        os.makedirs(os.path.join(td, "docs"))
+        open(os.path.join(td, "Makefile"), "w").write("all:\n")
+        open(os.path.join(td, "docs", "a.md"), "w").write("`apiUrl` was removed in 0.13.25 and is not in the schema.\n")
+        rc, out = drive(td)
+        case("main(): a clean tree -> rc 0, the ok line, no pruned line",
+             rc == 0 and "ok: every mention of a retired key carries its removal marker" in out and "pruned" not in out, repr(out))
+        os.makedirs(os.path.join(td, "sub", ".git"))
+        open(os.path.join(td, "docs", "b.md"), "w").write("set `apiUrl` to your endpoint\n")
+        rc, out = drive(td)
+        case("main(): a finding -> rc 1, the FAIL line and the remedy",
+             rc == 1 and "FAIL: docs/b.md:1:" in out and "A retired key may only be mentioned beside its removal marker" in out, repr(out))
+        case("main(): a pruned checkout is printed by name", "pruned 1 nested checkout(s)" in out and ": sub" in out, repr(out))
+    with tempfile.TemporaryDirectory() as td:
+        rc, out = drive(td)
+        case("main(): VOID -> rc 2, never a pass", rc == 2 and "VOID:" in out and "this is NOT a pass" in out, repr(out))
     # VOID is distinct from PASS and FAIL
     with tempfile.TemporaryDirectory() as td:
         try:
@@ -303,18 +336,13 @@ def selftest():
     return ok == n
 
 
-_WANT_SELFTEST = False
-
-
-def main(argv):
-    if _WANT_SELFTEST:
-        return 0 if selftest() else 1
+def main(root=REPO):
     try:
-        scanned, mentions, per_file, fails, used, pruned = run(REPO)
+        scanned, mentions, per_file, fails, used, pruned = run(root)
     except Void as e:
         print("VOID: %s (this is NOT a pass)" % e)
         return 2
-    skipped_files = [p for p in walk(REPO)[0] if p.startswith("manifests/") and p.endswith(".yaml")
+    skipped_files = [p for p in walk(root)[0] if p.startswith("manifests/") and p.endswith(".yaml")
                      and skipped(p, "serviceAccountName")]
     print("scanned %d files, %d mentions of %d retired keys, window +/-%d lines"
           % (scanned, mentions, len(RETIRED), WINDOW))
@@ -342,4 +370,6 @@ if __name__ == "__main__":
         sys.stderr.write("refusing unrecognised argument(s): %s\n" % " ".join(_unknown))
         sys.exit(64)
     _WANT_SELFTEST = bool(_ALLOWED & set(sys.argv[1:]))
-    sys.exit(main([]))
+    if _WANT_SELFTEST:
+        sys.exit(0 if selftest() else 1)
+    sys.exit(main())
