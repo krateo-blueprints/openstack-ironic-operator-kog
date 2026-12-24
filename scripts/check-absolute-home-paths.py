@@ -128,30 +128,37 @@ def _git_repo(d, files):
 
 
 def self_test():
-    """Plant a case for every branch and assert each one fires. Counted, never asserted
-    by eye: an arm that stops running is invisible unless the reported total moves."""
-    cases, failures = [], []
+    """Plant a case for every branch and assert each one fires, by its reason and not only its
+    exit code. Assertions are counted expressions, never `if` statements: the nightly sweep
+    (scripts/sweep-uncovered-rules.py) mutates every `if`, and an `if` in the harness is a
+    survivor no arm can kill -- a mutant that hides a failure passes on a clean run."""
+    n = bad = 0
 
-    def case(label, files, want_rc, want_rules=()):
-        cases.append(label)
+    def check(label, ok, detail=""):
+        nonlocal n, bad
+        n += 1
+        bad += 0 if ok else 1
+        print("  %s %s%s" % ("ok  " if ok else "FAIL", label, "" if ok else "  " + detail))
+
+    def judge(label, result, want_rc, want_rules=(), want_void=None):
+        findings, _n, _u, void = result
+        rc = report(*result)
+        got = tuple(sorted(f[2] for f in findings))
+        check(label + ": rc %d" % want_rc, rc == want_rc, "rc=%d (findings=%r void=%r)" % (rc, findings, void))
+        check(label + ": rules", got == tuple(sorted(want_rules)), "rules=%r want %r" % (got, tuple(sorted(want_rules))))
+        check(label + ": void reason", void is None if want_void is None else (void or "").startswith(want_void),
+              "void=%r want %r" % (void, want_void))
+        return findings
+
+    def case(label, files, want_rc, want_rules=(), want_void=None):
         with tempfile.TemporaryDirectory() as d:
             _git_repo(d, files)
-            findings, n, undec, void = scan(d)
-            rc = report(findings, n, undec, void)
-            if rc != want_rc:
-                failures.append("%s: rc=%d want %d (findings=%r void=%r)"
-                                % (label, rc, want_rc, findings, void))
-            got = tuple(sorted(f[2] for f in findings))
-            if tuple(sorted(want_rules)) != got:
-                failures.append("%s: rules=%r want %r" % (label, got, tuple(sorted(want_rules))))
-            return findings
+            return judge(label, scan(d), want_rc, want_rules, want_void)
 
     # POSITIVE CONTROLS -- each must FAIL, and for the stated rule.
     f = case("mac home", {"a.py": 'REPO = "' + MAC_HOME + 'alice/' + PROJECT + '"\n'}, 1, ["MAC-HOME"])
-    cases.append("mac home reports the line")
-    if not f or f[0][1] != 1:
-        failures.append("mac home: reported line %r, want 1 -- the message must be actionable"
-                        % (f[0][1] if f else None,))
+    check("mac home reports line 1 -- the message must be actionable", bool(f) and f[0][1] == 1,
+          "line %r" % (f[0][1] if f else None,))
     case("linux checkout", {"b.sh": 'cd /home/bob/src/' + PROJECT + ' || exit 1\n'}, 1, ["CHECKOUT"])
     case("both at once", {"a.py": MAC_HOME + "a/x\n", "b.sh": "/home/b/" + PROJECT + "\n"},
          1, ["MAC-HOME", "CHECKOUT"])
@@ -162,48 +169,55 @@ def self_test():
                                      'X="$HOME/x"\nexport PATH=/usr/local/bin\n'}, 0)
     case("project name without a path", {"README.md": "github.com/krateo-blueprints/" + PROJECT + "-kog\n"}, 0)
 
-    # VOID CONTROLS -- and VOID must differ from FAIL, not merely from PASS.
-    case("empty population", {}, 2)
-    case("all undecodable", {"img.png": b"\x89PNG\r\n\x1a\n\xff\xfe\x00"}, 2)
-    cases.append("not a git repo")
+    # VOID CONTROLS -- VOID must differ from FAIL, and each VOID must say WHICH cause it saw.
+    case("empty population", {}, 2, want_void="git ls-files returned nothing in ")
+    case("all undecodable", {"img.png": b"\x89PNG\r\n\x1a\n\xff\xfe\x00"}, 2,
+         want_void="every one of 1 tracked files failed to decode")
     with tempfile.TemporaryDirectory() as d:
         _plant(d, "a.py", MAC_HOME + "x\n")
-        if report(*scan(d)) != 2:
-            failures.append("not a git repo: want rc 2 -- a findable hit outside git must not pass")
+        judge("not a git repo (a findable hit outside git must not pass)", scan(d), 2,
+              want_void="git ls-files failed in ")
+    _run = subprocess.run
+
+    def _no_git(*_a, **_k):
+        raise FileNotFoundError("git")
+    subprocess.run = _no_git
+    try:
+        missing = scan(REPO)
+    finally:
+        subprocess.run = _run
+    judge("git missing", missing, 2, want_void="git not found")
 
     # This file must be INSIDE its own population and clean: a detector exempted from its
     # own scan cannot fail where it guards.
-    cases.append("self is where the scan looks")
-    if not os.path.exists(os.path.join(REPO, "scripts", os.path.basename(__file__))):
-        failures.append("self: this screen is not where the scan will look for it")
-    cases.append("self spells no needle")
+    check("self is where the scan looks",
+          os.path.exists(os.path.join(REPO, "scripts", os.path.basename(__file__))),
+          "this screen is not where the scan will look for it")
     with open(os.path.abspath(__file__), "r") as fh:
         src = fh.read()
-    if MAC_HOME in src or CHECKOUT_RE.search(src):
-        failures.append("self: this screen contains a needle it would flag; assemble it, do not spell it")
+    check("self spells no needle", not (MAC_HOME in src or CHECKOUT_RE.search(src)),
+          "this screen contains a needle it would flag; assemble it, do not spell it")
 
-    for f in failures:
-        print("SELF-TEST FAIL: " + f)
-    print("  self-test: %d cases, %d failure(s)" % (len(cases), len(failures)))
-    return 1 if failures else 0
+    print("SELF-TEST FAILED" if bad else "SELF-TEST: %d/%d assertions passed" % (n, n))
+    return 1 if bad else 0
 
 
 def main():
-    args = sys.argv[1:]
-    # MODE FLAGS: both spellings, anything else REFUSED. A bare membership test silently
-    # runs the other mode on a typo and exits 0; see scripts/check-screen-flags.py for the
-    # two false conclusions that produced.
-    _ALLOWED = {"--self-test", "--selftest"}
-    _unknown = [a for a in args if a not in _ALLOWED]
-    if _unknown:
-        sys.stderr.write("usage: %s [--self-test|--selftest]\n" % sys.argv[0])
-        sys.stderr.write("refusing unrecognised argument(s): %s\n" % " ".join(_unknown))
-        return 64
-    _WANT_SELFTEST = bool(_ALLOWED & set(args))
-    if _WANT_SELFTEST:
-        return self_test()
     return report(*scan(REPO))
 
 
 if __name__ == "__main__":
+    # MODE FLAGS: both spellings, anything else REFUSED. A bare membership test silently
+    # runs the other mode on a typo and exits 0; see scripts/check-screen-flags.py for the
+    # two false conclusions that produced. Parsed here, under the guard the nightly sweep
+    # skips, so the flag handling is not counted as an unarmed rule.
+    _ALLOWED = {"--self-test", "--selftest"}
+    _unknown = [a for a in sys.argv[1:] if a not in _ALLOWED]
+    if _unknown:
+        sys.stderr.write("usage: %s [--self-test|--selftest]\n" % sys.argv[0])
+        sys.stderr.write("refusing unrecognised argument(s): %s\n" % " ".join(_unknown))
+        sys.exit(64)
+    _WANT_SELFTEST = bool(_ALLOWED & set(sys.argv[1:]))
+    if _WANT_SELFTEST:
+        sys.exit(self_test())
     sys.exit(main())
