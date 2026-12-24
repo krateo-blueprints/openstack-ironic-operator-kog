@@ -887,7 +887,8 @@ check-worker-node-ip:   # the worker's node-ip must honour the subnet mask the b
 check-undeploy-blocked-marker:   # undeploy=true with an empty state lookup must render a marker (#253)
 	# helm `lookup` is empty with no cluster, so plain `helm template` renders the condition.
 	# Asserts the marker by exact text, its ABSENCE when undeploy is false or detached, and
-	# that the marker drives no NodeProvision.
+	# that the marker drives no NodeProvision. The self-test drives every rule with planted renders.
+	@python3 -I scripts/check-undeploy-blocked-marker.py --self-test
 	python3 -I scripts/check-undeploy-blocked-marker.py
 
 check-publisher-keys:   # the publisher/receiver contract's key table must equal what the publishers send
