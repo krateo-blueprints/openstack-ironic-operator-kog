@@ -253,13 +253,38 @@ def run():
     return 0
 
 
-def selftest():
+def _selftest_arms():
     cases, failures = [], []
 
     def case(name, ok):
         cases.append((name, ok))
         if not ok:
             failures.append(name)
+
+    # #233: named arms for guards whose removal used to show only as a crash. Each prints
+    # its FAIL at once, because a later arm may crash before the summary is printed.
+    def named(label, fn, want_void=None):
+        try:
+            got = fn()
+            ok, why = (False, "returned %r, no Void" % (got,)) if want_void else (got, "")
+        except Void as e:
+            ok = bool(want_void) and str(e).startswith(want_void)
+            why = "" if ok else "Void with another reason: %s" % e
+        except Exception as e:  # noqa: BLE001
+            ok, why = False, "raised %s: %s" % (type(e).__name__, e)
+        if not ok:
+            print("  FAIL %s (%s)" % (label, why))
+        case(label, ok)
+
+    named("only HEAD's tag -> Void, not an IndexError",
+          lambda: pick_tag(["0.3.9"], {"0.3.9": "aaa"}.get, "aaa"),
+          want_void="every tag in this repository points at HEAD")
+    named("is_published(None) -> False, not a TypeError", lambda: is_published(None) is False)
+    if shutil.which("helm"):
+        _nochart = tempfile.mkdtemp(prefix="vm-nochart-")
+        named("helm package failing -> Void, not a missing-tgz crash",
+              lambda: package_members(_nochart), want_void="helm package failed for ")
+        shutil.rmtree(_nochart, ignore_errors=True)
 
     V = {"a": "1.0.0", "b": "2.0.0", "c": "3.0.0"}
 
@@ -466,6 +491,9 @@ def selftest():
                 rc = run()
             except Void as e:
                 return -1, ["VOID: %s" % e]
+            except Exception as e:  # noqa: BLE001 -- #233: name it, see the FAIL line
+                print("  FAIL run() raised %s: %s" % (type(e).__name__, e), file=sys.stderr)
+                return -2, ["RAISED %s: %s" % (type(e).__name__, e)]
         return rc, buf.getvalue().split("\n")
 
     def expect(name, got, want_rc, must, absent=(), emit=case):
@@ -606,6 +634,16 @@ def selftest():
     for f_ in failures:
         print("  failed: %s" % f_)
     return 1 if failures else 0
+
+
+def selftest():
+    """Run the arms; an exception an arm did not expect becomes a named FAIL line, not a
+    traceback (#233). The named arms at the top of _selftest_arms() say which rule broke."""
+    try:
+        return _selftest_arms()
+    except Exception as e:  # noqa: BLE001 -- the point is to name ANY unexpected crash
+        print("SELF-TEST FAILED: an arm raised %s: %s -- see the FAIL lines above" % (type(e).__name__, e))
+        return 1
 
 
 _WANT_SELFTEST = False

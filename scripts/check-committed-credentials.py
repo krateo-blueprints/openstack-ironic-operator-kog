@@ -291,7 +291,7 @@ def run(list_only=False, accepted=None, root=None, files=None):
     return 0
 
 
-def self_test():
+def _self_test_arms():
     # >>> credential-fixtures
     cases = [
         # (name, relpath, text, expect_findings)
@@ -342,6 +342,15 @@ def self_test():
     ]
     # <<< credential-fixtures
     fails = 0
+    # #233: a line no rule matches must yield nothing -- named, before any arm that
+    # would only crash if the `if not m: continue` guard went missing.
+    try:
+        got0 = findings_in_text("docs/X.md", "a line that no credential rule matches\n")
+        ok0, why0 = got0 == [], " (got %r)" % (got0,)
+    except Exception as e:  # noqa: BLE001
+        ok0, why0 = False, " (raised %s: %s)" % (type(e).__name__, e)
+    print("  %-42s %s" % ("a line no rule matches -> no finding", "ok" if ok0 else "FAIL" + why0))
+    fails += 0 if ok0 else 1
     for name, rel, text, expect in cases:
         got = bool(findings_in_text(rel, text))
         ok = got == expect
@@ -560,6 +569,16 @@ def self_test():
 
 
 _WANT_SELFTEST = False
+
+def self_test():
+    """Run the arms; an exception an arm did not expect becomes a named FAIL line, not a
+    traceback (#233). The named arms at the top of _self_test_arms() say which rule broke."""
+    try:
+        return _self_test_arms()
+    except Exception as e:  # noqa: BLE001 -- the point is to name ANY unexpected crash
+        print("SELF-TEST FAILED: an arm raised %s: %s -- see the FAIL lines above" % (type(e).__name__, e))
+        return 1
+
 
 if __name__ == "__main__":
     # MODE FLAGS: both spellings accepted, anything else REFUSED.
