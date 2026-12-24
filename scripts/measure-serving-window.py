@@ -125,10 +125,10 @@ def honoured(kubectl, group, version, kind, ns, field, extra):
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
-    ap.add_argument("--kubectl", required=True)
-    ap.add_argument("--crd", required=True, help="e.g. nodepowers.baremetal.ogen.krateo.io")
-    ap.add_argument("--kind", required=True, help="e.g. NodePower")
-    ap.add_argument("--field", required=True, help="the field only the NEW schema declares")
+    ap.add_argument("--kubectl")
+    ap.add_argument("--crd", help="e.g. nodepowers.baremetal.ogen.krateo.io")
+    ap.add_argument("--kind", help="e.g. NodePower")
+    ap.add_argument("--field", help="the field only the NEW schema declares")
     ap.add_argument("--namespace", default="openstack")
     ap.add_argument("--required", default="{}",
                     help="JSON of other required spec fields, so the probe validates")
@@ -146,7 +146,15 @@ def main(argv=None):
     # It matters because a one-off ~28s first sample looks exactly like a long
     # serving window, and because it is the leg that only THIS probe uses.
     ap.add_argument("--interval", type=float, default=0.0)
+    ap.add_argument("--self-test", "--selftest", dest="self_test", action="store_true",
+                    help="run the controls against a stub kubectl; needs no cluster")
     args = ap.parse_args(argv)
+    if args.self_test:
+        return self_test()
+    missing = [f"--{k}" for k in ("kubectl", "crd", "kind", "field") if not getattr(args, k)]
+    if missing:
+        print(f"  required: {' '.join(missing)}", file=sys.stderr)
+        return 64
     cp = parse_version(args.core_provider) if args.core_provider else None
     if args.core_provider and cp is None:
         print(f"  --core-provider {args.core_provider!r} is not X.Y.Z", file=sys.stderr)
@@ -283,6 +291,11 @@ def self_test():
     check("rc=0 with a measured gap", rc == 0 and "SERVING WINDOW:" in out)
     rc, out = drive("honoured", [])
     check("no --core-provider and no --seconds -> refused (64)", rc == 64 and "give --core-provider" in out)
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+        rc = main(["--crd", "x.example.io"])
+    check("missing --kubectl/--kind/--field -> refused (64)",
+          rc == 64 and "required: --kubectl --kind --field" in buf.getvalue())
     rc, out = drive("honoured", ["--core-provider", "2.13.x"])
     check("malformed --core-provider -> refused (64)", rc == 64 and "is not X.Y.Z" in out)
     rc, out = drive("honoured", ["--core-provider", "2.13.85"])
@@ -297,6 +310,4 @@ def self_test():
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] in (["--self-test"], ["--selftest"]):
-        sys.exit(self_test())
     sys.exit(main())
