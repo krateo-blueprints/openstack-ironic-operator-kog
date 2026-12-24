@@ -920,14 +920,27 @@ def _a(subj, c):
     c.has("and not counted as referenced", out, "referenced anywhere in the Makefile (files): 1")
 
 
-@arm(WIRED, "wired/pinned-defect-a-suffixed-name-wires-the-screen")
+@arm(WIRED, "wired/a-dotted-suffix-does-not-wire-the-screen")
 def _a(subj, c):
-    # PINS A DEFECT: the lookahead excludes [A-Za-z0-9_-] but not `.`, so naming
-    # `check-b.py.bak` (a backup, say) counts as running check-b.py.
-    mk = BASE_MK.replace("check-a.py", "check-a.py scripts/check-b.py.bak")
+    # #245: a backup or patch leftover is a different file. Naming it must not wire
+    # check-b.py. One arm per common suffix would test the same `.` in the lookahead,
+    # so the general case is covered by four suffixes in one recipe.
+    mk = BASE_MK.replace("check-a.py", "check-a.py scripts/check-b.py.bak scripts/check-b.py.orig "
+                                       "scripts/check-b.py.rej scripts/check-b.py.save")
     root = wired_tree(subj, mk, ["check-a.py", "check-b.py"])
     rc, out, err = wired_run(c, "suffix", root)
-    c.eq("exit (pinned: check-b.py counts as wired)", rc, 0)
+    c.eq("exit", rc, 1)
+    c.has("check-b.py is unwired", out, "FAIL NO-TARGET: scripts/check-b.py")
+    c.has("and not counted as referenced", out, "referenced anywhere in the Makefile (files): 1")
+
+
+@arm(WIRED, "wired/the-real-name-beside-a-suffixed-one-still-wires")
+def _a(subj, c):
+    # positive control for the arm above: tightening the lookahead must not break the true match
+    mk = BASE_MK.replace("check-a.py", "check-a.py scripts/check-b.py.bak scripts/check-b.py")
+    root = wired_tree(subj, mk, ["check-a.py", "check-b.py"])
+    rc, out, err = wired_run(c, "suffix and real", root)
+    c.eq("exit", rc, 0)
     c.line("verdict", out, "PASS -- 2 of 2 screens are reachable from `check:`.")
 
 
@@ -1222,9 +1235,9 @@ MUTATIONS = [
     M("W11", W_, "screen population is check-*.py", 're.fullmatch(r"check-.+\\.py", f))', 're.search(r"check-.+\\.py", f))',
       ["wired/only-check-star-py-files-are-screens"]),
     M("W12", W_, "name boundary: lookbehind", "(?<![A-Za-z0-9_.-])", "", ["wired/name-boundaries"]),
-    M("P2", W_, "PIN: a `.` suffix stops wiring the screen", "(?![A-Za-z0-9_-])", "(?![A-Za-z0-9_.-])",
-      ["wired/pinned-defect-a-suffixed-name-wires-the-screen"]),
-    M("W13", W_, "name boundary: lookahead", "(?![A-Za-z0-9_-])", "", ["wired/name-boundaries"]),
+    M("W13", W_, "name boundary: lookahead", "(?![A-Za-z0-9_.-])", "", ["wired/name-boundaries"]),
+    M("W13b", W_, "name boundary: a `.` suffix is another file (#245)", "(?![A-Za-z0-9_.-])", "(?![A-Za-z0-9_-])",
+      ["wired/a-dotted-suffix-does-not-wire-the-screen"]),
     M("W14", W_, "name is regex-escaped", "re.escape(f)", "f", ["wired/the-dot-in-a-name-is-literal"]),
     M("W15", W_, "scripts/ prefix optional", "(?:scripts/)?", "scripts/", ["wired/bare-filename-without-scripts-prefix-counts"]),
     M("W16", W_, "referenced count", "        if pat.search(text):\n            referenced += 1",

@@ -111,6 +111,12 @@ def run(root):
     return 1 if bad else 0
 
 
+def selftest_exit(fails):
+    """A failed self-test exits 1, like the other screens' self-tests, never 2: 2 is the
+    VOID code ("nothing to observe"), and a broken screen is a different fact (#231)."""
+    return 1 if fails else 0
+
+
 def self_test(root):
     import contextlib
     import io
@@ -236,11 +242,14 @@ def self_test(root):
              fixture_text="status: [unclosed\n")
     run_case("VOID: fixture has no status mapping", 2, "unreadable (no `status` mapping)",
              fixture_text="measurement: {}\n")
+    # The exit codes themselves (#231): a failed self-test and a VOID must not collapse.
+    check("a failed self-test exits 1, not the VOID code 2", selftest_exit(1) == 1)
+    check("a passing self-test exits 0", selftest_exit(0) == 0)
     if fails:
         print("SELF-TEST FAILED")
-        sys.exit(2)
-    print("SELF-TEST: %d/%d assertions passed" % (n, n))
-    sys.exit(0)
+    else:
+        print("SELF-TEST: %d/%d assertions passed" % (n, n))
+    sys.exit(selftest_exit(fails))
 
 
 _WANT_SELFTEST = False
