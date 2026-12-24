@@ -192,6 +192,7 @@ def self_test():
              rc == 2 and "no scripts/check-*.py" in t and "PASS --" not in t, t)
 
         # real repo
+        # unsorted on purpose (#247): only counted
         n_disk = len([f for f in os.listdir(os.path.join(REPO, "scripts"))
                       if re.fullmatch(r"check-.+\.py", f)])
         rc, t = go(REPO)
@@ -202,6 +203,7 @@ def self_test():
         cp = os.path.join(tmp, "copy")
         os.makedirs(os.path.join(cp, "scripts"))
         shutil.copy(os.path.join(REPO, "Makefile"), cp)
+        # unsorted on purpose (#247): copies files into a fixture tree; order-free
         for f in os.listdir(os.path.join(REPO, "scripts")):
             if re.fullmatch(r"check-.+\.py", f):
                 shutil.copy(os.path.join(REPO, "scripts", f), os.path.join(cp, "scripts", f))

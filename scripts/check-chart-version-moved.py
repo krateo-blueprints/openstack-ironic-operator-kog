@@ -115,6 +115,7 @@ def package_members(chart_dir):
     try:
         r = subprocess.run(["helm", "package", chart_dir, "-d", out],
                            capture_output=True, text=True)
+        # unsorted on purpose (#247): exactly one .tgz is required, so order cannot reach the output
         tgzs = glob.glob(os.path.join(out, "*.tgz"))
         if r.returncode != 0 or len(tgzs) != 1:
             raise Void("helm package failed for %s: %s"
@@ -397,6 +398,7 @@ def _selftest_arms():
     tmp = tempfile.mkdtemp(prefix="vm-selftest-")
     try:
         def pair(tag_files, tree_files):
+            # unsorted on purpose (#247): only counted, to name a fresh fixture dir
             return package_diff(fixture(tmp, "old%d" % len(os.listdir(tmp)), tag_files),
                                 fixture(tmp, "new%d" % len(os.listdir(tmp)), tree_files))
 

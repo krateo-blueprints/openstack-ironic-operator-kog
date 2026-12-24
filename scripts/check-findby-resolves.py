@@ -545,6 +545,7 @@ def self_test():
         # ---- rules that had NO arm (found by mutating each `if` to `if False and (...)`)
         # 9 no OAS documents at all
         m, o = fresh("noas")
+        # unsorted on purpose (#247): removes every file; order-free
         for f in os.listdir(o):
             os.remove(os.path.join(o, f))
         rc, txt = go(m, o)
@@ -552,6 +553,7 @@ def self_test():
 
         # 10 no restdefinition-*.yaml at all (and the 'zero kinds' line is its OWN void)
         m, o = fresh("nomanifest")
+        # unsorted on purpose (#247): removes matching files; order-free
         for f in os.listdir(m):
             if f.startswith("restdefinition-"):
                 os.remove(os.path.join(m, f))

@@ -63,6 +63,7 @@ KIND_TO_CHART = {
 def chart_versions():
     """chart dir name -> the composition apiVersion a fresh install would serve"""
     out = {}
+    # unsorted on purpose (#247): builds a dict keyed by the unique chart directory name; read by lookup only
     for c in glob.glob(os.path.join(REPO, "charts/*/Chart.yaml")):
         name = os.path.basename(os.path.dirname(c))
         with open(c) as fh:
@@ -80,6 +81,7 @@ def resource_kinds():
     resource.
     """
     out = {}
+    # unsorted on purpose (#247): builds a dict keyed by kind; read by lookup only
     for f in glob.glob(os.path.join(REPO, "manifests/restdefinition-*.yaml")):
         with open(f) as fh:
             d = yaml.safe_load(fh) or {}
@@ -180,6 +182,7 @@ def required_spec_fields():
     earlier".
     """
     out = {}
+    # unsorted on purpose (#247): builds a dict keyed by kind; read by lookup only
     for f in glob.glob(os.path.join(REPO, "manifests/restdefinition-*.yaml")):
         with open(f) as fh:
             d = yaml.safe_load(fh) or {}
@@ -210,6 +213,7 @@ def required_spec_fields():
 def config_kinds():
     """every <Kind>Configuration the RestDefinitions make real"""
     kinds = set()
+    # unsorted on purpose (#247): builds a set
     for f in glob.glob(os.path.join(REPO, "manifests/restdefinition-*.yaml")):
         with open(f) as fh:
             d = yaml.safe_load(fh) or {}
@@ -398,6 +402,7 @@ def _manifests_with_krateo_crs(root=None):
     caller already reports unparsable documents.
     """
     out = []
+    # unsorted on purpose (#247): every caller sorts the result or makes a set of it
     for f in glob.glob(os.path.join(root or REPO, "manifests/*.yaml")):
         try:
             text = open(f).read()

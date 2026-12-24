@@ -125,6 +125,7 @@ def package(chart_dir, dest):
     )
     if out.returncode != 0:
         return None, f"helm package failed: {out.stderr.strip()}"
+    # unsorted on purpose (#247): exactly one .tgz is required, so order cannot reach the output
     tgz = glob.glob(os.path.join(dest, "*.tgz"))
     if len(tgz) != 1:
         return None, f"expected one .tgz, got {len(tgz)}"
