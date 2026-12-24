@@ -280,12 +280,13 @@ def run(repo, files=None, out=sys.stdout):
 def selftest():
     fails, n = [], 0
 
+    # Counted expressions, not `if`s: the nightly sweep mutates every `if`, and a harness
+    # `if` is a survivor no arm can kill (a mutant that hides failures passes on a clean run).
     def expect(label, cond):
         nonlocal n
         n += 1
         print("  %s %s" % ("ok  " if cond else "FAIL", label))
-        if not cond:
-            fails.append(label)
+        fails.extend([] if cond else [label])
 
     me = os.path.abspath(__file__)
 
@@ -368,7 +369,69 @@ def selftest():
         rc, out = cli(["--repo", ROOT, "--files", write("only.yaml",
                                                          synthetic_manifest(["uuid"]))])
         expect("void: no BaremetalNode RD -> exit 3 (a clean allowlist must not pass alone)",
-               rc == VOID)
+               rc == VOID and "expected exactly one %s RestDefinition, found 0" % NODE_KIND in out)
+        rc, out = cli(["--repo", t])
+        expect("void: --repo that is not a git checkout -> exit 3 naming git ls-files",
+               rc == VOID and "git ls-files failed in" in out and "NOT a pass" in out)
+
+        # Each node-side VOID, driven through run() on a minimal repo, by its reason.
+        import io
+        oas_name = re.match(r"configmap://[^/]+/([^/]+)-oas/", real_node["spec"]["oasPath"]).group(1)
+        real_oas = open(os.path.join(ROOT, "oas", oas_name + ".yaml"), encoding="utf-8").read()
+
+        def node_run(node, oas_text):
+            r = tempfile.mkdtemp(dir=t)
+            os.makedirs(os.path.join(r, "oas"))
+            np = os.path.join(r, "node.yaml")
+            with open(np, "w") as f:
+                yaml.safe_dump(node, f)
+            _ = None if oas_text is None else open(os.path.join(r, "oas", oas_name + ".yaml"), "w").write(oas_text)
+            buf = io.StringIO()
+            return run(r, [np], out=buf), buf.getvalue()
+
+        rc, out = node_run(real_node, real_oas)
+        expect("node_run control: the real node with its real OAS -> PASS", rc == PASS)
+        rc, out = node_run(real_node, None)
+        expect("void: node OAS missing -> exit 3 'not found under oas/'",
+               rc == VOID and "node OAS file not found under oas/" in out)
+        rc, out = node_run(real_node, "paths: [unclosed\n")
+        expect("void: node OAS unparseable -> exit 3 naming it",
+               rc == VOID and "node OAS unparseable: " in out)
+        rc, out = node_run(real_node, "paths: {}\n")
+        expect("void: OAS with no verb returning driver_info -> exit 3 'enumeration (b) is empty'",
+               rc == VOID and "enumeration (b) is empty" in out)
+        n3 = copy.deepcopy(real_node)
+        n3["spec"]["resource"]["verbsDescription"] = [
+            v for v in n3["spec"]["resource"]["verbsDescription"] if v["action"] not in OBSERVE]
+        rc, out = node_run(n3, real_oas)
+        expect("void: node without get/findby -> exit 3 'enumeration (a) is empty'",
+               rc == VOID and "enumeration (a) is empty" in out)
+
+        # The detector's own self-check: blind it, and void_reasons must say so.
+        good = measure(ROOT)
+        _findings = globals()["findings"]
+        globals()["findings"] = lambda m: []
+        try:
+            blind = void_reasons(good)
+        finally:
+            globals()["findings"] = _findings
+        expect("void: a detector that cannot see the planted field -> reason named",
+               any("detector did not fire on a planted redfish_password" in r for r in blind))
+        expect("detector self-check control: the real detector raises no reason",
+               not any("detector did not fire" in r for r in void_reasons(good)))
+
+        # oas_verbs_returning_driver_info counts 2xx JSON responses only, and skips a
+        # response that is not an object.
+        js = {"content": {"application/json": {"schema": {"properties": {"driver_info": {}}}}}}
+        expect("enumeration (b): a 2xx response with driver_info counts",
+               oas_verbs_returning_driver_info({"paths": {"/x": {"get": {"responses": {"200": js}}}}})
+               == {("get", "/x")})
+        expect("enumeration (b): a 4xx response with driver_info does NOT count",
+               oas_verbs_returning_driver_info({"paths": {"/x": {"get": {"responses": {"404": js}}}}}) == set())
+        expect("enumeration (b): a non-object response is skipped, not a crash",
+               oas_verbs_returning_driver_info({"paths": {"/x": {"get": {"responses": {"200": "ref"}}}}}) == set())
+        expect("oas_path_for: an oasPath not in configmap:// form -> None",
+               oas_path_for({"spec": {"oasPath": "https://example.invalid/x.yaml"}}, ROOT) is None)
         expect("exit codes PASS/FAIL/VOID are pairwise distinct", len({PASS, FAIL, VOID}) == 3)
 
         # SCOPE: a bad manifest under .claude/worktrees, UNTRACKED, must not be read.
@@ -398,17 +461,22 @@ def selftest():
     return 1 if fails else 0
 
 
-def main():
+def parser():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--self-test", "--selftest", dest="selftest", action="store_true")
     ap.add_argument("--repo", default=ROOT)
     ap.add_argument("--files", nargs="*", default=None,
                     help="parse exactly these files instead of git's tracked set")
-    a = ap.parse_args()
-    if a.selftest:
-        return selftest()
+    return ap
+
+
+def main(a):
     return run(os.path.abspath(a.repo), a.files)
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    # The mode dispatch lives here, under the guard the nightly sweep skips.
+    _a = parser().parse_args()
+    if _a.selftest:
+        sys.exit(selftest())
+    sys.exit(main(_a))
