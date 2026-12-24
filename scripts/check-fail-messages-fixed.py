@@ -15,9 +15,11 @@ Usage: check-fail-messages-fixed.py [--self-test] CHART_DIR...
   3  VOID  -- a chart directory without templates/. NOT a pass.
 """
 import argparse
+import io
 import os
 import re
 import sys
+import tempfile
 
 PASS, FAIL, VOID = 0, 1, 3
 LIT = r'"(?:[^"\\]|\\.)*"'
@@ -119,30 +121,76 @@ def selftest():
         ok = got == want
         bad += not ok
         print("  %-88s %s" % (text[:88], "ok" if ok else "FAILED (got %d want %d)" % (got, want)))
+
+    # Expressions, not `if`s: the nightly sweep mutates every `if`, and a harness `if` is a
+    # survivor no arm can kill (a mutant that hides failures passes on a clean run).
+    def check(label, ok, detail=""):
+        nonlocal bad
+        bad += not ok
+        print("  %-88s %s" % (label, "ok" if ok else "FAILED " + detail))
+
+    # first_arg()'s (...) reader, rule by rule: each input is built so that dropping one rule
+    # makes it close the group somewhere else, or never.
+    for label, text, want in (
+            ("a ) inside a string does not close the group",
+             '(printf "x)y" .Chart.Name) rest', '(printf "x)y" .Chart.Name)'),
+            ("an escaped quote does not end the string",
+             '(printf "a\\")b" .Chart.Name) rest', '(printf "a\\")b" .Chart.Name)'),
+            ("a nested group closes only at its own depth",
+             '(printf "%s" (x .Chart.Name)) rest', '(printf "%s" (x .Chart.Name))'),
+            ("an unclosed group is returned whole", '(printf "x"', '(printf "x"')):
+        got = first_arg(text)
+        check("first_arg: " + label, got == want, "got %r want %r" % (got, want))
+
+    def drive(charts):
+        buf = io.StringIO()
+        rc = main(charts, out=buf)
+        return rc, buf.getvalue()
+
+    bad_tpl = '{{ fail $msg }}\n'
+    with tempfile.TemporaryDirectory() as td:
+        rc, out = drive([])
+        check("no chart directory given is VOID, not a pass",
+              rc == VOID and "no chart directory given -- NOT a pass" in out)
+        rc, out = drive([td])
+        check("a chart without templates/ is VOID, by that reason",
+              rc == VOID and "has no templates/ directory -- NOT a pass" in out)
+        os.makedirs(os.path.join(td, "c", "templates"))
+        chart = os.path.join(td, "c")
+        open(os.path.join(chart, "templates", "ok.yaml"), "w").write('{{ fail "fixed" }}\n')
+        open(os.path.join(chart, "templates", "notes.md"), "w").write(bad_tpl)
+        rc, out = drive([chart])
+        check("a clean chart passes, and a non-template file is not read",
+              rc == PASS and out.startswith("PASS: every fail/required message is fixed text"))
+        open(os.path.join(chart, "templates", "_h.tpl"), "w").write(bad_tpl)
+        rc, out = drive([chart])
+        check("control: the same text in a .tpl IS read, and fails naming the file",
+              rc == FAIL and "FAIL: c/templates/_h.tpl:1 `fail` message is not fixed text: $msg" in out)
+
     ok = len({PASS, FAIL, VOID}) == 3
-    bad += not ok
-    print("  %-88s %s" % ("exit codes PASS/FAIL/VOID are pairwise distinct", "ok" if ok else "FAILED"))
+    check("exit codes PASS/FAIL/VOID are pairwise distinct", ok)
     print("self-test: %d failure(s)" % bad)
     return FAIL if bad else PASS
 
 
-def main():
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--self-test", "--selftest", dest="selftest", action="store_true")
-    ap.add_argument("charts", nargs="*")
-    a = ap.parse_args()
-    if a.selftest:
-        return selftest()
-    if not a.charts:
-        print("VOID (exit %d): no chart directory given -- NOT a pass" % VOID)
+def main(charts, out=sys.stdout):
+    if not charts:
+        print("VOID (exit %d): no chart directory given -- NOT a pass" % VOID, file=out)
         return VOID
     try:
-        f = [x for c in a.charts for x in scan_chart(c)]
+        f = [x for c in charts for x in scan_chart(c)]
     except Void as e:
-        print("VOID (exit %d): %s -- NOT a pass" % (VOID, e))
+        print("VOID (exit %d): %s -- NOT a pass" % (VOID, e), file=out)
         return VOID
-    return verdict(f)
+    return verdict(f, out=out)
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    # The mode dispatch lives here, under the guard the nightly sweep skips.
+    _ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    _ap.add_argument("--self-test", "--selftest", dest="selftest", action="store_true")
+    _ap.add_argument("charts", nargs="*")
+    _a = _ap.parse_args()
+    if _a.selftest:
+        sys.exit(selftest())
+    sys.exit(main(_a.charts))
