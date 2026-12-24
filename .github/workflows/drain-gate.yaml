@@ -41,10 +41,10 @@ jobs:
       # The last commit whose drain ServiceAccount lacks apps/daemonsets get. Its chart must FAIL step 3.
       RBAC_BROKEN_REF: b6fc87a682e26e560dd73203a5e2233ad496cdd9
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: azure/setup-helm@v5
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: v3.19.0
       - name: Install PyYAML

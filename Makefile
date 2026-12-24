@@ -1384,7 +1384,7 @@ check-release-notes-fallback:
 release-notes-fallback-live:   # networked; VOID (exit 2, NOT a pass) without gh auth
 	python3 -I scripts/check-release-notes-fallback.py
 
-check: check-release-set-selftest check-serving-window-selftest check-screen-flags check-go-fmt check-findby-reachability check-upstream-arm-drift check-properties-fixture check-examples check-mapping-sources check-oas-defaults check-path-forms check-schema-warnings-selftest check-blueprints check-restdefinition-shape check-chart-version-moved check-chart-version-form check-chart-renders check-charts-render-something check-release-table check-ingress-docs check-retired-key-instructions check-worker-node-ip check-undeploy-blocked-marker check-publisher-keys check-lab-cd-versions check-bmc-passthrough check-policy-override check-spec-update-path check-publisher-scope-selftest check-transition-gates check-arm7-selftest check-chart-selection-selftest check-absolute-home-paths check-reusable-pin-agreement check-committed-credentials check-condition-flap-watcher-selftest check-capture-watch-stream-selftest check-resync-cadence-selftest check-core-provider-upgrade-path check-findby-resolves check-findby-identifier-in-item check-screens-are-wired check-lab-probe-dryrun check-sweep-selftest check-meta-screen-arms check-release-notes-fallback check-bmc-secret-in-status check-conflict-not-created check-cp-stage-reporting check-drain-kubeconfig-publishing check-fail-messages-fixed   # every standing screen
+check: check-release-set-selftest check-serving-window-selftest check-action-pins check-screen-flags check-go-fmt check-findby-reachability check-upstream-arm-drift check-properties-fixture check-examples check-mapping-sources check-oas-defaults check-path-forms check-schema-warnings-selftest check-blueprints check-restdefinition-shape check-chart-version-moved check-chart-version-form check-chart-renders check-charts-render-something check-release-table check-ingress-docs check-retired-key-instructions check-worker-node-ip check-undeploy-blocked-marker check-publisher-keys check-lab-cd-versions check-bmc-passthrough check-policy-override check-spec-update-path check-publisher-scope-selftest check-transition-gates check-arm7-selftest check-chart-selection-selftest check-absolute-home-paths check-reusable-pin-agreement check-committed-credentials check-condition-flap-watcher-selftest check-capture-watch-stream-selftest check-resync-cadence-selftest check-core-provider-upgrade-path check-findby-resolves check-findby-identifier-in-item check-screens-are-wired check-lab-probe-dryrun check-sweep-selftest check-meta-screen-arms check-release-notes-fallback check-bmc-secret-in-status check-conflict-not-created check-cp-stage-reporting check-drain-kubeconfig-publishing check-fail-messages-fixed   # every standing screen
 	@echo "all standing screens passed"
 
 # check-channel-entry-selftest stood here and went on 2026-11-28 with the release-chart
@@ -1540,6 +1540,12 @@ check-absolute-home-paths:   # no tracked file carries one machine's checkout pa
 # file passes its own scan instead of being exempted from it.
 	python3 -I scripts/check-absolute-home-paths.py --self-test && \
 		python3 -I scripts/check-absolute-home-paths.py
+
+check-action-pins:   # every `uses:` is a commit SHA with a `# vX.Y.Z` comment (#240)
+# The shared pinned-uses check holds Krateo-owned workflows and actions to this; third-party
+# actions were held to nothing, and the same action was pinned both ways here.
+	@python3 -I scripts/check-action-pins.py --self-test
+	@python3 -I scripts/check-action-pins.py
 
 check-reusable-pin-agreement:   # one shared reusable-workflow repo, one commit per repository
 # release-chart.yaml has said since #146 that this call, security.yml, lint.yaml and
