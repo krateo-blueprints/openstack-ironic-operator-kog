@@ -23,7 +23,14 @@
 #   4  upgrade                                          -> BH undeploy: true
 #   5  upgrade again                                    -> the Job is still there (keep)
 #   6  Job deleted (what ttlSecondsAfterFinished does), upgrade -> BH STILL undeploy, no new Job
-#   7  entry removed from workers.removed[], upgrade    -> BH gone (documented clean-up)
+#   7  BaremetalNode `deleting` (undeploy under way)    -> no delete-node Job, the Node keeps its cordon
+#   8  BaremetalNode `available`, upgrade               -> the delete-node Job deletes the old Node (#297)
+#   9  the worker's kubelet registers again             -> a NEW Node, schedulable, the canary runs on it
+#  10  entry removed from workers.removed[], upgrade    -> BH gone (documented clean-up)
+#
+# Steps 7-9 stand in for Ironic and the blade: the BaremetalNode's provision_state is written by
+# this script (in a lab rdc copies it from Ironic), and "the blade rejoins" is a kubelet restart on
+# the same kind node, which registers its Node the way a fresh `kubeadm join` does.
 #
 # Usage: run.sh CHART_DIR. Exit 0 pass, 1 finding (the chart misbehaved), 2 VOID (the
 # cluster or a tool could not be set up: NOT a finding about the chart, and never a pass).
@@ -43,12 +50,14 @@ dump()  {
   echo "--- drain Job and pods"; kubectl -n "$NS" describe job "${JOB:-none}" 2>&1 | tail -25 | sed 's/^/  /'
   kubectl -n "$NS" get pods -o wide 2>&1 | sed 's/^/  /'
   kubectl -n "$NS" logs -l kubernetescluster.ogen.krateo.io/role=drain --tail=30 2>&1 | sed 's/^/  /'
+  kubectl -n "$NS" logs -l kubernetescluster.ogen.krateo.io/role=delete-node --tail=30 2>&1 | sed 's/^/  /'
+  kubectl get nodes -o wide 2>&1 | sed 's/^/  /'
   kubectl -n "$NS" get events --sort-by=.lastTimestamp 2>&1 | tail -15 | sed 's/^/  /'
 }
 cleanup() { kind delete cluster --name "$CL" >/dev/null 2>&1 || true; rm -rf "$work"; }
 trap cleanup EXIT
 
-for t in kind kubectl helm jq python3; do command -v "$t" >/dev/null || void "$t is not on PATH"; done
+for t in kind kubectl helm jq python3 docker; do command -v "$t" >/dev/null || void "$t is not on PATH"; done
 [ -f "$CHART/Chart.yaml" ] || void "$CHART is not a chart"
 echo "chart: $(awk '/^version:/{print $2; exit}' "$CHART/Chart.yaml") at $CHART"
 # The BaremetalHost version the chart renders by default (lifecycleApiVersion), read from the
@@ -266,7 +275,67 @@ up removed
 expect "BaremetalHost with the Job gone" "$(bh)" undeploy
 expect "drain Job re-rendered" "$(job)" absent
 
-step=7; up none
+DJOB="delete-node-$CLUSTER-$W"
+djob() { kubectl -n "$NS" get job "$DJOB" >/dev/null 2>&1 && echo present || echo absent; }
+node_uid()   { kubectl get node "$W" -o jsonpath='{.metadata.uid}' 2>/dev/null; }
+node_unsch() { local u; u="$(kubectl get node "$W" -o jsonpath='{.spec.unschedulable}' 2>/dev/null)"; [ "$u" = true ] && echo true || echo false; }
+bmnode() {  # bmnode <provision_state>: the worker's BaremetalNode as rdc would report it
+  kubectl -n "$NS" apply -f - >/dev/null <<N || void "BaremetalNode $W"
+apiVersion: baremetal.ogen.krateo.io/v1-0-0
+kind: BaremetalNode
+metadata: {name: "$W", namespace: "$NS"}
+spec: {name: "$W"}
+status: {provision_state: "$1"}
+N
+  [ "$(kubectl -n "$NS" get baremetalnodes.v1-0-0.baremetal.ogen.krateo.io "$W" -o jsonpath='{.status.provision_state}')" = "$1" ] \
+    || void "the BaremetalNode status did not hold provision_state=$1"
+}
+OLD_UID="$(node_uid)"; [ -n "$OLD_UID" ] || void "cannot read the Node uid of $W"
+
+step=7; bmnode deleting; up removed
+expect "delete-node Job while Ironic is still undeploying" "$(djob)" absent
+expect "Node uid (the drained object)" "$(node_uid)" "$OLD_UID"
+expect "Node unschedulable (the drain's cordon)" "$(node_unsch)" true
+
+step=8; bmnode available; up removed
+expect "delete-node Job once the undeploy finished" "$(djob)" present
+expect "delete-node Job resource-policy" "$(kubectl -n "$NS" get job "$DJOB" -o jsonpath='{.metadata.annotations.helm\.sh/resource-policy}')" keep
+state=""
+for _ in $(seq 1 240); do
+  state="$(kubectl -n "$NS" get job "$DJOB" -o jsonpath='{range .status.conditions[?(@.status=="True")]}{.type} {end}')"
+  for p in $(kubectl -n "$NS" get pods -l "job-name=$DJOB" -o name); do
+    kubectl -n "$NS" logs "$p" 2>/dev/null >> "$work/delete-node-pods.log"
+  done
+  case " $state" in *" Complete "*|*" Failed "*) break ;; esac
+  sleep 1
+done
+case " $state" in
+  *" Complete "*) ;;
+  *) echo "--- delete-node pod logs (deduplicated)"; awk '!seen[$0]++' "$work/delete-node-pods.log" 2>/dev/null | tail -30 | sed 's/^/  /'
+     fail "the delete-node Job did not complete (conditions: ${state:-none})" ;;
+esac
+# The kind kubelet is still running, unlike a blade Ironic powered off, so it may re-create the
+# Node at any moment. What must hold is that the drained OBJECT is gone.
+[ "$(node_uid)" != "$OLD_UID" ] || fail "the Node $W is still the drained object (uid $OLD_UID)"
+echo "  ok  step $step: the drained Node object is gone"
+
+step=9
+docker exec "$W" systemctl restart kubelet || void "cannot restart the kubelet on $W"
+NEW_UID=""
+for _ in $(seq 1 90); do
+  NEW_UID="$(node_uid)"
+  [ -n "$NEW_UID" ] && [ "$NEW_UID" != "$OLD_UID" ] && break
+  sleep 2
+done
+[ -n "$NEW_UID" ] && [ "$NEW_UID" != "$OLD_UID" ] || fail "the kubelet on $W registered no new Node"
+echo "  ok  step $step: $W registered a new Node"
+expect "Node unschedulable after rejoining" "$(node_unsch)" false
+kubectl wait --for condition=Ready --timeout 120s "node/$W" >/dev/null || fail "the new Node $W never became Ready"
+# The canary has been Pending since the drain (pinned to $W). A schedulable Node takes it back.
+for _ in $(seq 1 60); do [ "$(canary_on_w)" = 1 ] && break; sleep 2; done
+expect "canary pods running on the rejoined $W" "$(canary_on_w)" 1
+
+step=10; up none
 expect "BaremetalHost after the entry is removed" "$(bh)" absent
 
-echo "PASS: drain gate holds through 7 steps"
+echo "PASS: drain gate holds through 10 steps"

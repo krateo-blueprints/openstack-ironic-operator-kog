@@ -278,7 +278,10 @@ controlPlane:
 # CP-published kubeconfig Secret), waits for the Job to complete, then
 # patches the BH with `spec.undeploy: true` (using the v0.3.4 widened
 # undeploy gate from baremetal-host). Once Ironic walks the node back
-# to `available`, remove the entry from `removed` entirely — cdc deletes
+# to `available`, a Job deletes the worker's Node from the workload
+# cluster (0.17.13, #297), so the worker can rejoin later as a fresh,
+# schedulable Node. When that Job (delete-node-<cluster>-<node>) has
+# completed, remove the entry from `removed` entirely — cdc deletes
 # the BH and KOG fires DELETE on the Ironic node.
 workers:
   drainTimeout: 5m

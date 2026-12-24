@@ -59,12 +59,12 @@ Register `baremetal-host` **first**, then this one:
 helm pull oci://ghcr.io/krateo-blueprints/charts/baremetal-host --version 0.8.3
 kubectl apply -f compositiondefinition.yaml     # from inside that chart
 
-helm pull oci://ghcr.io/krateo-blueprints/charts/kubernetes-cluster --version 0.17.12
+helm pull oci://ghcr.io/krateo-blueprints/charts/kubernetes-cluster --version 0.17.13
 kubectl apply -f compositiondefinition.yaml     # from inside this chart
 ```
 
-The chart version *is* the served apiVersion: `0.17.12` is served as
-`composition.krateo.io/v0-17-12`. Registering a new version does not unserve the old
+The chart version *is* the served apiVersion: `0.17.13` is served as
+`composition.krateo.io/v0-17-13`. Registering a new version does not unserve the old
 ones: every chart version stays served, and storage moves to a permissive internal
 `vacuum` version. An old version is instead removed from the CRD once nothing
 references it any more (no other CompositionDefinition, no composition still labelled
@@ -125,7 +125,7 @@ served, so this is clean — which is the second reason step 1 comes first.
 A three-node control plane with three workers:
 
 ```yaml
-apiVersion: composition.krateo.io/v0-17-12
+apiVersion: composition.krateo.io/v0-17-13
 kind: KubernetesCluster
 metadata:
   name: lab-ha
@@ -209,7 +209,7 @@ sequence of manifests to apply in order.
 | To do this | Change this |
 |---|---|
 | Add a worker | append to `workers.nodes` |
-| Drain and remove a worker | move its entry to `workers.removed` — pods are evicted, then the blade is released; delete the entry once Ironic reports it `available` |
+| Drain and remove a worker | move its entry to `workers.removed` — pods are evicted, then the blade is released and, once Ironic reports it `available`, its Node is deleted from the workload cluster (Job `delete-node-<cluster>-<node>`, 0.17.13+); delete the entry once that Job has completed, so the worker can be listed again and rejoin schedulable |
 | Remove an unreachable worker | move its entry to `workers.failedNodes` (no drain) |
 | Upgrade Kubernetes | raise `k8sVersion`, then set `controlPlane.upgrade.targetNode` to one node at a time; it is reimaged onto the new version |
 | Recover a failed control plane | move its entry to `controlPlane.recovery.failedNodes`; once available, move it back into `nodes` at any index but 0 |

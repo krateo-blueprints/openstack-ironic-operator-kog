@@ -85,7 +85,11 @@ type: application
 # 0.17.12: default `lifecycleApiVersion` moves to baremetal-host 0.8.3 (v0-8-3), which rewords
 # its error messages. Register baremetal-host 0.8.3 first. Objects already created at v0-8-2 keep
 # working while the platform serves that version. No input changes.
-version: 0.17.12
+# 0.17.13: a removed worker's Node is deleted from the workload cluster once its undeploy has
+# finished (BaremetalNode `available`), so a worker listed again rejoins as a fresh, schedulable
+# Node instead of keeping the drain's cordon (#297). The drain identity gains `delete` on nodes;
+# clusters built before 0.17.13 need the one-time role fix in docs/KUBERNETES-CLUSTER.md.
+version: 0.17.13
 appVersion: "1.0"
 
 home: https://github.com/krateo-blueprints/openstack-ironic-operator-kog
