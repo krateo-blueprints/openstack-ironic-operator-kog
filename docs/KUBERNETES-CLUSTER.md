@@ -348,7 +348,17 @@ spec:
     podCIDR: 10.244.0.0/16
     serviceCIDR: 10.96.0.0/12
     managementApiReachability: nodeport-dns
+    dnsServers: ["8.8.8.8"]             # 0.17.14+: added to DHCP's resolvers; [] = DHCP's only
+  controlPlane:
+    advertiseSubnet: 10.0.0.0/24        # 0.17.14+, single control plane only; see below
 ```
+
+Each blade gets one DHCP network per declared port. The network_data link ids are labels
+(`port0`, `port1`, ...): cloud-init names each NIC by its MAC, so servers whose NICs are named
+differently need nothing. A single control plane advertises the source address of its default
+route; with no default route it uses its only global IPv4 address, and with several it stops and
+asks for `controlPlane.advertiseSubnet`, the CIDR whose address it should use. An HA control plane
+derives its address from `controlPlane.endpoint` instead.
 
 ### Package and image sources (0.17.14+)
 

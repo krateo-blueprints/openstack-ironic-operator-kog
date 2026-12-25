@@ -141,7 +141,7 @@ spec:
       cluster: {{ .Values.clusterName | quote }}
     userData: |
       {{- include "kubernetes-cluster.cpUserData" . | nindent 6 }}
-    {{- $nd := include "kubernetes-cluster.networkData" (dict "node" $bootstrap) }}
+    {{- $nd := include "kubernetes-cluster.networkData" (dict "node" $bootstrap "root" $) }}
     {{- if $nd }}
     networkData:
       {{- $nd | nindent 6 }}

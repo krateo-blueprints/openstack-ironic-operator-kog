@@ -95,6 +95,10 @@ type: application
 # hosts.toml files so every image the blades pull can come from a mirror. Defaults are today's
 # upstream addresses, so a CR that sets none renders the same scripts. `controlPlane.etcd.snapshotImage`
 # loses its unused default. Screened by scripts/check-sources-overridable.py.
+# Also: `network.dnsServers` (default ["8.8.8.8"], as before) and `controlPlane.advertiseSubnet` for a
+# single control plane, which with neither set and no default route now uses the blade's only global
+# IPv4 address instead of failing. network_data link ids are `port<i>` labels (cloud-init names NICs
+# by MAC; the old `enp<n>s0` ids were never interface names). Screened by scripts/check-node-network.py.
 version: 0.17.14
 appVersion: "1.0"
 

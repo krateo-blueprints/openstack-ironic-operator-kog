@@ -97,7 +97,7 @@ spec:
       cluster: {{ $cluster | quote }}
     userData: |
       {{- include "kubernetes-cluster.workerUserData" $ | nindent 6 }}
-    {{- $nd := include "kubernetes-cluster.networkData" (dict "node" $w) }}
+    {{- $nd := include "kubernetes-cluster.networkData" (dict "node" $w "root" $) }}
     {{- if $nd }}
     networkData:
       {{- $nd | nindent 6 }}

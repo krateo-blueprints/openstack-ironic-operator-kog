@@ -184,6 +184,10 @@ network:
   podCIDR: 10.244.0.0/16
   serviceCIDR: 10.96.0.0/12
   managementApiReachability: external-lb
+  # Resolvers every blade gets in addition to the ones its DHCP networks hand
+  # out. Empty means DHCP's resolvers only, the choice for a network that blocks
+  # public DNS or needs internal names.
+  dnsServers: ["8.8.8.8"]
 
 # Control plane. Two shapes accepted:
 #  - .nodes[]  — preferred, supports 1 / 3 / 5 entries. Index 0 is the
@@ -212,6 +216,13 @@ controlPlane:
   # balancer address outside the blades' subnets, is refused. See
   # docs/USER-GUIDE.md "Cluster ingress" and issue #216.
   endpoint: ""
+  # Single control plane only (HA derives it from `endpoint`): the IPv4 subnet,
+  # as CIDR, whose address on the control-plane blade the apiserver advertises.
+  # Empty means the source address of the blade's default route, or, with no
+  # default route, its only global IPv4 address. Set it when the blade has
+  # several addresses and no default route, or when the default route is not
+  # the network the cluster should use.
+  advertiseSubnet: ""
   # v0.11.0: external etcd config. HA clusters (cpNodes > 1) run a
   # 3-member etcd cluster as a systemd unit on each CP, independent of
   # kubeadm's stacked-etcd flow. Eliminates the kubeadm-join etcd-
