@@ -89,7 +89,13 @@ type: application
 # finished (BaremetalNode `available`), so a worker listed again rejoins as a fresh, schedulable
 # Node instead of keeping the drain's cordon (#297). The drain identity gains `delete` on nodes;
 # clusters built before 0.17.13 need the one-time role fix in docs/KUBERNETES-CLUSTER.md.
-version: 0.17.13
+# 0.17.14: every source the blades fetch from is overridable, for mirrors and air-gapped
+# networks (#282): `sources.*` (Kubernetes and containerd apt repositories, Helm, the Cilium chart
+# repository, hydrophone), `kubeVip.image`, and `sources.registryMirrors`, which writes containerd
+# hosts.toml files so every image the blades pull can come from a mirror. Defaults are today's
+# upstream addresses, so a CR that sets none renders the same scripts. `controlPlane.etcd.snapshotImage`
+# loses its unused default. Screened by scripts/check-sources-overridable.py.
+version: 0.17.14
 appVersion: "1.0"
 
 home: https://github.com/krateo-blueprints/openstack-ironic-operator-kog

@@ -52,6 +52,7 @@ survivors:
   check-schema-warnings.py: 5
   check-screen-flags.py: 15
   check-screens-are-wired.py: 4
+  check-sources-overridable.py: 0
   check-spec-field-has-an-update-path.py: 19
   check-transition-gates.py: 5
   check-undeploy-blocked-marker.py: 0
