@@ -247,7 +247,7 @@ checksum: {{ .Values.image.checksum | quote }}
 {{- define "kubernetes-cluster.networkData" -}}
 {{- $node := .node -}}
 {{- $net := default (dict) .root.Values.network -}}
-{{- $dns := hasKey $net "dnsServers" | ternary $net.dnsServers (list "8.8.8.8") -}}
+{{- $dns := hasKey $net "dnsServers" | ternary $net.dnsServers (list) -}}
 {{- if $node.networkData -}}
 {{- toYaml $node.networkData -}}
 {{- else if $node.ports -}}

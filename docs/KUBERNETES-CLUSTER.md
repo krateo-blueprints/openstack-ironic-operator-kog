@@ -343,12 +343,12 @@ spec:
 spec:
   cni:
     install: flannel
-    manifestUrl: https://github.com/flannel-io/flannel/releases/latest/download/kube-flannel.yml
+    manifestUrl: https://github.com/flannel-io/flannel/releases/download/v0.29.0/kube-flannel.yml
   network:
     podCIDR: 10.244.0.0/16
     serviceCIDR: 10.96.0.0/12
     managementApiReachability: nodeport-dns
-    dnsServers: ["8.8.8.8"]             # 0.17.14+: added to DHCP's resolvers; [] = DHCP's only
+    dnsServers: []                      # 0.17.14+: added to DHCP's resolvers; default [] = DHCP's only (0.17.13 and earlier always added 8.8.8.8)
   controlPlane:
     advertiseSubnet: 10.0.0.0/24        # 0.17.14+, single control plane only; see below
 ```

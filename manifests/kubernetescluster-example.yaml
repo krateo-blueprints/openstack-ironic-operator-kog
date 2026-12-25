@@ -28,7 +28,7 @@ spec:
   k8sVersion: v1.31.4
   cni:
     install: flannel
-    manifestUrl: https://github.com/flannel-io/flannel/releases/latest/download/kube-flannel.yml
+    manifestUrl: https://github.com/flannel-io/flannel/releases/download/v0.29.0/kube-flannel.yml
   network:
     podCIDR: 10.244.0.0/16
     serviceCIDR: 10.96.0.0/12
