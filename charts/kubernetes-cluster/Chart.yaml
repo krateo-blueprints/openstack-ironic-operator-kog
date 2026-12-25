@@ -102,7 +102,12 @@ type: application
 # TWO DEFAULTS CHANGE: `network.dnsServers` is [] (DHCP's resolvers only; 0.17.13 and earlier always
 # added 8.8.8.8, set ["8.8.8.8"] to keep it), and `cni.manifestUrl` is pinned to flannel v0.29.0
 # instead of `latest`. Both affect only blades deployed after the upgrade.
-version: 0.17.14
+# 0.17.15: `configurationRef.namespace` was passed to every BaremetalHost child and ignored there:
+# the Ironic endpoint configuration is always read from the namespace the blades' resources are
+# created in. A value naming another namespace is now refused at render, the default is empty, and
+# the children are given the namespace actually used. A CR that set it to a different namespace
+# stops rendering until the field is emptied or corrected.
+version: 0.17.15
 appVersion: "1.0"
 
 home: https://github.com/krateo-blueprints/openstack-ironic-operator-kog

@@ -174,7 +174,7 @@ expect() {  # expect <what> <got> <want>
 # so a verb missing from that ClusterRole could never fail the gate, and the first real drain
 # failed on exactly that (apps/daemonsets get).
 values none > "$work/values.yaml"
-python3 "$HERE/drain-identity.py" "$CHART" "$work/values.yaml" > "$work/drain-identity.yaml" || void "drain identity not extracted"
+python3 "$HERE/drain-identity.py" "$CHART" "$work/values.yaml" "$NS" > "$work/drain-identity.yaml" || void "drain identity not extracted"
 kubectl apply -f "$work/drain-identity.yaml" >/dev/null || void "drain identity not applied"
 TOKSEC="$(kubectl get -f "$work/drain-identity.yaml" -o jsonpath='{range .items[?(@.kind=="Secret")]}{.metadata.namespace}/{.metadata.name}{end}')"
 TOKEN=""

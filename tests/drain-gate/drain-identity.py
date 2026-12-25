@@ -12,7 +12,9 @@ with `helm template` and the gate's own values file (a probe template includes i
 ConfigMap; no chart file is edited), takes the script's heredoc and its SA_NAME / SA_NS
 assignments, and prints the manifest with those two substituted.
 
-Usage: drain-identity.py CHART_DIR VALUES_FILE > drain-identity.yaml
+Usage: drain-identity.py CHART_DIR VALUES_FILE NAMESPACE > drain-identity.yaml
+NAMESPACE is the one the gate installs the chart into: the render must match that install
+(kubernetes-cluster 0.17.15+ refuses a configurationRef.namespace that is not the release's).
 Exit 0 with the manifest on stdout, or 2 (VOID, same code as run.sh) on stderr.
 """
 import os
@@ -49,9 +51,9 @@ def one(pattern, text, what):
 
 
 def main():
-    if len(sys.argv) != 3:
-        void("usage: drain-identity.py CHART_DIR VALUES_FILE")
-    chart, values = sys.argv[1], sys.argv[2]
+    if len(sys.argv) != 4:
+        void("usage: drain-identity.py CHART_DIR VALUES_FILE NAMESPACE")
+    chart, values, namespace = sys.argv[1], sys.argv[2], sys.argv[3]
     try:
         import yaml
     except ImportError:
@@ -63,7 +65,7 @@ def main():
         shutil.copytree(chart, dst)
         with open(os.path.join(dst, "templates", "zz-drain-identity-probe.yaml"), "w") as f:
             f.write(PROBE)
-        r = subprocess.run(["helm", "template", "probe", dst, "-f", values],
+        r = subprocess.run(["helm", "template", "probe", dst, "-f", values, "--namespace", namespace],
                            capture_output=True, text=True)
     if r.returncode != 0:
         void("helm template failed: %s" % r.stderr.strip()[:300])

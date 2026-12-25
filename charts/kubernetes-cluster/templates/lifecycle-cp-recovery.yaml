@@ -64,5 +64,5 @@ spec:
   undeploy: true
   undeployMode: {{ default "full" $f.undeployMode | quote }}
   configurationRef:
-    {{- toYaml $.Values.configurationRef | nindent 4 }}
+    {{- include "kubernetes-cluster.configurationRef" $ | nindent 4 }}
 {{- end }}

@@ -149,5 +149,5 @@ spec:
   {{- end }}
   deployedConfigDriveHash: {{ include "kubernetes-cluster.deployedConfigDriveHash" (dict "ctx" . "builder" "kubernetes-cluster.cpUserData") | quote }}
   configurationRef:
-    {{- toYaml .Values.configurationRef | nindent 4 }}
+    {{- include "kubernetes-cluster.configurationRef" . | nindent 4 }}
 {{- end }}
