@@ -226,37 +226,51 @@ checksum: {{ .Values.image.checksum | quote }}
 {{- end -}}
 
 {{/* networkData generator. Without this, cloud-init only DHCPs the
-     first detected interface — which on the integration lab is `enp1s0`
-     bridged to oob0 (BMC network, no internet). The data NIC
-     (`enp2s0`, lan0-bridged with default route to internet) stays
-     DOWN and apt/kubeadm install fails.
+     first detected interface — which on the integration lab is the NIC
+     bridged to oob0 (BMC network, no internet). The data NIC (lan0-bridged,
+     default route to internet) stays DOWN and apt/kubeadm install fails.
 
-     We render one link + DHCP network per port in ports[]. Naming
-     follows the existing fixtures' enp1s0/enp2s0 convention (positional;
-     cloud-init resolves by MAC).
+     We render one link + DHCP network per port in ports[]. The link ids are
+     labels only (`port0`, `port1`, ... by position): cloud-init names a
+     physical link after the NIC that owns its ethernet_mac_address and never
+     uses the id as an interface name (cloudinit/sources/helpers/openstack.py,
+     convert_net_json, read at 25.1), so this works whatever the server calls
+     its NICs. Through 0.17.13 the labels were `enp1s0`, `enp2s0`, ..., which
+     looked like interface names and were not (#282).
 
-     If the caller passed an explicit networkData, use it verbatim. */}}
+     DNS: `network.dnsServers`, as global nameservers added to whatever each
+     DHCP network supplies. Empty renders no `services`, leaving resolution
+     to DHCP.
+
+     If the caller passed an explicit networkData, use it verbatim.
+     Called with (dict "node" <node> "root" $). */}}
 {{- define "kubernetes-cluster.networkData" -}}
 {{- $node := .node -}}
+{{- $net := default (dict) .root.Values.network -}}
+{{- $dns := hasKey $net "dnsServers" | ternary $net.dnsServers (list "8.8.8.8") -}}
 {{- if $node.networkData -}}
 {{- toYaml $node.networkData -}}
 {{- else if $node.ports -}}
 links:
 {{- range $i, $p := $node.ports }}
-  - id: {{ printf "enp%ds0" (add $i 1) }}
+  - id: {{ printf "port%d" $i }}
     type: phy
     ethernet_mac_address: {{ $p.address | quote }}
 {{- end }}
 networks:
 {{- range $i, $p := $node.ports }}
-  - id: {{ printf "enp%ds0" (add $i 1) }}
-    network_id: {{ printf "enp%ds0" (add $i 1) }}
+  - id: {{ printf "port%d" $i }}
+    network_id: {{ printf "port%d" $i }}
     type: ipv4_dhcp
-    link: {{ printf "enp%ds0" (add $i 1) }}
+    link: {{ printf "port%d" $i }}
 {{- end }}
+{{- with $dns }}
 services:
+{{- range $a := . }}
   - type: dns
-    address: "8.8.8.8"
+    address: {{ $a | quote }}
+{{- end }}
+{{- end }}
 {{- end -}}
 {{- end -}}
 
@@ -1292,6 +1306,25 @@ subnet_ifaddr() {
   done < <(ip -o -4 addr show)
   return 1
 }
+# cidr_ifaddr NET/PLEN -> "IFACE ADDR PLEN" of the first interface address inside
+# NET/PLEN (masked with THAT prefix, not the interface's); returns 1 if none or if
+# the argument is not an IPv4 CIDR.
+cidr_ifaddr() {
+  local net="${1%/*}" want="${1#*/}" iface cidr addr plen nint aint mask
+  [[ "$1" == */* && "$want" =~ ^[0-9]+$ ]] && (( want >= 0 && want <= 32 )) || return 1
+  nint=$(ip4_to_int "$net") || return 1
+  mask=$(( (0xFFFFFFFF << (32 - want)) & 0xFFFFFFFF ))
+  while read -r _ iface _ cidr _; do
+    addr="${cidr%/*}"
+    plen="${cidr#*/}"
+    aint=$(ip4_to_int "$addr") || continue
+    if (( (aint & mask) == (nint & mask) )); then
+      echo "$iface $addr $plen"
+      return 0
+    fi
+  done < <(ip -o -4 addr show)
+  return 1
+}
 # vip_candidates ADDR PLEN -> up to 51 addresses of ADDR's subnet, top down. On a
 # /24 this is .250 down to .200 (the range this probe has always scanned); on a
 # wider subnet it is the same window under THAT subnet's broadcast address.
@@ -1781,10 +1814,37 @@ write_files:
       mkdir -p /etc/kubernetes/manifests
       /etc/kubernetes/write-kube-vip-manifest.sh "$VIP" "$VIP_IFACE"
 {{- else }}
+{{- $advSubnet := (default (dict) .Values.controlPlane).advertiseSubnet }}
+{{- if $advSubnet }}
+      # #282: the operator named the subnet the apiserver advertises on. Take this
+      # blade's own address inside it; never fall back to another address.
+      ADVERTISE_IP=""
+      read -r _ ADVERTISE_IP _ < <(cidr_ifaddr {{ $advSubnet | quote }}) || true
+      test -n "$ADVERTISE_IP" || {
+        echo "controlPlane.advertiseSubnet {{ $advSubnet }}: no address of this blade is inside it. interfaces:$(ip -o -4 addr show | awk '{printf " %s=%s", $2, $4}')" >&2
+        exit 1
+      }
+      echo "single-CP: ADVERTISE_IP=$ADVERTISE_IP (inside controlPlane.advertiseSubnet {{ $advSubnet }})"
+{{- else }}
+      # The source address of the default route, as kubeadm itself would pick.
+      # 8.8.8.8 is only the destination of a route LOOKUP; nothing is sent to it.
       ADVERTISE_IP=$(ip route get 8.8.8.8 2>/dev/null \
         | awk '/src/ {for (i=1;i<=NF;i++) if ($i=="src") print $(i+1)}' \
         | head -1)
+      # #282: no default route (an isolated network). If this blade has exactly one
+      # global IPv4 address there is nothing to choose; with several, refuse and
+      # name the value that decides it.
+      if [ -z "$ADVERTISE_IP" ]; then
+        mapfile -t GLOBAL4 < <(ip -o -4 addr show scope global | awk '{sub("/.*","",$4); print $4}')
+        if [ "${#GLOBAL4[@]}" -eq 1 ]; then
+          ADVERTISE_IP="${GLOBAL4[0]}"
+          echo "single-CP: no default route; using this blade's only global IPv4 address"
+        else
+          echo "single-CP: no default route and ${#GLOBAL4[@]} global IPv4 addresses; set controlPlane.advertiseSubnet to choose. interfaces:$(ip -o -4 addr show | awk '{printf " %s=%s", $2, $4}')" >&2
+        fi
+      fi
       echo "single-CP: ADVERTISE_IP=$ADVERTISE_IP"
+{{- end }}
       test -n "$ADVERTISE_IP"
 {{- end }}
       # Mint a fresh certificate-key locally. Stored at /etc/kubernetes/cert-key

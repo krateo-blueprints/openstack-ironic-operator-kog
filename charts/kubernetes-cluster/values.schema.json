@@ -91,6 +91,20 @@
           ],
           "description": "DOCUMENTATION ONLY - no template branches on this value. How the blades reach the management cluster's API server -- an external load balancer, kube-vip, MetalLB, or a NodePort with DNS. Recorded for operators and for later milestones; it does not itself configure anything.",
           "title": "Management API reachability"
+        },
+        "dnsServers": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "title": "DNS servers",
+          "description": "Resolvers every node gets in addition to the ones its DHCP networks supply. Empty means DHCP's resolvers only, for a network that blocks public DNS or needs internal names.",
+          "items": {
+            "type": "string",
+            "title": "DNS server",
+            "description": "IPv4 or IPv6 address of a resolver.",
+            "pattern": "^[0-9A-Fa-f.:]+$"
+          }
         }
       },
       "title": "Cluster networking",
@@ -342,6 +356,15 @@
           ],
           "description": "Stable address clients and joining nodes use to reach the API server. Optional: leave empty and a single node advertises its own address, while a multi-node control plane derives a free one in the blades' subnet and publishes it. If you set one, it must be an IPv4 address (optionally with :port) inside one of the blades' own subnets, because the control plane claims it on a blade with kube-vip. A hostname, or a load balancer address outside the blades' subnets, is refused.",
           "title": "API server endpoint"
+        },
+        "advertiseSubnet": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "title": "Advertise subnet",
+          "description": "Single control plane only: the IPv4 subnet, as CIDR (for example 10.0.0.0/24), whose address on the control-plane node the API server advertises. Leave empty to use the address of the node's default route, or, with no default route, its only IPv4 address.",
+          "pattern": "^(([0-9]{1,3}\\.){3}[0-9]{1,3}/[0-9]{1,2})?$"
         },
         "etcd": {
           "type": [

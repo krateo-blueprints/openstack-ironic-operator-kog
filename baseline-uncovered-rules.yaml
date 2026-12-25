@@ -41,6 +41,7 @@ survivors:
   check-ironic-policy-override.py: 5
   check-lab-cd-versions.py: 6
   check-mapping-sources.py: 9
+  check-node-network.py: 0
   check-oasgen-path-forms.py: 0
   check-properties-fixture.py: 3
   check-publisher-keys-covered.py: 9
