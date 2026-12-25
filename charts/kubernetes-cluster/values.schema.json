@@ -267,7 +267,7 @@
         "namespace": {
           "type": "string",
           "title": "Namespace",
-          "description": "Namespace of the Ironic endpoint configuration resource."
+          "description": "Leave empty. The configuration is always read from the namespace the blades' resources are created in (lifecycleNamespace, or this composition's namespace when that is empty), so it must live there. A value naming another namespace is refused at render."
         }
       },
       "title": "Ironic endpoint reference",

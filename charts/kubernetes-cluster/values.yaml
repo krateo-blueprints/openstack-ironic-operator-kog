@@ -122,10 +122,14 @@ lifecycleNamespace:
 # `baremetal:node:update:owner` (system-scope admin or service roles only).
 ownerProjectId: ""
 
-# Ironic auth — same shape as BaremetalHost.
+# The Ironic endpoint configuration (endpoint and credentials) the blades are managed
+# through. It is read from the namespace the blades' resources are created in
+# (lifecycleNamespace, or the release namespace when that is empty), so it must live
+# there. `namespace` may be left empty; a value naming another namespace is refused
+# (it was silently ignored before 0.17.15).
 configurationRef:
   name: ironic-endpoint
-  namespace: openstack
+  namespace: ""
 
 
 # Keystone credentials baked into the CP cloud-init so publish-join.sh

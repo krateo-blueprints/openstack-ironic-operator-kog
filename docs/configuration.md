@@ -58,7 +58,7 @@ placeholders — a real cluster overrides them on the `KubernetesCluster` CR.
 | `cni.install` / `.manifestUrl` | `flannel` / *(flannel release URL)* | CNI applied by the CP post-init. |
 | `image.source` / `.checksum` | *(empty)* | cloud-init OS image deployed onto every blade (Debian/Ubuntu-shaped). |
 | `lifecycleNamespace` | *(empty)* | where the rendered `BaremetalHost` CRs land. (The key keeps its name for compatibility; the CRs are `BaremetalHost`.) |
-| `configurationRef` | `ironic-endpoint` / `openstack` | Ironic auth, same shape as `baremetal-host`. |
+| `configurationRef` | `ironic-endpoint` / *(empty)* | Ironic auth, same shape as `baremetal-host`. The configuration must live in the namespace the `BaremetalHost` CRs land in; a `namespace` naming another one is refused (0.17.15+). |
 | `conformance.install` / `.version` / `.runOnBoot` / `.outputDir` | `false` / `v0.8.0` / `false` / `/var/lib/conformance` | CNCF conformance runner on the bootstrap CP. **Reachable from a Composition since 0.14.0** -- the keys were read by the templates but absent from `values.schema.json`, so the generated CRD had no such field. |
 | `cni.kubeProxyReplacement` | `true` | Cilium replaces kube-proxy. **Reachable from a Composition since 0.14.0** -- `cni` declares properties, so it is a structural schema with no `x-kubernetes-preserve-unknown-fields`, and the API server silently PRUNED this key. |
 | `ironicAuth.*` | `""` (userDomain `Default`) | Keystone creds baked into CP cloud-init so `publish-join.sh` can PATCH Ironic's `node.extra` from the blade. |

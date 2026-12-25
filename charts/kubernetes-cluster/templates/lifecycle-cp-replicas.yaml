@@ -113,7 +113,7 @@ spec:
   deployedConfigDriveHash: {{ include "kubernetes-cluster.deployedConfigDriveHash" (dict "ctx" $ "builder" "kubernetes-cluster.cpReplicaUserData") | quote }}
   {{- end }}
   configurationRef:
-    {{- toYaml $.Values.configurationRef | nindent 4 }}
+    {{- include "kubernetes-cluster.configurationRef" $ | nindent 4 }}
 {{- end }}
 {{- end }}
 {{- end }}

@@ -87,6 +87,23 @@ instead of waiting for a fresh cluster CR to discover it.
 {{- if .Values.lifecycleNamespace -}}{{- .Values.lifecycleNamespace -}}{{- else -}}{{- .Release.Namespace -}}{{- end -}}
 {{- end -}}
 
+{{/* The Ironic endpoint reference passed to every BaremetalHost child, as YAML.
+     baremetal-host points its generated resources at the configuration in THEIR
+     namespace (nodeNamespace, which this chart sets to lifecycleNamespace) and
+     ignores any other namespace, so a configurationRef.namespace that differs was
+     silently ignored before 0.17.15. It is refused now, and the child is given the
+     namespace that is actually used. Rendered also by validate.yaml, so the check
+     runs even when no BaremetalHost renders. */}}
+{{- define "kubernetes-cluster.configurationRef" -}}
+{{- $ref := default (dict) .Values.configurationRef -}}
+{{- $ns := include "kubernetes-cluster.lifecycleNamespace" . -}}
+{{- if and $ref.namespace (ne (toString $ref.namespace) $ns) -}}
+{{- fail "kubernetes-cluster: configurationRef.namespace differs from the namespace the blades' resources are created in (lifecycleNamespace, or the release namespace when that is empty), and the Ironic endpoint configuration is always read from that namespace. Leave configurationRef.namespace empty, or set it to that namespace." -}}
+{{- end -}}
+name: {{ $ref.name | default "ironic-endpoint" }}
+namespace: {{ $ns }}
+{{- end -}}
+
 {{/* Stable name for the rendered BaremetalHost CR for a given node. */}}
 {{- define "kubernetes-cluster.lifecycleName" -}}
 {{- .nodeName -}}

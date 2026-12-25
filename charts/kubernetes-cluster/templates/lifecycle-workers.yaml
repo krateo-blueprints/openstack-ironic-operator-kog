@@ -104,7 +104,7 @@ spec:
     {{- end }}
   deployedConfigDriveHash: {{ include "kubernetes-cluster.deployedConfigDriveHash" (dict "ctx" $ "builder" "kubernetes-cluster.workerUserData") | quote }}
   configurationRef:
-    {{- toYaml $.Values.configurationRef | nindent 4 }}
+    {{- include "kubernetes-cluster.configurationRef" $ | nindent 4 }}
 {{- end }}
 {{- end }}
 
@@ -175,7 +175,7 @@ spec:
   undeployMode: {{ default "full" $w.undeployMode | quote }}
   deployedConfigDriveHash: {{ include "kubernetes-cluster.deployedConfigDriveHash" (dict "ctx" $ "builder" "kubernetes-cluster.workerUserData") | quote }}
   configurationRef:
-    {{- toYaml $.Values.configurationRef | nindent 4 }}
+    {{- include "kubernetes-cluster.configurationRef" $ | nindent 4 }}
 {{- end }}
 {{- end }}
 
@@ -259,5 +259,5 @@ spec:
   undeploy: true
   undeployMode: {{ default "full" $w.undeployMode | quote }}
   configurationRef:
-    {{- toYaml $.Values.configurationRef | nindent 4 }}
+    {{- include "kubernetes-cluster.configurationRef" $ | nindent 4 }}
 {{- end }}

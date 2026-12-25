@@ -408,7 +408,7 @@ spec:
     namespace: openstack
 ```
 
-`configurationRef` is what the KOG primitives use to talk to Ironic. `ironicAuth` is what the CP's `publish-join.sh` uses to PATCH Ironic from the blade itself (Keystone auth, system_scope).
+`configurationRef` is what the KOG primitives use to talk to Ironic. The configuration is read from the namespace the blades' resources are created in (`lifecycleNamespace`, or the composition's namespace when that is empty), so it must live there; since 0.17.15 a `namespace` naming any other namespace is refused at render instead of being silently ignored. `ironicAuth` is what the CP's `publish-join.sh` uses to PATCH Ironic from the blade itself (Keystone auth, system_scope).
 
 The two inert inputs that used to sit in this block, `ironicApiUrl` and `ironicApiVersion`, were **removed from the input contract in 0.14.0** -- schema, `values.yaml` and manifests. They are no longer accepted: a CR that sets either is rejected by the API server with `unknown field`, rather than accepted and ignored.
 

@@ -1,0 +1,3 @@
+{{- /* Render-time checks that must run even when no BaremetalHost renders (offline,
+     or before the kubeadm PKI exists). Emits nothing. */ -}}
+{{- $_ := include "kubernetes-cluster.configurationRef" . -}}
