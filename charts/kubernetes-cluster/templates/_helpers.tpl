@@ -281,6 +281,87 @@ services:
 {{- default (printf "registry.k8s.io/kubectl:%s" .Values.k8sVersion) $w.drainImage -}}
 {{- end -}}
 
+{{/* #282: where the blades fetch packages and tools (values `sources`). One table of the
+     upstream defaults, so a CR written before `sources` existed, or one that leaves a key
+     empty, renders exactly what earlier charts rendered. Called as
+     `include "kubernetes-cluster.source" (list . "<key>")`; a key outside the table is a
+     bug in this chart, not in the CR, and fails the render. */}}
+{{- define "kubernetes-cluster.source" -}}
+{{- $ctx := index . 0 -}}
+{{- $key := index . 1 -}}
+{{- $defaults := dict -}}
+{{- $_ := set $defaults "kubernetesApt" "https://pkgs.k8s.io/core:/stable:" -}}
+{{- $_ := set $defaults "containerdApt" "https://download.docker.com/linux/debian" -}}
+{{- $_ := set $defaults "containerdAptSuite" "trixie" -}}
+{{- $_ := set $defaults "helm" "https://get.helm.sh" -}}
+{{- $_ := set $defaults "ciliumCharts" "https://helm.cilium.io/" -}}
+{{- $_ := set $defaults "hydrophone" "https://github.com/kubernetes-sigs/hydrophone/releases/download" -}}
+{{- if not (hasKey $defaults $key) -}}
+{{- fail "kubernetes-cluster: a template asked for a source this chart does not define" -}}
+{{- end -}}
+{{- $s := default (dict) $ctx.Values.sources -}}
+{{- default (index $defaults $key) (index $s $key) -}}
+{{- end -}}
+
+{{/* #282: image of kube-vip, the static pod that holds the control-plane address on HA. */}}
+{{- define "kubernetes-cluster.kubeVipImage" -}}
+{{- (default (dict) .Values.kubeVip).image | default "ghcr.io/kube-vip/kube-vip:v0.8.7" -}}
+{{- end -}}
+
+{{/* #282: containerd registry mirrors (values `sources.registryMirrors`), as shell lines
+     for the install script, run after config.toml is written and before containerd
+     restarts. One /etc/containerd/certs.d/<registry>/hosts.toml per registry, its mirrors
+     in the order listed.
+
+     containerd reads that directory only where its config names it as `config_path`, and
+     `containerd config default` leaves every one EMPTY (measured on containerd.io 2.4.3:
+     the CRI images registry section and the transfer plugin, which CRI pulls go through
+     since 2.1). So every `config_path` line is pointed at it, and the result is asserted on
+     the blade rather than assumed, the same way SystemdCgroup is: at least one line, and
+     none naming anything else. Rendered only when at least one mirror is set. */}}
+{{- define "kubernetes-cluster.containerdMirrors" -}}
+{{- $mirrors := (default (dict) .Values.sources).registryMirrors -}}
+{{- $byRegistry := dict -}}
+{{- $order := list -}}
+{{- range $m := $mirrors -}}
+{{- $reg := required "kubernetes-cluster: every sources.registryMirrors entry needs a registry" $m.registry -}}
+{{- $url := required "kubernetes-cluster: every sources.registryMirrors entry needs a url" $m.url -}}
+{{- if not (hasKey $byRegistry $reg) -}}
+{{- $order = append $order $reg -}}
+{{- $_ := set $byRegistry $reg (list) -}}
+{{- end -}}
+{{- range $prev := get $byRegistry $reg -}}
+{{- if eq $prev.url $url -}}
+{{- fail "kubernetes-cluster: sources.registryMirrors lists the same url twice for one registry, which containerd would refuse" -}}
+{{- end -}}
+{{- end -}}
+{{- $_ := set $byRegistry $reg (append (get $byRegistry $reg) $m) -}}
+{{- end -}}
+# #282: registry mirrors from sources.registryMirrors.
+sed -i -E "s|^([[:space:]]*)config_path = .*|\1config_path = '/etc/containerd/certs.d'|" /etc/containerd/config.toml
+{ grep -Eq "^[[:space:]]*config_path = " /etc/containerd/config.toml \
+    && ! grep -E "^[[:space:]]*config_path = " /etc/containerd/config.toml | grep -vq "= '/etc/containerd/certs\.d'$"; } || {
+  echo "containerd config: config_path does not name /etc/containerd/certs.d everywhere, so the registry mirrors would be ignored." >&2
+  echo "  containerd version: $(containerd --version 2>&1)" >&2
+  grep -n 'config_path' /etc/containerd/config.toml >&2 || echo "  no config_path key at all" >&2
+  exit 1
+}
+{{- range $reg := $order }}
+mkdir -p /etc/containerd/certs.d/{{ $reg }}
+cat > /etc/containerd/certs.d/{{ $reg }}/hosts.toml <<'EOF'
+server = "{{ if eq $reg "docker.io" }}https://registry-1.docker.io{{ else }}https://{{ $reg }}{{ end }}"
+{{- range $m := get $byRegistry $reg }}
+[host."{{ $m.url }}"]
+  capabilities = ["pull", "resolve"]
+{{- if $m.overridePath }}
+  override_path = true
+{{- end }}
+{{- end }}
+EOF
+echo "containerd mirrors for {{ $reg }}: {{ range $j, $m := get $byRegistry $reg }}{{ if $j }} {{ end }}{{ $m.url }}{{ end }}"
+{{- end }}
+{{- end -}}
+
 {{/* Has the drain Job for a given worker completed successfully?
      Looked up live so the workers template can gate undeploy on it. */}}
 {{- define "kubernetes-cluster.workerDrainComplete" -}}
@@ -1006,7 +1087,7 @@ __CONFIGDRIVE_HASH_SENTINEL__
     date
     VER={{ $ver | quote }}
     OUT={{ $out | quote }}
-    BASE="https://github.com/kubernetes-sigs/hydrophone/releases/download/${VER}"
+    BASE="{{ trimSuffix "/" (include "kubernetes-cluster.source" (list . "hydrophone")) }}/${VER}"
     TAR="hydrophone_Linux_x86_64.tar.gz"
     # The checksum asset is NOT "checksums.txt" -- it is name_version_checksums.txt
     # with the leading "v" stripped from the tag. Verified against all nine
@@ -1249,7 +1330,7 @@ write_files:
       # current Release.key as "Signature Packet v3 not considered secure
       # since 2026-02-01". The packages themselves still come from
       # pkgs.k8s.io over HTTPS; this only disables the signature check.
-      echo "deb [trusted=yes] https://pkgs.k8s.io/core:/stable:/{{ regexReplaceAll "^(v[0-9]+\\.[0-9]+).*" .Values.k8sVersion "${1}" }}/deb/ /" > /etc/apt/sources.list.d/kubernetes.list
+      echo "deb [trusted=yes] {{ trimSuffix "/" (include "kubernetes-cluster.source" (list . "kubernetesApt")) }}/{{ regexReplaceAll "^(v[0-9]+\\.[0-9]+).*" .Values.k8sVersion "${1}" }}/deb/ /" > /etc/apt/sources.list.d/kubernetes.list
       # v0.13.17: containerd 2.x, from Docker's repo, for CONFORMANCE.
       #
       # Debian trixie offers containerd 1.7.24 and NOTHING ELSE
@@ -1267,7 +1348,7 @@ write_files:
       # while staying apt-managed. Same `trusted=yes` rationale as the k8s repo
       # above: trixie's sqv rejects v3 signature packets, the transport is still
       # HTTPS, and this only skips the signature check.
-      echo "deb [trusted=yes] https://download.docker.com/linux/debian trixie stable" > /etc/apt/sources.list.d/docker.list
+      echo "deb [trusted=yes] {{ trimSuffix "/" (include "kubernetes-cluster.source" (list . "containerdApt")) }} {{ include "kubernetes-cluster.source" (list . "containerdAptSuite") }} stable" > /etc/apt/sources.list.d/docker.list
       apt-get update
       # Resolve the full Debian package version including the upstream
       # revision suffix (older minors ship -1.1, v1.36+ ships -2.1, etc.)
@@ -1317,6 +1398,9 @@ write_files:
         exit 1
       }
       echo "containerd config: SystemdCgroup=true confirmed ($(containerd --version 2>&1 | awk '{print $3}'))"
+{{- if (default (dict) .Values.sources).registryMirrors }}
+{{- include "kubernetes-cluster.containerdMirrors" . | nindent 6 }}
+{{- end }}
       # systemctl enable --now doesn't restart a unit that's already
       # running; Debian's containerd apt-package enables+starts on
       # install, so without an explicit restart the new config.toml is
@@ -1573,7 +1657,7 @@ write_files:
         priorityClassName: system-node-critical
         containers:
           - name: kube-vip
-            image: ghcr.io/kube-vip/kube-vip:v0.8.7
+            image: {{ include "kubernetes-cluster.kubeVipImage" . }}
             imagePullPolicy: IfNotPresent
             args: ["manager"]
             securityContext:
@@ -1825,10 +1909,10 @@ write_files:
       # nothing published to say so. A bound turns a hang into a failure the
       # EXIT trap above reports.
       curl -fsSL --retry 3 --connect-timeout 20 --max-time 300 \
-        "https://get.helm.sh/helm-${HELM_VER}-linux-amd64.tar.gz" -o /tmp/helm.tgz
+        "{{ trimSuffix "/" (include "kubernetes-cluster.source" (list . "helm")) }}/helm-${HELM_VER}-linux-amd64.tar.gz" -o /tmp/helm.tgz
       tar -xzf /tmp/helm.tgz -C /tmp
       install -m 0755 /tmp/linux-amd64/helm /usr/local/bin/helm
-      timeout 300 helm repo add cilium https://helm.cilium.io/
+      timeout 300 helm repo add cilium {{ include "kubernetes-cluster.source" (list . "ciliumCharts") }}
       timeout 300 helm repo update
       for i in $(seq 1 12); do
         # ipam.mode=kubernetes makes Cilium allocate from the podCIDR
@@ -2220,7 +2304,7 @@ write_files:
       # Same `trusted=yes` rationale as the CP install-k8s.sh: Debian 13 trixie's
       # sqv rejects the k8s repo Release.key as Signature Packet v3 not considered
       # secure since 2026-02-01. Packages still come from pkgs.k8s.io over HTTPS.
-      echo "deb [trusted=yes] https://pkgs.k8s.io/core:/stable:/{{ regexReplaceAll "^(v[0-9]+\\.[0-9]+).*" .Values.k8sVersion "${1}" }}/deb/ /" > /etc/apt/sources.list.d/kubernetes.list
+      echo "deb [trusted=yes] {{ trimSuffix "/" (include "kubernetes-cluster.source" (list . "kubernetesApt")) }}/{{ regexReplaceAll "^(v[0-9]+\\.[0-9]+).*" .Values.k8sVersion "${1}" }}/deb/ /" > /etc/apt/sources.list.d/kubernetes.list
       # v0.13.17: containerd 2.x, from Docker's repo, for CONFORMANCE.
       #
       # Debian trixie offers containerd 1.7.24 and NOTHING ELSE
@@ -2238,7 +2322,7 @@ write_files:
       # while staying apt-managed. Same `trusted=yes` rationale as the k8s repo
       # above: trixie's sqv rejects v3 signature packets, the transport is still
       # HTTPS, and this only skips the signature check.
-      echo "deb [trusted=yes] https://download.docker.com/linux/debian trixie stable" > /etc/apt/sources.list.d/docker.list
+      echo "deb [trusted=yes] {{ trimSuffix "/" (include "kubernetes-cluster.source" (list . "containerdApt")) }} {{ include "kubernetes-cluster.source" (list . "containerdAptSuite") }} stable" > /etc/apt/sources.list.d/docker.list
       apt-get update
       # Resolve the full Debian package version including upstream revision
       # suffix (older minors -1.1, v1.36+ -2.1, etc.) via apt-cache instead
@@ -2287,6 +2371,9 @@ write_files:
         exit 1
       }
       echo "containerd config: SystemdCgroup=true confirmed ($(containerd --version 2>&1 | awk '{print $3}'))"
+{{- if (default (dict) .Values.sources).registryMirrors }}
+{{- include "kubernetes-cluster.containerdMirrors" . | nindent 6 }}
+{{- end }}
       # systemctl enable --now doesn't restart a unit that's already
       # running; Debian's containerd apt-package enables+starts on
       # install, so without an explicit restart the new config.toml is
@@ -2436,7 +2523,7 @@ write_files:
       # current Release.key as "Signature Packet v3 not considered secure
       # since 2026-02-01". The packages themselves still come from
       # pkgs.k8s.io over HTTPS; this only disables the signature check.
-      echo "deb [trusted=yes] https://pkgs.k8s.io/core:/stable:/{{ regexReplaceAll "^(v[0-9]+\\.[0-9]+).*" .Values.k8sVersion "${1}" }}/deb/ /" > /etc/apt/sources.list.d/kubernetes.list
+      echo "deb [trusted=yes] {{ trimSuffix "/" (include "kubernetes-cluster.source" (list . "kubernetesApt")) }}/{{ regexReplaceAll "^(v[0-9]+\\.[0-9]+).*" .Values.k8sVersion "${1}" }}/deb/ /" > /etc/apt/sources.list.d/kubernetes.list
       # v0.13.17: containerd 2.x, from Docker's repo, for CONFORMANCE.
       #
       # Debian trixie offers containerd 1.7.24 and NOTHING ELSE
@@ -2454,7 +2541,7 @@ write_files:
       # while staying apt-managed. Same `trusted=yes` rationale as the k8s repo
       # above: trixie's sqv rejects v3 signature packets, the transport is still
       # HTTPS, and this only skips the signature check.
-      echo "deb [trusted=yes] https://download.docker.com/linux/debian trixie stable" > /etc/apt/sources.list.d/docker.list
+      echo "deb [trusted=yes] {{ trimSuffix "/" (include "kubernetes-cluster.source" (list . "containerdApt")) }} {{ include "kubernetes-cluster.source" (list . "containerdAptSuite") }} stable" > /etc/apt/sources.list.d/docker.list
       apt-get update
       # Resolve the full Debian package version including the upstream
       # revision suffix (older minors ship -1.1, v1.36+ ships -2.1, etc.)
@@ -2503,6 +2590,9 @@ write_files:
         exit 1
       }
       echo "containerd config: SystemdCgroup=true confirmed ($(containerd --version 2>&1 | awk '{print $3}'))"
+{{- if (default (dict) .Values.sources).registryMirrors }}
+{{- include "kubernetes-cluster.containerdMirrors" . | nindent 6 }}
+{{- end }}
       # systemctl enable --now doesn't restart a unit that's already
       # running; Debian's containerd apt-package enables+starts on
       # install, so without an explicit restart the new config.toml is
@@ -2549,7 +2639,7 @@ write_files:
         priorityClassName: system-node-critical
         containers:
           - name: kube-vip
-            image: ghcr.io/kube-vip/kube-vip:v0.8.7
+            image: {{ include "kubernetes-cluster.kubeVipImage" . }}
             imagePullPolicy: IfNotPresent
             args: ["manager"]
             securityContext:

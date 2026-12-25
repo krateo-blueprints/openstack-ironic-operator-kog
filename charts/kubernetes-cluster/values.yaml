@@ -54,6 +54,50 @@ image:
   source:
   checksum:
 
+# Where the blades fetch packages, tools and container images. Empty means the
+# upstream source named in each comment (the chart holds those defaults, so an
+# upgrade that moves one does not need this file). Point them at mirrors for a
+# network that cannot reach upstream, air-gapped included. A mirror must serve
+# the same paths as the source it replaces: the chart appends the same suffix to
+# either. URLs only, no spaces or quotes: they are written into the blades'
+# install scripts.
+sources:
+  # Kubernetes apt repository; the chart appends /<minor of k8sVersion>/deb/.
+  # Empty: https://pkgs.k8s.io/core:/stable:
+  kubernetesApt: ""
+  # Docker's apt repository, for containerd 2.x (see cpUserData for why).
+  # Empty: https://download.docker.com/linux/debian
+  containerdApt: ""
+  # The Debian release that repository is read for; must match image.source.
+  # Empty: trixie
+  containerdAptSuite: ""
+  # Helm release tarballs, for the cilium path: <helm>/helm-<cni.helmVersion>-linux-amd64.tar.gz
+  # Empty: https://get.helm.sh
+  helm: ""
+  # Cilium's Helm chart repository. Empty: https://helm.cilium.io/
+  ciliumCharts: ""
+  # hydrophone release assets, for conformance.install: <hydrophone>/<conformance.version>/...
+  # Empty: https://github.com/kubernetes-sigs/hydrophone/releases/download
+  hydrophone: ""
+  # Registry mirrors for containerd on every blade. Each entry sends pulls for
+  # `registry` (a host such as registry.k8s.io, ghcr.io, quay.io or docker.io)
+  # to `url` first; containerd falls back to the registry itself if the mirror
+  # fails. Image names stay upstream, so this covers every image the blades
+  # pull: kubeadm's control-plane images, the pause image, the CNI and kube-vip.
+  # Set `overridePath: true` when `url` already carries the registry API root
+  # and a project path, as with a Harbor proxy-cache project
+  # (https://harbor.example.com/v2/k8s-proxy). Several entries for the same
+  # registry are tried in order.
+  registryMirrors: []
+  # - registry: registry.k8s.io
+  #   url: https://mirror.example.com
+  #   overridePath: false
+
+# kube-vip, which holds the control-plane address on HA clusters.
+kubeVip:
+  # Empty: ghcr.io/kube-vip/kube-vip:v0.8.7
+  image: ""
+
 # Where the rendered BaremetalHost CRs land (defaults to release ns). The key keeps
 # its historical name for compatibility.
 lifecycleNamespace:
@@ -194,7 +238,7 @@ controlPlane:
   # carries the warning an operator needs in the meantime.
   etcd:
     aptPackage: "etcd-server=3.5.16-4"
-    snapshotImage: "gcr.io/etcd-development/etcd:v3.5.16"
+    snapshotImage: ""
     snapshotSchedule: "0 */6 * * *"
     snapshotRetentionDays: 7
   # HA shape — uncomment + fill in with 1, 3, or 5 entries.

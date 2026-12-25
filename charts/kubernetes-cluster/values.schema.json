@@ -119,6 +119,116 @@
       "title": "Operating system image",
       "description": "The OS image written to every blade in this cluster. Must be cloud-init enabled and Debian- or Ubuntu-shaped, because the generated first-boot configuration uses apt."
     },
+    "sources": {
+      "type": "object",
+      "title": "Package and image sources",
+      "description": "Where the blades fetch packages, tools and container images. Empty keys use the upstream sources. Point them at mirrors for a network that cannot reach upstream, air-gapped included. A mirror must serve the same paths as the source it replaces.",
+      "properties": {
+        "kubernetesApt": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "title": "Kubernetes apt repository",
+          "description": "Base URL of the Kubernetes apt repository. The chart appends /<minor of the Kubernetes version>/deb/. Empty means https://pkgs.k8s.io/core:/stable:",
+          "pattern": "^(https?://[^\\s\"'`$\\\\]+)?$"
+        },
+        "containerdApt": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "title": "containerd apt repository",
+          "description": "Base URL of Docker's Debian apt repository, which provides containerd 2.x. Empty means https://download.docker.com/linux/debian",
+          "pattern": "^(https?://[^\\s\"'`$\\\\]+)?$"
+        },
+        "containerdAptSuite": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "title": "containerd apt suite",
+          "description": "Debian release name the containerd repository is read for. It must match the OS image. Empty means trixie.",
+          "pattern": "^([a-z0-9][a-z0-9.-]*)?$"
+        },
+        "helm": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "title": "Helm downloads",
+          "description": "Base URL of the Helm release tarballs, used to install Cilium. Empty means https://get.helm.sh",
+          "pattern": "^(https?://[^\\s\"'`$\\\\]+)?$"
+        },
+        "ciliumCharts": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "title": "Cilium chart repository",
+          "description": "Helm repository holding the Cilium chart. Empty means https://helm.cilium.io/",
+          "pattern": "^(https?://[^\\s\"'`$\\\\]+)?$"
+        },
+        "hydrophone": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "title": "hydrophone downloads",
+          "description": "Base URL of the hydrophone release assets, used when the conformance runner is installed. Empty means https://github.com/kubernetes-sigs/hydrophone/releases/download",
+          "pattern": "^(https?://[^\\s\"'`$\\\\]+)?$"
+        },
+        "registryMirrors": {
+          "type": "array",
+          "title": "Registry mirrors",
+          "description": "Mirrors containerd tries first on every blade, for any image from the named registry: Kubernetes control-plane images, the pause image, the CNI and kube-vip. Image names stay upstream. containerd falls back to the registry itself if the mirror fails.",
+          "items": {
+            "type": "object",
+            "title": "Registry mirror",
+            "description": "Pulls for `registry` go to `url` first; containerd falls back to the registry itself if the mirror fails.",
+            "required": [
+              "registry",
+              "url"
+            ],
+            "properties": {
+              "registry": {
+                "type": "string",
+                "title": "Registry",
+                "description": "Registry host the mirror stands in for, for example registry.k8s.io, ghcr.io, quay.io or docker.io.",
+                "pattern": "^[A-Za-z0-9.-]+(:[0-9]+)?$"
+              },
+              "url": {
+                "type": "string",
+                "title": "Mirror URL",
+                "description": "URL of the mirror, for example https://mirror.example.com.",
+                "pattern": "^https?://[^\\s\"'`$\\\\]+$"
+              },
+              "overridePath": {
+                "type": "boolean",
+                "title": "URL includes the API path",
+                "description": "Enable when the URL already carries the registry API root and a project path, as with a Harbor proxy-cache project (https://harbor.example.com/v2/k8s-proxy)."
+              }
+            }
+          }
+        }
+      }
+    },
+    "kubeVip": {
+      "type": "object",
+      "title": "kube-vip",
+      "description": "kube-vip holds the control-plane address on HA clusters.",
+      "properties": {
+        "image": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "title": "kube-vip image",
+          "description": "Image of the kube-vip static pod, for example from a private registry. Empty means ghcr.io/kube-vip/kube-vip:v0.8.7.",
+          "pattern": "^([^\\s\"'`$\\\\]+)?$"
+        }
+      }
+    },
     "lifecycleNamespace": {
       "type": [
         "string",

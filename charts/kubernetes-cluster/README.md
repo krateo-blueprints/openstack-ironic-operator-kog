@@ -59,12 +59,12 @@ Register `baremetal-host` **first**, then this one:
 helm pull oci://ghcr.io/krateo-blueprints/charts/baremetal-host --version 0.8.3
 kubectl apply -f compositiondefinition.yaml     # from inside that chart
 
-helm pull oci://ghcr.io/krateo-blueprints/charts/kubernetes-cluster --version 0.17.13
+helm pull oci://ghcr.io/krateo-blueprints/charts/kubernetes-cluster --version 0.17.14
 kubectl apply -f compositiondefinition.yaml     # from inside this chart
 ```
 
-The chart version *is* the served apiVersion: `0.17.13` is served as
-`composition.krateo.io/v0-17-13`. Registering a new version does not unserve the old
+The chart version *is* the served apiVersion: `0.17.14` is served as
+`composition.krateo.io/v0-17-14`. Registering a new version does not unserve the old
 ones: every chart version stays served, and storage moves to a permissive internal
 `vacuum` version. An old version is instead removed from the CRD once nothing
 references it any more (no other CompositionDefinition, no composition still labelled
@@ -125,7 +125,7 @@ served, so this is clean — which is the second reason step 1 comes first.
 A three-node control plane with three workers:
 
 ```yaml
-apiVersion: composition.krateo.io/v0-17-13
+apiVersion: composition.krateo.io/v0-17-14
 kind: KubernetesCluster
 metadata:
   name: lab-ha
@@ -200,6 +200,13 @@ spec:
 
 Use one, three or five control-plane nodes. An even number cannot form an etcd
 quorum.
+
+## Mirrors and air-gapped networks
+
+Everything a blade downloads (the Kubernetes and containerd apt repositories, Helm, the Cilium
+chart, hydrophone, kube-vip and every container image) can come from a mirror: set `sources.*`,
+`kubeVip.image` and `sources.registryMirrors` (0.17.14+). The defaults are the upstream
+addresses. See "Package and image sources" in docs/KUBERNETES-CLUSTER.md.
 
 ## Day two
 

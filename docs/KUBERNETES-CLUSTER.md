@@ -350,6 +350,39 @@ spec:
     managementApiReachability: nodeport-dns
 ```
 
+### Package and image sources (0.17.14+)
+
+Every address a blade fetches from is a value, with the upstream address as its default, so a
+cluster that sets none behaves as before. Point them at mirrors for a network that cannot reach
+upstream, air-gapped included. A mirror must serve the same paths as the source it replaces.
+
+```yaml
+spec:
+  sources:
+    kubernetesApt: https://apt.example.com/k8s      # + /<minor>/deb/; default https://pkgs.k8s.io/core:/stable:
+    containerdApt: https://apt.example.com/docker   # default https://download.docker.com/linux/debian
+    containerdAptSuite: trixie                      # Debian release of image.source
+    helm: https://files.example.com/helm            # helm-<cni.helmVersion>-linux-amd64.tar.gz; default https://get.helm.sh
+    ciliumCharts: https://charts.example.com/cilium # default https://helm.cilium.io/
+    hydrophone: https://files.example.com/hydrophone # <conformance.version>/...; default GitHub releases
+    registryMirrors:                                # containerd hosts.toml on every blade
+      - registry: registry.k8s.io
+        url: https://mirror.example.com
+      - registry: docker.io
+        url: https://harbor.example.com/v2/dockerhub-proxy
+        overridePath: true                          # the url already carries /v2 and a project path
+  kubeVip:
+    image: registry.example.com/kube-vip/kube-vip:v0.8.7
+  cni:
+    manifestUrl: https://files.example.com/kube-flannel.yml   # flannel path only
+```
+
+`registryMirrors` covers every image the blades pull (kubeadm's control-plane images, the pause
+image, the CNI, kube-vip) without renaming any: containerd tries each mirror for that registry in
+order, then the registry itself. The install script stops if containerd's config does not read
+`/etc/containerd/certs.d`, rather than ignore the mirrors. The drain Job runs in the management
+cluster, not on a blade: mirror it with `workers.drainImage`.
+
 ### Ironic endpoint + auth
 
 ```yaml

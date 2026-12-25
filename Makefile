@@ -1385,7 +1385,7 @@ check-release-notes-fallback:
 release-notes-fallback-live:   # networked; VOID (exit 2, NOT a pass) without gh auth
 	python3 -I scripts/check-release-notes-fallback.py
 
-check: check-release-set-selftest check-serving-window-selftest check-action-pins check-screen-flags check-go-fmt check-findby-reachability check-upstream-arm-drift check-properties-fixture check-examples check-mapping-sources check-oas-defaults check-path-forms check-schema-warnings-selftest check-blueprints check-restdefinition-shape check-chart-version-moved check-chart-version-form check-chart-renders check-charts-render-something check-release-table check-ingress-docs check-retired-key-instructions check-worker-node-ip check-undeploy-blocked-marker check-publisher-keys check-lab-cd-versions check-bmc-passthrough check-policy-override check-spec-update-path check-publisher-scope-selftest check-transition-gates check-arm7-selftest check-chart-selection-selftest check-absolute-home-paths check-reusable-pin-agreement check-committed-credentials check-condition-flap-watcher-selftest check-capture-watch-stream-selftest check-resync-cadence-selftest check-core-provider-upgrade-path check-findby-resolves check-findby-identifier-in-item check-screens-are-wired check-lab-probe-dryrun check-sweep-selftest check-meta-screen-arms check-release-notes-fallback check-bmc-secret-in-status check-conflict-not-created check-cp-stage-reporting check-drain-kubeconfig-publishing check-fail-messages-fixed   # every standing screen
+check: check-release-set-selftest check-serving-window-selftest check-action-pins check-screen-flags check-go-fmt check-findby-reachability check-upstream-arm-drift check-properties-fixture check-examples check-mapping-sources check-oas-defaults check-path-forms check-schema-warnings-selftest check-blueprints check-restdefinition-shape check-chart-version-moved check-chart-version-form check-chart-renders check-charts-render-something check-release-table check-ingress-docs check-retired-key-instructions check-worker-node-ip check-undeploy-blocked-marker check-publisher-keys check-lab-cd-versions check-bmc-passthrough check-policy-override check-spec-update-path check-publisher-scope-selftest check-transition-gates check-arm7-selftest check-chart-selection-selftest check-absolute-home-paths check-reusable-pin-agreement check-committed-credentials check-condition-flap-watcher-selftest check-capture-watch-stream-selftest check-resync-cadence-selftest check-core-provider-upgrade-path check-findby-resolves check-findby-identifier-in-item check-screens-are-wired check-lab-probe-dryrun check-sweep-selftest check-meta-screen-arms check-release-notes-fallback check-bmc-secret-in-status check-conflict-not-created check-cp-stage-reporting check-drain-kubeconfig-publishing check-fail-messages-fixed check-sources-overridable   # every standing screen
 	@echo "all standing screens passed"
 
 # check-channel-entry-selftest stood here and went on 2026-11-28 with the release-chart
@@ -1419,6 +1419,15 @@ check-fail-messages-fixed:   # a chart's error messages carry nothing from a fie
 # arguments are .Chart.Name/.Chart.Version/.Release.Name/.Release.Namespace. Both charts. Exit 0 PASS, 1 FAIL, 3 VOID (= NOT a pass); self-test first.
 	python3 -I scripts/check-fail-messages-fixed.py --self-test && \
 		python3 -I scripts/check-fail-messages-fixed.py charts/kubernetes-cluster charts/baremetal-host
+
+check-sources-overridable:   # every source the blades fetch from must be overridable (#282, 0.17.14)
+# Renders the REAL cpUserData, cpReplicaUserData and workerUserData with helm. With nothing set they
+# must fetch from exactly today's upstream URLs; with every source pointed at a mirror, no literal
+# URL may be left whose host is not the mirror (a census, so a NEW hard-coded download fails it);
+# registry mirrors must render parseable hosts.toml files, and the config_path guard is executed.
+# Exit 0 PASS, 1 FAIL, 3 VOID (= NOT a pass). The self-test runs first and the && is load-bearing.
+	python3 -I scripts/check-sources-overridable.py --self-test && \
+		python3 -I scripts/check-sources-overridable.py
 
 check-conflict-not-created:   # a node-state create must classify Ironic's NodeLocked 409 as nothing created (#288)
 # Runs every declared conflictNotCreatedBody program in jq against 409 bodies built the way
