@@ -83,7 +83,8 @@ BASE = ("controlPlane.nodes[0].nodeName=a",
         "ironicAuth.authUrl=http://192.0.2.1:5000", "ironicAuth.ironicUrl=http://192.0.2.1:6385",
         "ironicAuth.username=u", "ironicAuth.password=p")
 # Values given with --set-json are prefixed "json:" (--set cannot express an empty list).
-DNS_CASES = (("the default", (), ["8.8.8.8"]),
+DNS_CASES = (("the default", (), []),
+             ("8.8.8.8 kept by hand", ('json:network.dnsServers=["8.8.8.8"]',), ["8.8.8.8"]),
              ("an empty list", ("json:network.dnsServers=[]",), []),
              ("two resolvers", ('json:network.dnsServers=["10.0.0.53","10.0.1.53"]',), ["10.0.0.53", "10.0.1.53"]))
 LO = "1: lo    inet 127.0.0.1/8 scope host lo"
@@ -280,8 +281,9 @@ def selftest():
         msg="lifecycle-workers.yaml calls the networkData helper 1 time(s)")
     arm("8.8.8.8 is hard-coded again",
         [(tpl, "{{- with $dns }}", '{{- with list "8.8.8.8" }}')], msg="with an empty list for network.dnsServers")
-    arm("the template default drops 8.8.8.8",
-        [(tpl, '(list "8.8.8.8")', "(list)"), ("values.yaml", 'dnsServers: ["8.8.8.8"]', "dnsServers: []")],
+    arm("the default puts 8.8.8.8 back",
+        [(tpl, "ternary $net.dnsServers (list)", 'ternary $net.dnsServers (list "8.8.8.8")'),
+         ("values.yaml", "dnsServers: []", 'dnsServers: ["8.8.8.8"]')],
         msg="with the default for network.dnsServers")
     arm("an empty list renders an empty services key",
         [(tpl, "{{- with $dns }}\nservices:", "services:\n{{- with $dns }}")], msg="carries an empty `services` key")
