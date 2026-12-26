@@ -546,9 +546,23 @@ KRATEO_CORE_VERSION ?= 2.13.158
 # userinfo are refused (1.19.0/1.20.0) -- none of the three is used here. 1.16.0 also makes a
 # rollback past provider-runtime v1.28.0 unsafe (deletes hang on the new finalizer name), so
 # this pin must not be lowered on a cluster that ran it.
-# NO CI JOB INSTALLS THIS PIN: the proof that 1.20.0 works with these RestDefinitions is the
+# 1.24.0 adopted 2026-12-26, Diego's call: updating to 1.24.0 is recommended upstream. Never
+# pin 1.23.0.
+# Verified the same way, anonymous ghcr.io token, raw index sha256; the 1.20.0 digests above
+# reproduced byte-exact and 9.99.99 answered 404:
+#   oasgen-provider          1.24.0  sha256:8665892006e280cde77275973b9e0eaa7d3daa93c8c823b9b5db0b9e12caff3f
+#   rest-dynamic-controller  1.24.0  sha256:b5b38a53655adae591a3d5a114a8b7cc8f65f3fca108adf5917bf7b5e1c80837
+# Chart oasgen-provider 1.24.0 pulled at 28688 bytes (1.20.0 again at 26900): appVersion ==
+# version, values identical to 1.20.0 outside comments. From 1.21.0 `rdc.image.tag` defaults to
+# the chart's appVersion; the explicit pin below still overrides it and is kept equal.
+# Breaking changes 1.21.0..1.24.0, read against this repo: all generated controllers restart once
+# on upgrade (1.21.0); downgrading the CRD chart prunes the new optional `omitUnchanged`, which
+# nothing here sets (1.21.0); upgrading with async operations in flight can duplicate vendor
+# resources (1.22.0) -- no RestDefinition here declares an async block, and the lab installs a
+# fresh cluster per run.
+# NO CI JOB INSTALLS THIS PIN: the proof that it works with these RestDefinitions is the
 # lab run, which installs it with `make krateo-up`.
-KRATEO_OASGEN_VERSION ?= 1.20.0
+KRATEO_OASGEN_VERSION ?= 1.24.0
 # Kept explicit and equal rather than letting the chart default it. The 0.54.1
 # chart ships `rdc.image.tag: ""`, the helm idiom for "use appVersion", so the
 # default would resolve to the same thing -- but silently, and a future chart
@@ -560,7 +574,7 @@ KRATEO_OASGEN_VERSION ?= 1.20.0
 # provider pin that had the same defect and was fixed hours earlier. I corrected one
 # pin and did not audit its neighbour: checks on the value you changed pass by
 # construction, and the damage is in what you inherited.
-KRATEO_RDC_VERSION    ?= 1.20.0
+KRATEO_RDC_VERSION    ?= 1.24.0
 # Both pins VERIFIED ON THE LAB 2026-11-12: provider and all seven generated
 # controllers rolled to 0.61.0, 32 CRs survived uid-for-uid at 32/32 Ready, and the
 # running pod's imageID matched the index digest verified before install.
@@ -1222,8 +1236,8 @@ check-core-provider-upgrade-path:   # pinning core-provider >= 2.13.159 without 
 check-spec-update-path:   # a settable spec field on a kind with no `update` verb is silently unappliable
 # A kind that exposes settable spec fields and declares no `update` action has nothing to
 # call when a user edits one: the edit changes nothing and the CR keeps reading healthy.
-# oasgen 1.8.2 made SpecChangeNoUpdateVerb able to fire. The install pin is now 1.20.0
-# (2026-12-22; 1.8.5 from 2026-12-06, 1.8.3 from 2026-12-05). A pin moving is not a cluster
+# oasgen 1.8.2 made SpecChangeNoUpdateVerb able to fire. The install pin is now 1.24.0
+# (2026-12-26; 1.20.0 from 2026-12-22, 1.8.5 from 2026-12-06, 1.8.3 from 2026-12-05). A pin moving is not a cluster
 # moving: only a cluster installed by `make krateo-up` at this pin runs it.
 # 1.8.5 MATTERS TO THIS CONDITION IN PARTICULAR: it fixes a condition being set and then
 # discarded by the status write. So from 1.8.2 to 1.8.4 this condition could fire and be dropped
