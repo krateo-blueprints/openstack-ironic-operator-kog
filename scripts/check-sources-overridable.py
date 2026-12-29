@@ -383,7 +383,11 @@ def selftest():
     arm("a duplicate mirror is accepted",
         [(tpl, "{{- if eq $prev.url $url -}}", "{{- if false -}}", 1)], msg="a mirror listed twice")
     arm("the values schema accepts a quote",
-        [("values.schema.json", "^(https?://[^\\\\s\\\"'`$\\\\\\\\]+)?$", "^(.*)$", 5)],
+        # The URL form as values.schema.json writes it (JSON-escaped): sources.*, cni.manifestUrl and the
+        # two ironicAuth URLs share it.
+        [("values.schema.json",
+          json.dumps("^(https?://[^\\s\"'`$\\\\\\x00-\\x1f\\x7f-\\x9f\u2028\u2029\ufffe\uffff]+)?$")[1:-1],
+          "^(.*)$", 8)],
         msg="was not refused by the values schema")
 
     _which, _run = shutil.which, subprocess.run
