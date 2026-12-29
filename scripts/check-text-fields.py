@@ -9,6 +9,9 @@ THE RULES (baremetal-host 0.8.4, kubernetes-cluster 0.17.16)
   one line   no such pattern accepts a line break or another control character. MULTI_LINE
              lists the fields that hold a multi-line text by design, with where it goes.
   names      every name field (NAME_FIELDS) accepts a DNS-1123 name and refuses anything else.
+  any depth  each chart runs its `<chart>.textIsYaml` helper on the whole of .Values, from a
+             template that renders unconditionally (CALL_SITE), so keys and text inside the
+             free-form objects (driver_info, ports, extra, ...) are checked too.
 
 The patterns are read as JSON Schema reads them: `$` is the end of the text (Python's `$` also
 matches before a final newline, so it is probed as `\\Z`).
@@ -38,6 +41,7 @@ MULTI_LINE = {
 }
 NAME_FIELDS = re.compile(r"(^|\.)(nodeName|clusterName|nodeNamespace|lifecycleNamespace|serviceAccountNamespace|targetNode)$"
                          r"|(^|\.)(configurationRef|bmcSecret)\.(name|namespace)$")
+CALL_SITE = {"baremetal-host": "node.yaml", "kubernetes-cluster": "validate.yaml"}
 NAME_OK = ["blade01", "lab-ha", "a"]
 NAME_BAD = ["Blade01", "a_b", "-a", "a b", "a.b/c"]
 # Line breaks (NEL, U+2028 and U+2029 included), other control characters, and U+FFFE/U+FFFF,
@@ -140,6 +144,17 @@ def check(chart, schema, templates):
             if bad or good:
                 findings.append(f"{chart}: {path} is a name field and its pattern is not a DNS-1123 name "
                                 f"(accepts {bad}, refuses {good})")
+    site = templates.get(CALL_SITE[chart], "")
+    call = f'include "{chart}.textIsYaml" .Values'
+    first = next((line for line in site.splitlines() if "{{" in line and not line.lstrip().startswith(("{{/*", "{{- /*"))
+                  and "*/" not in line), "")
+    if f'define "{chart}.textIsYaml"' not in templates.get("_helpers.tpl", ""):
+        findings.append(f"{chart}: _helpers.tpl does not define {chart}.textIsYaml")
+    if call not in site:
+        findings.append(f"{chart}: templates/{CALL_SITE[chart]} does not run {chart}.textIsYaml on .Values")
+    elif call not in first:
+        findings.append(f"{chart}: templates/{CALL_SITE[chart]} runs {chart}.textIsYaml, but not as its first action, "
+                        "so a condition before it can skip it")
     rs = reads(templates)
     for path, name in sorted(rs):
         if path.split(".")[0] in INTERNAL.get(chart, set()):
@@ -188,6 +203,15 @@ def self_test(data):
         # the form kubeVip.image had through 0.17.15: Go's \s does not take NEL or U+2028
         d["kubernetes-cluster"][0]["properties"]["kubeVip"]["properties"]["image"]["pattern"] = "^([^\\s\"'`$\\\\]+)?$"
 
+    def no_call(d):
+        t = d["kubernetes-cluster"][1]["validate.yaml"]
+        d["kubernetes-cluster"][1]["validate.yaml"] = t.replace('include "kubernetes-cluster.textIsYaml" .Values', 'include "kubernetes-cluster.configurationRef" .')
+
+    def gated_call(d):
+        t = d["baremetal-host"][1]["node.yaml"]
+        line = '{{- $_ := include "baremetal-host.textIsYaml" .Values -}}\n'
+        d["baremetal-host"][1]["node.yaml"] = t.replace(line, "").replace("{{- if .Values.nodeName }}\n", "{{- if .Values.nodeName }}\n" + line, 1)
+
     def undeclared(d):
         d["baremetal-host"][1]["node.yaml"] += "\n{{ .Values.notDeclaredAnywhere }}\n"
 
@@ -199,6 +223,8 @@ def self_test(data):
         mutant("a pattern that accepts a line break", multi_line, "ironicAuth.password pattern accepts a line break"),
         mutant("a name field with a one-line pattern only", loose_name, "clusterName is a name field"),
         mutant("a [^\\s...] pattern without the control characters", go_space_gap, "kubeVip.image pattern accepts"),
+        mutant("the whole-values check not run", no_call, "does not run kubernetes-cluster.textIsYaml"),
+        mutant("the whole-values check behind a condition", gated_call, "but not as its first action"),
         mutant("a template reading an undeclared value", undeclared, "reads .Values.notDeclaredAnywhere"),
         mutant("an undeclared value read through (.Values.x).y", undeclared_paren, "reads .Values.join.cpEndpointPolls"),
     ]

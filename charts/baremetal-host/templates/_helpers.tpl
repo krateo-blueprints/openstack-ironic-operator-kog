@@ -431,3 +431,24 @@
 {{- toYaml $extra -}}
 {{- end -}}
 {{- end -}}
+
+{{/* Every key and every text value of the values, at any depth, is text YAML can carry:
+     no control character other than tab, line feed and carriage return in a value (none at
+     all in a key), no DEL, no C1 control, no U+2028/U+2029, no U+FFFE/U+FFFF. Anything
+     else is refused with a fixed sentence. Called once on .Values. */}}
+{{- define "baremetal-host.textIsYaml" -}}
+{{- if kindIs "string" . -}}
+{{- if regexMatch "[\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f-\\x9f\\x{2028}\\x{2029}\\x{fffe}\\x{ffff}]" . -}}
+{{- fail "baremetal-host: a value holds a control character, U+2028, U+2029, U+FFFE or U+FFFF. Remove it: such text cannot be written to YAML." -}}
+{{- end -}}
+{{- else if kindIs "map" . -}}
+{{- range $k, $v := . -}}
+{{- if regexMatch "[\\x00-\\x1f\\x7f-\\x9f\\x{2028}\\x{2029}\\x{fffe}\\x{ffff}]" $k -}}
+{{- fail "baremetal-host: a key holds a control character, U+2028, U+2029, U+FFFE or U+FFFF. Remove it: such text cannot be written to YAML." -}}
+{{- end -}}
+{{- include "baremetal-host.textIsYaml" $v -}}
+{{- end -}}
+{{- else if kindIs "slice" . -}}
+{{- range . -}}{{- include "baremetal-host.textIsYaml" . -}}{{- end -}}
+{{- end -}}
+{{- end -}}

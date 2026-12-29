@@ -1,6 +1,7 @@
 # BaremetalNode CR — RDC syncs this to Ironic. instance_info is assembled from spec.image +
 # spec.configDrive (see _helpers.tpl). Only emit instance_info when image.source is set,
 # otherwise Ironic complains about empty image_source on the way to active.
+{{- $_ := include "baremetal-host.textIsYaml" .Values -}}
 {{- if .Values.nodeName }}
 {{- include "baremetal-host.validateConfigDrive" . -}}
 {{- $instanceInfo := include "baremetal-host.instanceInfo" . | fromYaml }}
