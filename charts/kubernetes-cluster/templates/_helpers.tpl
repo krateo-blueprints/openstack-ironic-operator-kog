@@ -1212,7 +1212,7 @@ __CONFIGDRIVE_HASH_SENTINEL__
     leaves the machine that owns it):
 
       sudo env KUBECONFIG=/etc/kubernetes/admin.conf \
-        hydrophone --conformance --output-dir {{ $out }}
+        hydrophone --conformance --output-dir {{ include "kubernetes-cluster.shellQuote" $out }}
 
     Takes roughly two hours. Produces e2e.log and junit_01.xml here.
     Both are what CNCF wants attached to a submission.
@@ -2047,7 +2047,7 @@ write_files:
         {{- end }}
         echo "cilium: k8sServiceHost=$CILIUM_K8S_HOST k8sServicePort=$CILIUM_K8S_PORT"
         if helm upgrade --install cilium cilium/cilium \
-             --version {{ .Values.cni.version | default "1.20.4" }} \
+             --version {{ include "kubernetes-cluster.shellQuote" (.Values.cni.version | default "1.20.4") }} \
              --namespace kube-system \
              --set ipam.mode=kubernetes \
              {{- if (.Values.cni).kubeProxyReplacement }}
