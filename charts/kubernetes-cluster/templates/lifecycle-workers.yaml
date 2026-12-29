@@ -36,7 +36,7 @@
 {{- $workers := concat (default (list) (default (dict) .Values.workers).nodes) $draining -}}
 {{- range $idx, $w := $workers }}
 ---
-apiVersion: {{ include "kubernetes-cluster.lifecycleApiVersion" $ }}
+apiVersion: {{ include "kubernetes-cluster.lifecycleApiVersion" $ | quote }}
 kind: {{ include "kubernetes-cluster.lifecycleKind" $ }}
 metadata:
   name: {{ printf "%s-worker-%s" $cluster $w.nodeName | quote }}
@@ -120,7 +120,7 @@ spec:
 {{- $drainDone := include "kubernetes-cluster.workerUndeployOpen" $drainCtx -}}
 {{- if $drainDone }}
 ---
-apiVersion: {{ include "kubernetes-cluster.lifecycleApiVersion" $ }}
+apiVersion: {{ include "kubernetes-cluster.lifecycleApiVersion" $ | quote }}
 kind: {{ include "kubernetes-cluster.lifecycleKind" $ }}
 metadata:
   name: {{ printf "%s-worker-%s" $cluster $w.nodeName | quote }}
@@ -211,7 +211,7 @@ spec:
 {{- $wFailed := default (list) (default (dict) .Values.workers).failedNodes -}}
 {{- range $idx, $w := $wFailed }}
 ---
-apiVersion: {{ include "kubernetes-cluster.lifecycleApiVersion" $ }}
+apiVersion: {{ include "kubernetes-cluster.lifecycleApiVersion" $ | quote }}
 kind: {{ include "kubernetes-cluster.lifecycleKind" $ }}
 metadata:
   name: {{ printf "%s-worker-%s" $cluster $w.nodeName | quote }}

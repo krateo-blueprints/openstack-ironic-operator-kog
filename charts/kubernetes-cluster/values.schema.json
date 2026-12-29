@@ -10,12 +10,16 @@
     "clusterName": {
       "type": "string",
       "description": "Name of the Kubernetes cluster. Used as the prefix for every bare-metal host this blueprint renders, so it must be a valid DNS-1123 label.",
-      "title": "Cluster name"
+      "title": "Cluster name",
+      "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$",
+      "maxLength": 63
     },
     "k8sVersion": {
       "type": "string",
       "description": "Version of Kubernetes to install, as published by pkgs.k8s.io -- for example v1.36.6. Drives the kubeadm, kubelet and kubectl package version on every node, so it must be a version that repository actually carries. Upstream Kubernetes is installed unmodified.",
-      "title": "Kubernetes version"
+      "title": "Kubernetes version",
+      "pattern": "^v[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.]+)?$",
+      "maxLength": 64
     },
     "cni": {
       "type": [
@@ -26,12 +30,15 @@
         "install": {
           "type": "string",
           "title": "CNI plugin",
-          "description": "Set to `cilium` to install Cilium with Helm -- the default, and the only value with a supported path. Any other value applies the manifest at `manifestUrl` with kubectl instead, which is how you bring your own CNI."
+          "description": "Set to `cilium` to install Cilium with Helm -- the default, and the only value with a supported path. Any other value applies the manifest at `manifestUrl` with kubectl instead, which is how you bring your own CNI.",
+          "pattern": "^[A-Za-z0-9._-]*$",
+          "maxLength": 64
         },
         "manifestUrl": {
           "type": "string",
           "title": "CNI manifest URL",
-          "description": "Manifest applied with kubectl when `install` is not `cilium`. Note that a CNI without NetworkPolicy support -- Flannel, for one -- gives you a cluster that cannot express which pods may not talk to which."
+          "description": "Manifest applied with kubectl when `install` is not `cilium`. Note that a CNI without NetworkPolicy support -- Flannel, for one -- gives you a cluster that cannot express which pods may not talk to which.",
+          "pattern": "^(https?://[^\\s\"'`$\\\\\\x00-\\x1f\\x7f-\\x9f\u2028\u2029]+)?$"
         },
         "version": {
           "type": [
@@ -39,7 +46,9 @@
             "null"
           ],
           "description": "Cilium chart version to install. Pin a stable release: a pre-release under hardware that takes a wipe-and-redeploy cycle to recover is not worth the risk.",
-          "title": "Cilium version"
+          "title": "Cilium version",
+          "pattern": "^(v?[0-9][0-9A-Za-z.+-]*)?$",
+          "maxLength": 64
         },
         "helmVersion": {
           "type": [
@@ -47,7 +56,9 @@
             "null"
           ],
           "description": "Version of the Helm binary fetched onto the first control plane node, which has no Helm package of its own. Only used by the Cilium path.",
-          "title": "Helm version"
+          "title": "Helm version",
+          "pattern": "^(v?[0-9][0-9A-Za-z.+-]*)?$",
+          "maxLength": 64
         },
         "kubeProxyReplacement": {
           "type": [
@@ -70,12 +81,16 @@
         "podCIDR": {
           "type": "string",
           "title": "Pod CIDR",
-          "description": "Address range pods are allocated from. Must not overlap the Service CIDR or anything routable on the blades' own network."
+          "description": "Address range pods are allocated from. Must not overlap the Service CIDR or anything routable on the blades' own network.",
+          "pattern": "^[0-9A-Fa-f.:/,]+$",
+          "maxLength": 128
         },
         "serviceCIDR": {
           "type": "string",
           "title": "Service CIDR",
-          "description": "Address range ClusterIP Services are allocated from. Must not overlap the pod CIDR."
+          "description": "Address range ClusterIP Services are allocated from. Must not overlap the pod CIDR.",
+          "pattern": "^[0-9A-Fa-f.:/,]+$",
+          "maxLength": 128
         },
         "managementApiReachability": {
           "type": [
@@ -119,7 +134,8 @@
             "null"
           ],
           "title": "Image URL",
-          "description": "URL of the OS image, reachable from the Ironic conductor. Every node in the cluster is deployed from this one image."
+          "description": "URL of the OS image, reachable from the Ironic conductor. Every node in the cluster is deployed from this one image.",
+          "pattern": "^([^\\s\"'`$\\\\\\x00-\\x1f\\x7f-\\x9f\u2028\u2029]+)?$"
         },
         "checksum": {
           "type": [
@@ -127,7 +143,8 @@
             "null"
           ],
           "title": "Image checksum",
-          "description": "Checksum of the image, or the URL of a checksum file. Ironic verifies the image against it before writing it to disk."
+          "description": "Checksum of the image, or the URL of a checksum file. Ironic verifies the image against it before writing it to disk.",
+          "pattern": "^([^\\s\"'`$\\\\\\x00-\\x1f\\x7f-\\x9f\u2028\u2029]+)?$"
         }
       },
       "title": "Operating system image",
@@ -145,7 +162,7 @@
           ],
           "title": "Kubernetes apt repository",
           "description": "Base URL of the Kubernetes apt repository. The chart appends /<minor of the Kubernetes version>/deb/. Empty means https://pkgs.k8s.io/core:/stable:",
-          "pattern": "^(https?://[^\\s\"'`$\\\\]+)?$"
+          "pattern": "^(https?://[^\\s\"'`$\\\\\\x00-\\x1f\\x7f-\\x9f\u2028\u2029]+)?$"
         },
         "containerdApt": {
           "type": [
@@ -154,7 +171,7 @@
           ],
           "title": "containerd apt repository",
           "description": "Base URL of Docker's Debian apt repository, which provides containerd 2.x. Empty means https://download.docker.com/linux/debian",
-          "pattern": "^(https?://[^\\s\"'`$\\\\]+)?$"
+          "pattern": "^(https?://[^\\s\"'`$\\\\\\x00-\\x1f\\x7f-\\x9f\u2028\u2029]+)?$"
         },
         "containerdAptSuite": {
           "type": [
@@ -172,7 +189,7 @@
           ],
           "title": "Helm downloads",
           "description": "Base URL of the Helm release tarballs, used to install Cilium. Empty means https://get.helm.sh",
-          "pattern": "^(https?://[^\\s\"'`$\\\\]+)?$"
+          "pattern": "^(https?://[^\\s\"'`$\\\\\\x00-\\x1f\\x7f-\\x9f\u2028\u2029]+)?$"
         },
         "ciliumCharts": {
           "type": [
@@ -181,7 +198,7 @@
           ],
           "title": "Cilium chart repository",
           "description": "Helm repository holding the Cilium chart. Empty means https://helm.cilium.io/",
-          "pattern": "^(https?://[^\\s\"'`$\\\\]+)?$"
+          "pattern": "^(https?://[^\\s\"'`$\\\\\\x00-\\x1f\\x7f-\\x9f\u2028\u2029]+)?$"
         },
         "hydrophone": {
           "type": [
@@ -190,7 +207,7 @@
           ],
           "title": "hydrophone downloads",
           "description": "Base URL of the hydrophone release assets, used when the conformance runner is installed. Empty means https://github.com/kubernetes-sigs/hydrophone/releases/download",
-          "pattern": "^(https?://[^\\s\"'`$\\\\]+)?$"
+          "pattern": "^(https?://[^\\s\"'`$\\\\\\x00-\\x1f\\x7f-\\x9f\u2028\u2029]+)?$"
         },
         "registryMirrors": {
           "type": "array",
@@ -215,7 +232,7 @@
                 "type": "string",
                 "title": "Mirror URL",
                 "description": "URL of the mirror, for example https://mirror.example.com.",
-                "pattern": "^https?://[^\\s\"'`$\\\\]+$"
+                "pattern": "^https?://[^\\s\"'`$\\\\\\x00-\\x1f\\x7f-\\x9f\u2028\u2029]+$"
               },
               "overridePath": {
                 "type": "boolean",
@@ -239,7 +256,7 @@
           ],
           "title": "kube-vip image",
           "description": "Image of the kube-vip static pod, for example from a private registry. Empty means ghcr.io/kube-vip/kube-vip:v0.8.7.",
-          "pattern": "^([^\\s\"'`$\\\\]+)?$"
+          "pattern": "^([^\\s\"'`$\\\\\\x00-\\x1f\\x7f-\\x9f\u2028\u2029]+)?$"
         }
       }
     },
@@ -249,12 +266,16 @@
         "null"
       ],
       "title": "Host namespace",
-      "description": "Namespace the bare-metal host resources are created in. Defaults to the namespace of the cluster composition itself."
+      "description": "Namespace the bare-metal host resources are created in. Defaults to the namespace of the cluster composition itself.",
+      "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$",
+      "maxLength": 63
     },
     "ownerProjectId": {
       "type": "string",
       "title": "Owning project ID",
-      "description": "The ID (not the name) of the OpenStack project that owns every blade in this cluster. Passed to each `baremetal-host` child, which renders `spec.owner` so Ironic's node `owner` is desired state. Ironic grants a project-scoped credential access to a node only when its token's project ID matches the node's owner, so a name matches nothing. Empty means do not set it, and a node with no owner is reachable only by system-scoped credentials."
+      "description": "The ID (not the name) of the OpenStack project that owns every blade in this cluster. Passed to each `baremetal-host` child, which renders `spec.owner` so Ironic's node `owner` is desired state. Ironic grants a project-scoped credential access to a node only when its token's project ID matches the node's owner, so a name matches nothing. Empty means do not set it, and a node with no owner is reachable only by system-scoped credentials.",
+      "pattern": "^[A-Za-z0-9._-]*$",
+      "maxLength": 255
     },
     "configurationRef": {
       "type": "object",
@@ -262,12 +283,16 @@
         "name": {
           "type": "string",
           "title": "Name",
-          "description": "Name of the Ironic endpoint configuration resource."
+          "description": "Name of the Ironic endpoint configuration resource.",
+          "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$",
+          "maxLength": 253
         },
         "namespace": {
           "type": "string",
           "title": "Namespace",
-          "description": "Leave empty. The configuration is always read from the namespace the blades' resources are created in (lifecycleNamespace, or this composition's namespace when that is empty), so it must live there. A value naming another namespace is refused at render."
+          "description": "Leave empty. The configuration is always read from the namespace the blades' resources are created in (lifecycleNamespace, or this composition's namespace when that is empty), so it must live there. A value naming another namespace is refused at render.",
+          "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$",
+          "maxLength": 63
         }
       },
       "title": "Ironic endpoint reference",
@@ -286,7 +311,8 @@
             "null"
           ],
           "title": "Keystone URL",
-          "description": "Keystone identity endpoint, as reachable from the blades -- for example http://192.0.2.1:5000."
+          "description": "Keystone identity endpoint, as reachable from the blades -- for example http://192.0.2.1:5000.",
+          "pattern": "^(https?://[^\\s\"'`$\\\\\\x00-\\x1f\\x7f-\\x9f\u2028\u2029]+)?$"
         },
         "ironicUrl": {
           "type": [
@@ -294,7 +320,8 @@
             "null"
           ],
           "title": "Ironic API URL",
-          "description": "Ironic bare-metal API endpoint, as reachable from the blades -- for example http://192.0.2.1:6385. This is the endpoint the blades actually use."
+          "description": "Ironic bare-metal API endpoint, as reachable from the blades -- for example http://192.0.2.1:6385. This is the endpoint the blades actually use.",
+          "pattern": "^(https?://[^\\s\"'`$\\\\\\x00-\\x1f\\x7f-\\x9f\u2028\u2029]+)?$"
         },
         "username": {
           "type": [
@@ -302,7 +329,8 @@
             "null"
           ],
           "title": "Keystone username",
-          "description": "Keystone user the blades authenticate as. A user scoped to just the one project, with the member role, is enough -- updating a node's extra fields needs no administrator."
+          "description": "Keystone user the blades authenticate as. A user scoped to just the one project, with the member role, is enough -- updating a node's extra fields needs no administrator.",
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\u2028\u2029]*$"
         },
         "password": {
           "type": [
@@ -310,7 +338,8 @@
             "null"
           ],
           "title": "Keystone password",
-          "description": "Password for that user. It is written into each control plane's first-boot configuration in plain text and is readable by anyone who can read the rendered host resource, so use a dedicated credential and rotate it rather than reusing an administrator's."
+          "description": "Password for that user. It is written into each control plane's first-boot configuration in plain text and is readable by anyone who can read the rendered host resource, so use a dedicated credential and rotate it rather than reusing an administrator's.",
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\u2028\u2029]*$"
         },
         "userDomain": {
           "type": [
@@ -318,7 +347,8 @@
             "null"
           ],
           "title": "Keystone user domain",
-          "description": "Identity domain the user belongs to. `Default` unless your deployment says otherwise."
+          "description": "Identity domain the user belongs to. `Default` unless your deployment says otherwise.",
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\u2028\u2029]*$"
         }
       },
       "title": "Ironic credentials for the blades"
@@ -333,7 +363,8 @@
             "null"
           ],
           "title": "API server CA bundle",
-          "description": "CA certificate for the management cluster's API server. Optional: the blueprint reads the cluster's own published root CA. Set it only where that publisher is disabled."
+          "description": "CA certificate for the management cluster's API server. Optional: the blueprint reads the cluster's own published root CA. Set it only where that publisher is disabled.",
+          "pattern": "^[-A-Za-z0-9+/= \\r\\n]*$"
         },
         "serviceAccountNamespace": {
           "type": [
@@ -341,7 +372,9 @@
             "null"
           ],
           "title": "Service account namespace",
-          "description": "Namespace for the service account a control plane uses to publish its join token. Defaults to the namespace of the cluster composition."
+          "description": "Namespace for the service account a control plane uses to publish its join token. Defaults to the namespace of the cluster composition.",
+          "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$",
+          "maxLength": 63
         }
       },
       "title": "Management cluster access"
@@ -355,7 +388,9 @@
             "null"
           ],
           "description": "Stable address clients and joining nodes use to reach the API server. Optional: leave empty and a single node advertises its own address, while a multi-node control plane derives a free one in the blades' subnet and publishes it. If you set one, it must be an IPv4 address (optionally with :port) inside one of the blades' own subnets, because the control plane claims it on a blade with kube-vip. A hostname, or a load balancer address outside the blades' subnets, is refused.",
-          "title": "API server endpoint"
+          "title": "API server endpoint",
+          "pattern": "^([0-9A-Za-z.:\\[\\]-]+)?$",
+          "maxLength": 255
         },
         "advertiseSubnet": {
           "type": [
@@ -379,7 +414,9 @@
                 "null"
               ],
               "title": "etcd package",
-              "description": "VESTIGIAL SINCE v0.12.0 AND READ BY NOTHING - v0.12.0 reverted to kubeadm-stacked etcd and deleted the snapshot CronJob, so there are no scheduled etcd backups and setting this has no effect. Kept so existing CRs still validate. Was: apt package and version installed on the control plane nodes, for example etcd-server=3.5.16-4. Any etcd 3.x speaks the same gRPC API to the API server."
+              "description": "VESTIGIAL SINCE v0.12.0 AND READ BY NOTHING - v0.12.0 reverted to kubeadm-stacked etcd and deleted the snapshot CronJob, so there are no scheduled etcd backups and setting this has no effect. Kept so existing CRs still validate. Was: apt package and version installed on the control plane nodes, for example etcd-server=3.5.16-4. Any etcd 3.x speaks the same gRPC API to the API server.",
+              "pattern": "^([a-z0-9][a-z0-9.+:=~-]*)?$",
+              "maxLength": 255
             },
             "snapshotImage": {
               "type": [
@@ -387,7 +424,8 @@
                 "null"
               ],
               "title": "etcdctl image",
-              "description": "VESTIGIAL SINCE v0.12.0 AND READ BY NOTHING - v0.12.0 reverted to kubeadm-stacked etcd and deleted the snapshot CronJob, so there are no scheduled etcd backups and setting this has no effect. Kept so existing CRs still validate. Was: Container image providing etcdctl for the snapshot job. Match it to the etcd minor version installed on the nodes."
+              "description": "VESTIGIAL SINCE v0.12.0 AND READ BY NOTHING - v0.12.0 reverted to kubeadm-stacked etcd and deleted the snapshot CronJob, so there are no scheduled etcd backups and setting this has no effect. Kept so existing CRs still validate. Was: Container image providing etcdctl for the snapshot job. Match it to the etcd minor version installed on the nodes.",
+              "pattern": "^([^\\s\"'`$\\\\\\x00-\\x1f\\x7f-\\x9f\u2028\u2029]+)?$"
             },
             "snapshotSchedule": {
               "type": [
@@ -395,7 +433,9 @@
                 "null"
               ],
               "title": "Snapshot schedule",
-              "description": "VESTIGIAL SINCE v0.12.0 AND READ BY NOTHING - v0.12.0 reverted to kubeadm-stacked etcd and deleted the snapshot CronJob, so there are no scheduled etcd backups and setting this has no effect. Kept so existing CRs still validate. Was: Cron schedule for etcd snapshots. Defaults to every six hours."
+              "description": "VESTIGIAL SINCE v0.12.0 AND READ BY NOTHING - v0.12.0 reverted to kubeadm-stacked etcd and deleted the snapshot CronJob, so there are no scheduled etcd backups and setting this has no effect. Kept so existing CRs still validate. Was: Cron schedule for etcd snapshots. Defaults to every six hours.",
+              "pattern": "^[0-9A-Za-z*/,@ -]*$",
+              "maxLength": 255
             },
             "snapshotRetentionDays": {
               "type": [
@@ -423,7 +463,9 @@
                   "null"
                 ],
                 "title": "Host name",
-                "description": "Name of the blade. Must be a valid DNS-1123 label, and becomes the Kubernetes node's name in the cluster."
+                "description": "Name of the blade. Must be a valid DNS-1123 label, and becomes the Kubernetes node's name in the cluster.",
+                "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$",
+                "maxLength": 63
               },
               "nodeUuid": {
                 "type": [
@@ -431,7 +473,8 @@
                   "null"
                 ],
                 "title": "Ironic node UUID",
-                "description": "UUID of an Ironic node that already exists. Leave empty to have Ironic allocate one on first registration."
+                "description": "UUID of an Ironic node that already exists. Leave empty to have Ironic allocate one on first registration.",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})?$"
               },
               "parentNode": {
                 "type": [
@@ -439,7 +482,9 @@
                   "null"
                 ],
                 "title": "Parent node",
-                "description": "UUID or name of a parent Ironic node, for hardware modelled as a child of an enclosure or chassis. Leave empty for a standalone server."
+                "description": "UUID or name of a parent Ironic node, for hardware modelled as a child of an enclosure or chassis. Leave empty for a standalone server.",
+                "pattern": "^[A-Za-z0-9._~-]*$",
+                "maxLength": 255
               },
               "oobIp": {
                 "type": [
@@ -447,7 +492,9 @@
                   "null"
                 ],
                 "description": "Address of this node's out-of-band management NIC. Required for a multi-node control plane: etcd binds its peer and client URLs to it, and it is written into the etcd server certificate. Use the management NIC rather than the data NIC, whose DHCP lease changes across reboots and breaks the etcd peer URLs.",
-                "title": "Management NIC address"
+                "title": "Management NIC address",
+                "pattern": "^[0-9A-Fa-f.:]*$",
+                "maxLength": 45
               },
               "driver": {
                 "type": [
@@ -455,7 +502,9 @@
                   "null"
                 ],
                 "title": "BMC driver",
-                "description": "Ironic hardware driver for this blade's management controller -- `redfish` where it is available, otherwise `ipmi`."
+                "description": "Ironic hardware driver for this blade's management controller -- `redfish` where it is available, otherwise `ipmi`.",
+                "pattern": "^[A-Za-z0-9._-]*$",
+                "maxLength": 64
               },
               "driver_info": {
                 "type": [
@@ -484,12 +533,16 @@
                   "name": {
                     "type": "string",
                     "title": "Secret name",
-                    "description": "Secret in the namespace the node CR is rendered into. Empty disables the pointer."
+                    "description": "Secret in the namespace the node CR is rendered into. Empty disables the pointer.",
+                    "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$",
+                    "maxLength": 253
                   },
                   "key": {
                     "type": "string",
                     "title": "Key within the Secret",
-                    "description": "Defaults to `redfish_password` when omitted."
+                    "description": "Defaults to `redfish_password` when omitted.",
+                    "pattern": "^[-._a-zA-Z0-9]*$",
+                    "maxLength": 253
                   }
                 }
               }
@@ -509,7 +562,9 @@
                 "null"
               ],
               "title": "Host name",
-              "description": "Name of the blade. Must be a valid DNS-1123 label, and becomes the Kubernetes node's name in the cluster."
+              "description": "Name of the blade. Must be a valid DNS-1123 label, and becomes the Kubernetes node's name in the cluster.",
+              "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$",
+              "maxLength": 63
             },
             "nodeUuid": {
               "type": [
@@ -517,7 +572,8 @@
                 "null"
               ],
               "title": "Ironic node UUID",
-              "description": "UUID of an Ironic node that already exists. Leave empty to have Ironic allocate one on first registration."
+              "description": "UUID of an Ironic node that already exists. Leave empty to have Ironic allocate one on first registration.",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})?$"
             },
             "parentNode": {
               "type": [
@@ -525,7 +581,9 @@
                 "null"
               ],
               "title": "Parent node",
-              "description": "UUID or name of a parent Ironic node, for hardware modelled as a child of an enclosure or chassis. Leave empty for a standalone server."
+              "description": "UUID or name of a parent Ironic node, for hardware modelled as a child of an enclosure or chassis. Leave empty for a standalone server.",
+              "pattern": "^[A-Za-z0-9._~-]*$",
+              "maxLength": 255
             },
             "driver": {
               "type": [
@@ -533,7 +591,9 @@
                 "null"
               ],
               "title": "BMC driver",
-              "description": "Ironic hardware driver for this blade's management controller -- `redfish` where it is available, otherwise `ipmi`."
+              "description": "Ironic hardware driver for this blade's management controller -- `redfish` where it is available, otherwise `ipmi`.",
+              "pattern": "^[A-Za-z0-9._-]*$",
+              "maxLength": 64
             },
             "driver_info": {
               "type": [
@@ -562,12 +622,16 @@
                 "name": {
                   "type": "string",
                   "title": "Secret name",
-                  "description": "Secret in the namespace the node CR is rendered into. Empty disables the pointer."
+                  "description": "Secret in the namespace the node CR is rendered into. Empty disables the pointer.",
+                  "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$",
+                  "maxLength": 253
                 },
                 "key": {
                   "type": "string",
                   "title": "Key within the Secret",
-                  "description": "Defaults to `redfish_password` when omitted."
+                  "description": "Defaults to `redfish_password` when omitted.",
+                  "pattern": "^[-._a-zA-Z0-9]*$",
+                  "maxLength": 253
                 }
               }
             }
@@ -587,7 +651,9 @@
                 "null"
               ],
               "title": "Node to upgrade",
-              "description": "Name of the one control plane node to reimage now, so it comes back on the current Kubernetes version. Clear it, or move it on to the next node, once the host reports itself provisioned again. Never name more than one."
+              "description": "Name of the one control plane node to reimage now, so it comes back on the current Kubernetes version. Clear it, or move it on to the next node, once the host reports itself provisioned again. Never name more than one.",
+              "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$",
+              "maxLength": 63
             }
           },
           "title": "Kubernetes upgrade"
@@ -613,7 +679,9 @@
                       "null"
                     ],
                     "title": "Host name",
-                    "description": "Name of the blade. Must be a valid DNS-1123 label, and becomes the Kubernetes node's name in the cluster."
+                    "description": "Name of the blade. Must be a valid DNS-1123 label, and becomes the Kubernetes node's name in the cluster.",
+                    "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$",
+                    "maxLength": 63
                   },
                   "nodeUuid": {
                     "type": [
@@ -621,7 +689,8 @@
                       "null"
                     ],
                     "title": "Ironic node UUID",
-                    "description": "UUID of an Ironic node that already exists. Leave empty to have Ironic allocate one on first registration."
+                    "description": "UUID of an Ironic node that already exists. Leave empty to have Ironic allocate one on first registration.",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})?$"
                   },
                   "parentNode": {
                     "type": [
@@ -629,7 +698,9 @@
                       "null"
                     ],
                     "title": "Parent node",
-                    "description": "UUID or name of a parent Ironic node, for hardware modelled as a child of an enclosure or chassis. Leave empty for a standalone server."
+                    "description": "UUID or name of a parent Ironic node, for hardware modelled as a child of an enclosure or chassis. Leave empty for a standalone server.",
+                    "pattern": "^[A-Za-z0-9._~-]*$",
+                    "maxLength": 255
                   },
                   "driver": {
                     "type": [
@@ -637,7 +708,9 @@
                       "null"
                     ],
                     "title": "BMC driver",
-                    "description": "Ironic hardware driver for this blade's management controller -- `redfish` where it is available, otherwise `ipmi`."
+                    "description": "Ironic hardware driver for this blade's management controller -- `redfish` where it is available, otherwise `ipmi`.",
+                    "pattern": "^[A-Za-z0-9._-]*$",
+                    "maxLength": 64
                   },
                   "driver_info": {
                     "type": [
@@ -679,12 +752,16 @@
                       "name": {
                         "type": "string",
                         "title": "Secret name",
-                        "description": "Secret in the namespace the node CR is rendered into. Empty disables the pointer."
+                        "description": "Secret in the namespace the node CR is rendered into. Empty disables the pointer.",
+                        "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$",
+                        "maxLength": 253
                       },
                       "key": {
                         "type": "string",
                         "title": "Key within the Secret",
-                        "description": "Defaults to `redfish_password` when omitted."
+                        "description": "Defaults to `redfish_password` when omitted.",
+                        "pattern": "^[-._a-zA-Z0-9]*$",
+                        "maxLength": 253
                       }
                     }
                   }
@@ -714,7 +791,9 @@
             "null"
           ],
           "description": "How long to wait for a removed worker's pods to be evicted before releasing the hardware anyway -- for example 5m.",
-          "title": "Drain timeout"
+          "title": "Drain timeout",
+          "pattern": "^(([0-9]+(\\.[0-9]+)?(ns|us|ms|s|m|h))+)?$",
+          "maxLength": 32
         },
         "drainImage": {
           "type": [
@@ -722,7 +801,8 @@
             "null"
           ],
           "description": "Container image that drains a removed worker, for example from a private mirror. Needs kubectl on its PATH. Leave empty to use the upstream Kubernetes kubectl image at this cluster's own version.",
-          "title": "Drain image"
+          "title": "Drain image",
+          "pattern": "^([^\\s\"'`$\\\\\\x00-\\x1f\\x7f-\\x9f\u2028\u2029]+)?$"
         },
         "nodes": {
           "type": [
@@ -738,7 +818,9 @@
                   "null"
                 ],
                 "title": "Host name",
-                "description": "Name of the blade. Must be a valid DNS-1123 label, and becomes the Kubernetes node's name in the cluster."
+                "description": "Name of the blade. Must be a valid DNS-1123 label, and becomes the Kubernetes node's name in the cluster.",
+                "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$",
+                "maxLength": 63
               },
               "nodeUuid": {
                 "type": [
@@ -746,7 +828,8 @@
                   "null"
                 ],
                 "title": "Ironic node UUID",
-                "description": "UUID of an Ironic node that already exists. Leave empty to have Ironic allocate one on first registration."
+                "description": "UUID of an Ironic node that already exists. Leave empty to have Ironic allocate one on first registration.",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})?$"
               },
               "parentNode": {
                 "type": [
@@ -754,7 +837,9 @@
                   "null"
                 ],
                 "title": "Parent node",
-                "description": "UUID or name of a parent Ironic node, for hardware modelled as a child of an enclosure or chassis. Leave empty for a standalone server."
+                "description": "UUID or name of a parent Ironic node, for hardware modelled as a child of an enclosure or chassis. Leave empty for a standalone server.",
+                "pattern": "^[A-Za-z0-9._~-]*$",
+                "maxLength": 255
               },
               "driver": {
                 "type": [
@@ -762,7 +847,9 @@
                   "null"
                 ],
                 "title": "BMC driver",
-                "description": "Ironic hardware driver for this blade's management controller -- `redfish` where it is available, otherwise `ipmi`."
+                "description": "Ironic hardware driver for this blade's management controller -- `redfish` where it is available, otherwise `ipmi`.",
+                "pattern": "^[A-Za-z0-9._-]*$",
+                "maxLength": 64
               },
               "driver_info": {
                 "type": [
@@ -791,12 +878,16 @@
                   "name": {
                     "type": "string",
                     "title": "Secret name",
-                    "description": "Secret in the namespace the node CR is rendered into. Empty disables the pointer."
+                    "description": "Secret in the namespace the node CR is rendered into. Empty disables the pointer.",
+                    "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$",
+                    "maxLength": 253
                   },
                   "key": {
                     "type": "string",
                     "title": "Key within the Secret",
-                    "description": "Defaults to `redfish_password` when omitted."
+                    "description": "Defaults to `redfish_password` when omitted.",
+                    "pattern": "^[-._a-zA-Z0-9]*$",
+                    "maxLength": 253
                   }
                 }
               }
@@ -822,7 +913,9 @@
                   "null"
                 ],
                 "title": "Host name",
-                "description": "Name of the blade. Must be a valid DNS-1123 label, and becomes the Kubernetes node's name in the cluster."
+                "description": "Name of the blade. Must be a valid DNS-1123 label, and becomes the Kubernetes node's name in the cluster.",
+                "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$",
+                "maxLength": 63
               },
               "nodeUuid": {
                 "type": [
@@ -830,7 +923,8 @@
                   "null"
                 ],
                 "title": "Ironic node UUID",
-                "description": "UUID of an Ironic node that already exists. Leave empty to have Ironic allocate one on first registration."
+                "description": "UUID of an Ironic node that already exists. Leave empty to have Ironic allocate one on first registration.",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})?$"
               },
               "parentNode": {
                 "type": [
@@ -838,7 +932,9 @@
                   "null"
                 ],
                 "title": "Parent node",
-                "description": "UUID or name of a parent Ironic node, for hardware modelled as a child of an enclosure or chassis. Leave empty for a standalone server."
+                "description": "UUID or name of a parent Ironic node, for hardware modelled as a child of an enclosure or chassis. Leave empty for a standalone server.",
+                "pattern": "^[A-Za-z0-9._~-]*$",
+                "maxLength": 255
               },
               "driver": {
                 "type": [
@@ -846,7 +942,9 @@
                   "null"
                 ],
                 "title": "BMC driver",
-                "description": "Ironic hardware driver for this blade's management controller -- `redfish` where it is available, otherwise `ipmi`."
+                "description": "Ironic hardware driver for this blade's management controller -- `redfish` where it is available, otherwise `ipmi`.",
+                "pattern": "^[A-Za-z0-9._-]*$",
+                "maxLength": 64
               },
               "driver_info": {
                 "type": [
@@ -888,12 +986,16 @@
                   "name": {
                     "type": "string",
                     "title": "Secret name",
-                    "description": "Secret in the namespace the node CR is rendered into. Empty disables the pointer."
+                    "description": "Secret in the namespace the node CR is rendered into. Empty disables the pointer.",
+                    "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$",
+                    "maxLength": 253
                   },
                   "key": {
                     "type": "string",
                     "title": "Key within the Secret",
-                    "description": "Defaults to `redfish_password` when omitted."
+                    "description": "Defaults to `redfish_password` when omitted.",
+                    "pattern": "^[-._a-zA-Z0-9]*$",
+                    "maxLength": 253
                   }
                 }
               }
@@ -917,7 +1019,9 @@
                   "null"
                 ],
                 "title": "Host name",
-                "description": "Name of the blade. Must be a valid DNS-1123 label, and becomes the Kubernetes node's name in the cluster."
+                "description": "Name of the blade. Must be a valid DNS-1123 label, and becomes the Kubernetes node's name in the cluster.",
+                "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$",
+                "maxLength": 63
               },
               "nodeUuid": {
                 "type": [
@@ -925,7 +1029,8 @@
                   "null"
                 ],
                 "title": "Ironic node UUID",
-                "description": "UUID of an Ironic node that already exists. Leave empty to have Ironic allocate one on first registration."
+                "description": "UUID of an Ironic node that already exists. Leave empty to have Ironic allocate one on first registration.",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})?$"
               },
               "parentNode": {
                 "type": [
@@ -933,7 +1038,9 @@
                   "null"
                 ],
                 "title": "Parent node",
-                "description": "UUID or name of a parent Ironic node, for hardware modelled as a child of an enclosure or chassis. Leave empty for a standalone server."
+                "description": "UUID or name of a parent Ironic node, for hardware modelled as a child of an enclosure or chassis. Leave empty for a standalone server.",
+                "pattern": "^[A-Za-z0-9._~-]*$",
+                "maxLength": 255
               },
               "driver": {
                 "type": [
@@ -941,7 +1048,9 @@
                   "null"
                 ],
                 "title": "BMC driver",
-                "description": "Ironic hardware driver for this blade's management controller -- `redfish` where it is available, otherwise `ipmi`."
+                "description": "Ironic hardware driver for this blade's management controller -- `redfish` where it is available, otherwise `ipmi`.",
+                "pattern": "^[A-Za-z0-9._-]*$",
+                "maxLength": 64
               },
               "driver_info": {
                 "type": [
@@ -970,12 +1079,16 @@
                   "name": {
                     "type": "string",
                     "title": "Secret name",
-                    "description": "Secret in the namespace the node CR is rendered into. Empty disables the pointer."
+                    "description": "Secret in the namespace the node CR is rendered into. Empty disables the pointer.",
+                    "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$",
+                    "maxLength": 253
                   },
                   "key": {
                     "type": "string",
                     "title": "Key within the Secret",
-                    "description": "Defaults to `redfish_password` when omitted."
+                    "description": "Defaults to `redfish_password` when omitted.",
+                    "pattern": "^[-._a-zA-Z0-9]*$",
+                    "maxLength": 253
                   }
                 }
               }
@@ -1011,7 +1124,9 @@
     "lifecycleApiVersion": {
       "type": "string",
       "description": "API version of the bare-metal host composition this cluster renders -- for example composition.krateo.io/v0-6-3. It must match the registered version of the baremetal-host blueprint: registering a new one stops the previous version being served, and a stale value here fails every render. Leave empty to use the version this chart was released against.",
-      "title": "Host API version"
+      "title": "Host API version",
+      "pattern": "^([a-z0-9.-]+/[a-z0-9-]+)?$",
+      "maxLength": 253
     },
     "conformance": {
       "type": [
@@ -1033,7 +1148,9 @@
             "null"
           ],
           "title": "Runner version",
-          "description": "Version of hydrophone to install."
+          "description": "Version of hydrophone to install.",
+          "pattern": "^(v?[0-9][0-9A-Za-z.+-]*)?$",
+          "maxLength": 64
         },
         "runOnBoot": {
           "type": [
@@ -1049,7 +1166,9 @@
             "null"
           ],
           "title": "Output directory",
-          "description": "Directory on the node where conformance results are written."
+          "description": "Directory on the node where conformance results are written.",
+          "pattern": "^((/[A-Za-z0-9._-]+)+/?)?$",
+          "maxLength": 4096
         }
       },
       "title": "CNCF conformance runner",
@@ -1067,13 +1186,15 @@
           "items": {
             "type": "string",
             "title": "Public key",
-            "description": "One SSH public key, e.g. `ssh-ed25519 AAAA... operator@host`."
+            "description": "One SSH public key, e.g. `ssh-ed25519 AAAA... operator@host`.",
+            "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\u2028\u2029]*$"
           }
         },
         "password": {
           "type": "string",
           "title": "Node password",
-          "description": "Plaintext password for the `ironic` user. Ignored unless Allow password auth is also enabled. Lab use; rotate after."
+          "description": "Plaintext password for the `ironic` user. Ignored unless Allow password auth is also enabled. Lab use; rotate after.",
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\u2028\u2029]*$"
         },
         "allowPasswordAuth": {
           "type": "boolean",

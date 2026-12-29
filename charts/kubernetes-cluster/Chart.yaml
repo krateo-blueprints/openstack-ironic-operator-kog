@@ -107,7 +107,12 @@ type: application
 # created in. A value naming another namespace is now refused at render, the default is empty, and
 # the children are given the namespace actually used. A CR that set it to a different namespace
 # stops rendering until the field is emptied or corrected.
-version: 0.17.15
+# 0.17.16: text fields are checked and quoted. Every text field in values.schema.json has a pattern
+# (names are DNS-1123 names, versions, addresses and URLs their usual forms). The undeclared
+# `join.cpEndpointPolls` value is no longer read (120 polls, as its default). Default
+# `lifecycleApiVersion` moves to baremetal-host 0.8.4 (v0-8-4): register baremetal-host 0.8.4 first.
+# A value that no longer matches its field's pattern stops rendering until it is corrected.
+version: 0.17.16
 appVersion: "1.0"
 
 home: https://github.com/krateo-blueprints/openstack-ironic-operator-kog

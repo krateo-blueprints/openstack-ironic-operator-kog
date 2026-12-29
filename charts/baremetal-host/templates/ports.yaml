@@ -10,19 +10,22 @@
 apiVersion: {{ include "baremetal-host.nodeApiVersion" $top }}
 kind: Port
 metadata:
-  name: {{ printf "%s-%s" $top.Values.nodeName $safe | trunc 63 | trimSuffix "-" }}
-  namespace: {{ include "baremetal-host.nodeNamespace" $top }}
+  name: {{ printf "%s-%s" $top.Values.nodeName $safe | trunc 63 | trimSuffix "-" | quote }}
+  namespace: {{ include "baremetal-host.nodeNamespace" $top | quote }}
   labels:
     app.kubernetes.io/name: baremetal-host
     app.kubernetes.io/instance: {{ $top.Release.Name }}
     baremetal.ogen.krateo.io/node: {{ $top.Values.nodeName | quote }}
 spec:
   configurationRef:
-    name: {{ include "baremetal-host.configName" $top }}
-    namespace: {{ include "baremetal-host.nodeNamespace" $top }}
+    name: {{ include "baremetal-host.configName" $top | quote }}
+    namespace: {{ include "baremetal-host.nodeNamespace" $top | quote }}
   address: {{ $addr | quote }}
   node_uuid: {{ $top.Values.nodeUuid | quote }}
   {{- if hasKey $port "pxe_enabled" }}
+  {{- if not (kindIs "bool" $port.pxe_enabled) }}
+  {{- fail "baremetal-host: ports[].pxe_enabled must be the boolean true or false." }}
+  {{- end }}
   pxe_enabled: {{ $port.pxe_enabled }}
   {{- end }}
   {{- with $port.physical_network }}

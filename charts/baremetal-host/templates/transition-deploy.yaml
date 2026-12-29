@@ -69,7 +69,7 @@ apiVersion: {{ include "baremetal-host.nodeApiVersion" . }}
 kind: NodeProvision
 metadata:
   name: {{ .Release.Name }}-deploy
-  namespace: {{ include "baremetal-host.nodeNamespace" . }}
+  namespace: {{ include "baremetal-host.nodeNamespace" . | quote }}
   {{- if (.Values.debug).connectorVerbose }}
   annotations:
     # See values.yaml debug.connectorVerbose. Makes RDC dump the full HTTP exchange
@@ -82,8 +82,8 @@ metadata:
     baremetal.ogen.krateo.io/transition: deploy
 spec:
   configurationRef:
-    name: {{ include "baremetal-host.configName" . }}
-    namespace: {{ include "baremetal-host.nodeNamespace" . }}
+    name: {{ include "baremetal-host.configName" . | quote }}
+    namespace: {{ include "baremetal-host.nodeNamespace" . | quote }}
   node_id: {{ .Values.nodeName | quote }}
   target: active
   {{- with $configdrive }}

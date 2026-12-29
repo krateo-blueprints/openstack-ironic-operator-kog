@@ -20,7 +20,7 @@ apiVersion: {{ include "baremetal-host.nodeApiVersion" . }}
 kind: NodePower
 metadata:
   name: {{ printf "%s-power" .Release.Name | trunc 63 | trimSuffix "-" }}
-  namespace: {{ include "baremetal-host.nodeNamespace" . }}
+  namespace: {{ include "baremetal-host.nodeNamespace" . | quote }}
   {{- if (.Values.debug).connectorVerbose }}
   annotations:
     # See values.yaml debug.connectorVerbose. Makes RDC dump the full HTTP exchange
@@ -39,8 +39,8 @@ spec:
   # Singleton lives in manifests/transitionconfiguration-ironic.yaml, outside this chart
   # so RDC can still resolve it during the delete drain.
   configurationRef:
-    name: {{ include "baremetal-host.configName" . }}
-    namespace: {{ include "baremetal-host.nodeNamespace" . }}
+    name: {{ include "baremetal-host.configName" . | quote }}
+    namespace: {{ include "baremetal-host.nodeNamespace" . | quote }}
   node_id: {{ .Values.nodeName | quote }}
   target: {{ ternary "power on" "power off" .Values.online | quote }}
 {{- end }}

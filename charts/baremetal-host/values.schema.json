@@ -10,17 +10,22 @@
     "nodeName": {
       "type": "string",
       "title": "Host name",
-      "description": "Name of the bare-metal host. Becomes the Ironic node's name and the name of every Kubernetes resource this composition renders, so it must be a valid DNS-1123 label and unique within the namespace."
+      "description": "Name of the bare-metal host. Becomes the Ironic node's name and the name of every Kubernetes resource this composition renders, so it must be a valid DNS-1123 label and unique within the namespace.",
+      "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$",
+      "maxLength": 63
     },
     "nodeUuid": {
       "type": "string",
       "title": "Ironic node UUID",
-      "description": "Pin the host to an Ironic node that already exists, by UUID. Leave empty to have Ironic allocate a UUID on first registration -- the normal case. Set this only to adopt a node that was enrolled outside Krateo."
+      "description": "Pin the host to an Ironic node that already exists, by UUID. Leave empty to have Ironic allocate a UUID on first registration -- the normal case. Set this only to adopt a node that was enrolled outside Krateo.",
+      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})?$"
     },
     "parentNode": {
       "type": "string",
       "title": "Parent node",
-      "description": "UUID or name of a parent Ironic node, for hardware that Ironic models as a child of an enclosure or chassis. Leave empty for a standalone server."
+      "description": "UUID or name of a parent Ironic node, for hardware that Ironic models as a child of an enclosure or chassis. Leave empty for a standalone server.",
+      "pattern": "^[A-Za-z0-9._~-]*$",
+      "maxLength": 255
     },
     "driver": {
       "type": "string",
@@ -43,7 +48,9 @@
     "nodeNamespace": {
       "type": "string",
       "title": "Resource namespace",
-      "description": "Namespace for the Ironic node and port resources this composition renders. Defaults to the namespace of the composition itself."
+      "description": "Namespace for the Ironic node and port resources this composition renders. Defaults to the namespace of the composition itself.",
+      "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$",
+      "maxLength": 63
     },
     "ports": {
       "type": [
@@ -65,7 +72,43 @@
         "null"
       ],
       "title": "Operating system image",
-      "description": "The OS image to deploy. Set `source` (a URL Ironic's conductor can reach) and `checksum` to provision the host; add `checksum_type`, `format` or a `root_device` hint for disk selection when needed. Leave the whole block unset to register the host and stop at `available` without writing anything to its disks."
+      "description": "The OS image to deploy. Set `source` (a URL Ironic's conductor can reach) and `checksum` to provision the host; add `checksum_type`, `format` or a `root_device` hint for disk selection when needed. Leave the whole block unset to register the host and stop at `available` without writing anything to its disks.",
+      "properties": {
+        "source": {
+          "type": "string",
+          "title": "Image URL",
+          "description": "URL of the image, reachable by Ironic's conductor.",
+          "pattern": "^([^\\s\"'`$\\\\\\x00-\\x1f\\x7f-\\x9f\u2028\u2029]+)?$"
+        },
+        "checksum": {
+          "type": "string",
+          "title": "Image checksum",
+          "description": "Checksum of the image, or a URL to it.",
+          "pattern": "^([^\\s\"'`$\\\\\\x00-\\x1f\\x7f-\\x9f\u2028\u2029]+)?$"
+        },
+        "checksum_type": {
+          "type": "string",
+          "title": "Checksum algorithm",
+          "description": "Algorithm of `checksum`, for example sha256.",
+          "pattern": "^[A-Za-z0-9._-]*$",
+          "maxLength": 64
+        },
+        "format": {
+          "type": "string",
+          "title": "Image type",
+          "description": "Ironic image type, for example whole-disk.",
+          "pattern": "^[A-Za-z0-9._-]*$",
+          "maxLength": 64
+        },
+        "root_device": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "title": "Root device hints",
+          "description": "Ironic root device hints for picking the disk to deploy to."
+        }
+      }
     },
     "configDrive": {
       "type": [
@@ -127,7 +170,23 @@
     "configurationRef": {
       "type": "object",
       "title": "Ironic endpoint reference",
-      "description": "Name (and optionally namespace) of the resource holding the Ironic API endpoint and credentials this host is managed through. Points at a single shared configuration -- it is not per-host."
+      "description": "The resource holding the Ironic API endpoint and credentials this host is managed through, read from the namespace of the host's resources (nodeNamespace). Points at a single shared configuration -- it is not per-host.",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "Name",
+          "description": "Name of the Ironic endpoint configuration resource.",
+          "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$",
+          "maxLength": 253
+        },
+        "namespace": {
+          "type": "string",
+          "title": "Namespace",
+          "description": "Not used: the configuration is always read from the namespace of the host's resources (nodeNamespace). Accepted so a parent composition can state it.",
+          "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$",
+          "maxLength": 63
+        }
+      }
     },
     "deployedConfigDriveHash": {
       "type": [
@@ -135,7 +194,9 @@
         "null"
       ],
       "description": "Managed by the composition; do not set this by hand. It carries the hash of the config drive this host was last rendered with, so a change to `configDrive` can be detected and the host redeployed to pick it up.",
-      "title": "Deployed config-drive hash"
+      "title": "Deployed config-drive hash",
+      "pattern": "^[A-Za-z0-9._+-]*$",
+      "maxLength": 128
     },
     "debug": {
       "type": "object",
@@ -153,13 +214,17 @@
       "type": "string",
       "title": "Ironic resource class",
       "default": "",
-      "description": "Ironic resource class for this node, rendered as spec.resource_class. The only thing that makes a node eligible for an Ironic Allocation: POST /v1/allocations requires a resource_class and matches only nodes declaring the same one. Empty means do not set it, leaving the node unallocatable -- the right default for hardware that belongs to a named cluster rather than to a pool."
+      "description": "Ironic resource class for this node, rendered as spec.resource_class. The only thing that makes a node eligible for an Ironic Allocation: POST /v1/allocations requires a resource_class and matches only nodes declaring the same one. Empty means do not set it, leaving the node unallocatable -- the right default for hardware that belongs to a named cluster rather than to a pool.",
+      "pattern": "^[A-Za-z0-9._-]*$",
+      "maxLength": 255
     },
     "ownerProjectId": {
       "type": "string",
       "title": "Owning project ID",
       "default": "",
-      "description": "ID (not name) of the OpenStack project that owns the node, rendered as spec.owner. Ironic's project-scoped policy rules match project_id against the node owner, so a project-scoped credential can reach the node only when this is that project's ID. Empty means do not set it."
+      "description": "ID (not name) of the OpenStack project that owns the node, rendered as spec.owner. Ironic's project-scoped policy rules match project_id against the node owner, so a project-scoped credential can reach the node only when this is that project's ID. Empty means do not set it.",
+      "pattern": "^[A-Za-z0-9._-]*$",
+      "maxLength": 255
     },
     "bmcSecret": {
       "type": [
@@ -172,12 +237,16 @@
         "name": {
           "type": "string",
           "title": "Secret name",
-          "description": "Secret in the same namespace as the rendered node CR. Empty disables the pointer."
+          "description": "Secret in the same namespace as the rendered node CR. Empty disables the pointer.",
+          "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$",
+          "maxLength": 253
         },
         "key": {
           "type": "string",
           "title": "Key within the Secret",
-          "description": "Defaults to `redfish_password` when omitted."
+          "description": "Defaults to `redfish_password` when omitted.",
+          "pattern": "^[-._a-zA-Z0-9]*$",
+          "maxLength": 253
         }
       }
     },

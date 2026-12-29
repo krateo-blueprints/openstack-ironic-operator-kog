@@ -1399,7 +1399,7 @@ check-release-notes-fallback:
 release-notes-fallback-live:   # networked; VOID (exit 2, NOT a pass) without gh auth
 	python3 -I scripts/check-release-notes-fallback.py
 
-check: check-release-set-selftest check-serving-window-selftest check-action-pins check-screen-flags check-go-fmt check-findby-reachability check-upstream-arm-drift check-properties-fixture check-examples check-mapping-sources check-oas-defaults check-path-forms check-schema-warnings-selftest check-blueprints check-restdefinition-shape check-chart-version-moved check-chart-version-form check-chart-renders check-charts-render-something check-release-table check-ingress-docs check-retired-key-instructions check-worker-node-ip check-undeploy-blocked-marker check-publisher-keys check-lab-cd-versions check-bmc-passthrough check-policy-override check-spec-update-path check-publisher-scope-selftest check-transition-gates check-arm7-selftest check-chart-selection-selftest check-absolute-home-paths check-reusable-pin-agreement check-committed-credentials check-condition-flap-watcher-selftest check-capture-watch-stream-selftest check-resync-cadence-selftest check-core-provider-upgrade-path check-findby-resolves check-findby-identifier-in-item check-screens-are-wired check-lab-probe-dryrun check-sweep-selftest check-meta-screen-arms check-release-notes-fallback check-bmc-secret-in-status check-conflict-not-created check-cp-stage-reporting check-drain-kubeconfig-publishing check-fail-messages-fixed check-sources-overridable check-node-network check-configuration-ref   # every standing screen
+check: check-release-set-selftest check-serving-window-selftest check-action-pins check-screen-flags check-go-fmt check-findby-reachability check-upstream-arm-drift check-properties-fixture check-examples check-mapping-sources check-oas-defaults check-path-forms check-schema-warnings-selftest check-blueprints check-restdefinition-shape check-chart-version-moved check-chart-version-form check-chart-renders check-charts-render-something check-release-table check-ingress-docs check-retired-key-instructions check-worker-node-ip check-undeploy-blocked-marker check-publisher-keys check-lab-cd-versions check-bmc-passthrough check-policy-override check-spec-update-path check-publisher-scope-selftest check-transition-gates check-arm7-selftest check-chart-selection-selftest check-absolute-home-paths check-reusable-pin-agreement check-committed-credentials check-condition-flap-watcher-selftest check-capture-watch-stream-selftest check-resync-cadence-selftest check-core-provider-upgrade-path check-findby-resolves check-findby-identifier-in-item check-screens-are-wired check-lab-probe-dryrun check-sweep-selftest check-meta-screen-arms check-release-notes-fallback check-bmc-secret-in-status check-conflict-not-created check-cp-stage-reporting check-drain-kubeconfig-publishing check-fail-messages-fixed check-sources-overridable check-node-network check-configuration-ref check-text-fields   # every standing screen
 	@echo "all standing screens passed"
 
 # check-channel-entry-selftest stood here and went on 2026-11-28 with the release-chart
@@ -1460,6 +1460,14 @@ check-configuration-ref:   # configurationRef.namespace is the namespace used, o
 # The self-test runs first and the && is load-bearing.
 	python3 -I scripts/check-configuration-ref.py --self-test && \
 		python3 -I scripts/check-configuration-ref.py
+
+check-text-fields:   # text fields are checked: declared, with a form, on one line (0.8.4 / 0.17.16)
+# Static: every .Values path a template of either chart reads is declared in values.schema.json,
+# every text field has a pattern or an enum, no pattern accepts a line break or control character
+# (read as Go reads it), and name fields are DNS-1123 names. Needs no helm or cluster. Exit 0 PASS,
+# 1 FAIL, 3 VOID (= NOT a pass). The self-test runs first and the && is load-bearing.
+	python3 -I scripts/check-text-fields.py --self-test && \
+		python3 -I scripts/check-text-fields.py
 
 check-conflict-not-created:   # a node-state create must classify Ironic's NodeLocked 409 as nothing created (#288)
 # Runs every declared conflictNotCreatedBody program in jq against 409 bodies built the way

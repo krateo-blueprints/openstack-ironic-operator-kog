@@ -20,7 +20,7 @@
 {{- $cluster := .Values.clusterName -}}
 {{- range $idx, $f := $failed }}
 ---
-apiVersion: {{ include "kubernetes-cluster.lifecycleApiVersion" $ }}
+apiVersion: {{ include "kubernetes-cluster.lifecycleApiVersion" $ | quote }}
 kind: {{ include "kubernetes-cluster.lifecycleKind" $ }}
 metadata:
   name: {{ printf "%s-cp-%s" $cluster $f.nodeName | quote }}

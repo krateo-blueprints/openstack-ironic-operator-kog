@@ -20,7 +20,11 @@ type: application
 # 0.3.15's two release runs died with 0 jobs in a GitHub Actions outage on 2026-12-07 and
 # are to be re-dispatched. Published at the time of writing is 0.8.0.)
 # 0.8.3: reword error messages. Screened by scripts/check-fail-messages-fixed.py. No input changes.
-version: 0.8.3
+# 0.8.4: text fields are checked and quoted. Every text field in values.schema.json has a pattern
+# (names are DNS-1123 names, empty allowed).
+# `configurationRef` now declares `name` and `namespace`. `ports[].pxe_enabled` must be a boolean.
+# A value that no longer matches its field's pattern stops rendering until it is corrected.
+version: 0.8.4
 appVersion: "1.0"
 
 home: https://github.com/krateo-blueprints/openstack-ironic-operator-kog
