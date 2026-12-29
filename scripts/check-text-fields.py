@@ -236,7 +236,8 @@ def self_test(data):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--self-test", action="store_true")
+    ap.add_argument("--self-test", "--selftest", dest="self_test", action="store_true",
+                    help="run the mutants first; exit 0 only if every one is caught")
     args = ap.parse_args()
     try:
         data = {c: load(c) for c in CHARTS}
