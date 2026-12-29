@@ -47,7 +47,7 @@
           ],
           "description": "Cilium chart version to install. Pin a stable release: a pre-release under hardware that takes a wipe-and-redeploy cycle to recover is not worth the risk.",
           "title": "Cilium version",
-          "pattern": "^(v?[0-9][0-9A-Za-z.+-]*)?$",
+          "pattern": "^([~^]?v?[0-9][0-9A-Za-z.+-]*)?$",
           "maxLength": 64
         },
         "helmVersion": {
@@ -82,14 +82,14 @@
           "type": "string",
           "title": "Pod CIDR",
           "description": "Address range pods are allocated from. Must not overlap the Service CIDR or anything routable on the blades' own network.",
-          "pattern": "^[0-9A-Fa-f.:/,]+$",
+          "pattern": "^[0-9A-Fa-f.:/,]*$",
           "maxLength": 128
         },
         "serviceCIDR": {
           "type": "string",
           "title": "Service CIDR",
           "description": "Address range ClusterIP Services are allocated from. Must not overlap the pod CIDR.",
-          "pattern": "^[0-9A-Fa-f.:/,]+$",
+          "pattern": "^[0-9A-Fa-f.:/,]*$",
           "maxLength": 128
         },
         "managementApiReachability": {
@@ -274,7 +274,7 @@
       "type": "string",
       "title": "Owning project ID",
       "description": "The ID (not the name) of the OpenStack project that owns every blade in this cluster. Passed to each `baremetal-host` child, which renders `spec.owner` so Ironic's node `owner` is desired state. Ironic grants a project-scoped credential access to a node only when its token's project ID matches the node's owner, so a name matches nothing. Empty means do not set it, and a node with no owner is reachable only by system-scoped credentials.",
-      "pattern": "^[A-Za-z0-9._-]*$",
+      "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\u2028\u2029]*$",
       "maxLength": 255
     },
     "configurationRef": {
@@ -493,8 +493,7 @@
                 ],
                 "description": "Address of this node's out-of-band management NIC. Required for a multi-node control plane: etcd binds its peer and client URLs to it, and it is written into the etcd server certificate. Use the management NIC rather than the data NIC, whose DHCP lease changes across reboots and breaks the etcd peer URLs.",
                 "title": "Management NIC address",
-                "pattern": "^[0-9A-Fa-f.:]*$",
-                "maxLength": 45
+                "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\u2028\u2029]*$"
               },
               "driver": {
                 "type": [
@@ -792,7 +791,7 @@
           ],
           "description": "How long to wait for a removed worker's pods to be evicted before releasing the hardware anyway -- for example 5m.",
           "title": "Drain timeout",
-          "pattern": "^(([0-9]+(\\.[0-9]+)?(ns|us|ms|s|m|h))+)?$",
+          "pattern": "^(0|([0-9]+(\\.[0-9]+)?(ns|us|ms|s|m|h))+)?$",
           "maxLength": 32
         },
         "drainImage": {
@@ -1167,7 +1166,7 @@
           ],
           "title": "Output directory",
           "description": "Directory on the node where conformance results are written.",
-          "pattern": "^((/[A-Za-z0-9._-]+)+/?)?$",
+          "pattern": "^([A-Za-z0-9._/][A-Za-z0-9._/-]*)?$",
           "maxLength": 4096
         }
       },
