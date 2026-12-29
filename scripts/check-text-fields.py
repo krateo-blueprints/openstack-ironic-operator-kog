@@ -40,8 +40,9 @@ NAME_FIELDS = re.compile(r"(^|\.)(nodeName|clusterName|nodeNamespace|lifecycleNa
                          r"|(^|\.)(configurationRef|bmcSecret)\.(name|namespace)$")
 NAME_OK = ["blade01", "lab-ha", "a"]
 NAME_BAD = ["Blade01", "a_b", "-a", "a b", "a.b/c"]
-# Line breaks (NEL, U+2028 and U+2029 included) and other control characters.
-LINE_BREAKS = ["a\nb", "a\rb", "a\n", "\na", "a\x00b", "a\tb", "a\x0bb", "a\x85b", "a\u2028b", "a\u2029b"]
+# Line breaks (NEL, U+2028 and U+2029 included), other control characters, and U+FFFE/U+FFFF,
+# which YAML does not allow.
+LINE_BREAKS = ["a\nb", "a\rb", "a\n", "\na", "a\x00b", "a\tb", "a\x0bb", "a\x85b", "a\u2028b", "a\u2029b", "a\ufffeb", "a\uffffb"]
 GO_SPACE = "\\t\\n\\f\\r "  # Go's \\s; Python's also takes \\x0b, \\x1c-\\x1f, NEL and the Unicode separators
 
 

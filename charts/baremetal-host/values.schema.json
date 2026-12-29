@@ -78,13 +78,13 @@
           "type": "string",
           "title": "Image URL",
           "description": "URL of the image, reachable by Ironic's conductor.",
-          "pattern": "^([^\\s\"'`$\\\\\\x00-\\x1f\\x7f-\\x9f\u2028\u2029]+)?$"
+          "pattern": "^([^\\s\"'`$\\\\\\x00-\\x1f\\x7f-\\x9f\u2028\u2029\ufffe\uffff]+)?$"
         },
         "checksum": {
           "type": "string",
           "title": "Image checksum",
           "description": "Checksum of the image, or a URL to it.",
-          "pattern": "^([^\\s\"'`$\\\\\\x00-\\x1f\\x7f-\\x9f\u2028\u2029]+)?$"
+          "pattern": "^([^\\s\"'`$\\\\\\x00-\\x1f\\x7f-\\x9f\u2028\u2029\ufffe\uffff]+)?$"
         },
         "checksum_type": {
           "type": "string",
