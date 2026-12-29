@@ -210,7 +210,7 @@ def selftest():
           "{{- $ns := .Release.Namespace -}}\n{{- if and $ref.namespace")],
         msg="lifecycleNamespace named")
     arm("the children get the user's value, not the namespace used",
-        [(tpl, "namespace: {{ $ns }}\n{{- end -}}", "namespace: {{ $ref.namespace }}\n{{- end -}}")],
+        [(tpl, "namespace: {{ $ns | quote }}\n{{- end -}}", "namespace: {{ $ref.namespace | quote }}\n{{- end -}}")],
         msg="the default, in openstack")
     arm("a call site passes the value through again",
         [(os.path.join("templates", "lifecycle-workers.yaml"), '{{- include "kubernetes-cluster.configurationRef" $ | nindent 4 }}',
