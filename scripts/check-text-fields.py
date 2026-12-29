@@ -41,12 +41,15 @@ MULTI_LINE = {
 }
 NAME_FIELDS = re.compile(r"(^|\.)(nodeName|clusterName|nodeNamespace|lifecycleNamespace|serviceAccountNamespace|targetNode)$"
                          r"|(^|\.)(configurationRef|bmcSecret)\.(name|namespace)$")
+# Characters a pattern may not contain itself: the generated CRD is written as YAML, and YAML cannot
+# carry these (core-provider then never gets the CompositionDefinition Ready).
+YAML_UNSAFE = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x84\x86-\x9f\ud800-\udfff\ufffe\uffff]")
 CALL_SITE = {"baremetal-host": "node.yaml", "kubernetes-cluster": "validate.yaml"}
 NAME_OK = ["blade01", "lab-ha", "a"]
 NAME_BAD = ["Blade01", "a_b", "-a", "a b", "a.b/c"]
-# Line breaks (NEL, U+2028 and U+2029 included), other control characters, and U+FFFE/U+FFFF,
-# which YAML does not allow.
-LINE_BREAKS = ["a\nb", "a\rb", "a\n", "\na", "a\x00b", "a\tb", "a\x0bb", "a\x85b", "a\u2028b", "a\u2029b", "a\ufffeb", "a\uffffb"]
+# Line breaks (NEL, U+2028 and U+2029 included) and other control characters. U+FFFE/U+FFFF are
+# refused by <chart>.textIsYaml instead: a pattern may not contain them (see YAML_UNSAFE).
+LINE_BREAKS = ["a\nb", "a\rb", "a\n", "\na", "a\x00b", "a\tb", "a\x0bb", "a\x85b", "a\u2028b", "a\u2029b"]
 GO_SPACE = "\\t\\n\\f\\r "  # Go's \\s; Python's also takes \\x0b, \\x1c-\\x1f, NEL and the Unicode separators
 
 
@@ -127,6 +130,10 @@ def check(chart, schema, templates):
         pat = o.get("pattern")
         if not pat:
             findings.append(f"{chart}: {path} is a text field with no pattern or enum")
+            continue
+        if YAML_UNSAFE.search(pat):
+            findings.append(f"{chart}: {path} pattern contains a character YAML cannot carry "
+                            f"({YAML_UNSAFE.search(pat).group()!r}); write it as a regex escape or leave it to textIsYaml")
             continue
         try:
             re.compile(pat)
@@ -212,6 +219,10 @@ def self_test(data):
         line = '{{- $_ := include "baremetal-host.textIsYaml" .Values -}}\n'
         d["baremetal-host"][1]["node.yaml"] = t.replace(line, "").replace("{{- if .Values.nodeName }}\n", "{{- if .Values.nodeName }}\n" + line, 1)
 
+    def unsafe_char(d):
+        p = d["kubernetes-cluster"][0]["properties"]["nodeAccess"]["properties"]["password"]
+        p["pattern"] = p["pattern"].replace("]*$", "\ufffe]*$")
+
     def undeclared(d):
         d["baremetal-host"][1]["node.yaml"] += "\n{{ .Values.notDeclaredAnywhere }}\n"
 
@@ -225,6 +236,7 @@ def self_test(data):
         mutant("a [^\\s...] pattern without the control characters", go_space_gap, "kubeVip.image pattern accepts"),
         mutant("the whole-values check not run", no_call, "does not run kubernetes-cluster.textIsYaml"),
         mutant("the whole-values check behind a condition", gated_call, "but not as its first action"),
+        mutant("a pattern holding U+FFFE itself", unsafe_char, "nodeAccess.password pattern contains a character YAML cannot carry"),
         mutant("a template reading an undeclared value", undeclared, "reads .Values.notDeclaredAnywhere"),
         mutant("an undeclared value read through (.Values.x).y", undeclared_paren, "reads .Values.join.cpEndpointPolls"),
     ]

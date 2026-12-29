@@ -38,7 +38,7 @@
           "type": "string",
           "title": "CNI manifest URL",
           "description": "Manifest applied with kubectl when `install` is not `cilium`. Note that a CNI without NetworkPolicy support -- Flannel, for one -- gives you a cluster that cannot express which pods may not talk to which.",
-          "pattern": "^(https?://[^\\s\"'`$\\\\\\x00-\\x1f\\x7f-\\x9f\u2028\u2029\ufffe\uffff]+)?$"
+          "pattern": "^(https?://[^\\s\"'`$\\\\\\x00-\\x1f\\x7f-\\x9f\u2028\u2029]+)?$"
         },
         "version": {
           "type": [
@@ -135,7 +135,7 @@
           ],
           "title": "Image URL",
           "description": "URL of the OS image, reachable from the Ironic conductor. Every node in the cluster is deployed from this one image.",
-          "pattern": "^([^\\s\"'`$\\\\\\x00-\\x1f\\x7f-\\x9f\u2028\u2029\ufffe\uffff]+)?$"
+          "pattern": "^([^\\s\"'`$\\\\\\x00-\\x1f\\x7f-\\x9f\u2028\u2029]+)?$"
         },
         "checksum": {
           "type": [
@@ -144,7 +144,7 @@
           ],
           "title": "Image checksum",
           "description": "Checksum of the image, or the URL of a checksum file. Ironic verifies the image against it before writing it to disk.",
-          "pattern": "^([^\\s\"'`$\\\\\\x00-\\x1f\\x7f-\\x9f\u2028\u2029\ufffe\uffff]+)?$"
+          "pattern": "^([^\\s\"'`$\\\\\\x00-\\x1f\\x7f-\\x9f\u2028\u2029]+)?$"
         }
       },
       "title": "Operating system image",
@@ -162,7 +162,7 @@
           ],
           "title": "Kubernetes apt repository",
           "description": "Base URL of the Kubernetes apt repository. The chart appends /<minor of the Kubernetes version>/deb/. Empty means https://pkgs.k8s.io/core:/stable:",
-          "pattern": "^(https?://[^\\s\"'`$\\\\\\x00-\\x1f\\x7f-\\x9f\u2028\u2029\ufffe\uffff]+)?$"
+          "pattern": "^(https?://[^\\s\"'`$\\\\\\x00-\\x1f\\x7f-\\x9f\u2028\u2029]+)?$"
         },
         "containerdApt": {
           "type": [
@@ -171,7 +171,7 @@
           ],
           "title": "containerd apt repository",
           "description": "Base URL of Docker's Debian apt repository, which provides containerd 2.x. Empty means https://download.docker.com/linux/debian",
-          "pattern": "^(https?://[^\\s\"'`$\\\\\\x00-\\x1f\\x7f-\\x9f\u2028\u2029\ufffe\uffff]+)?$"
+          "pattern": "^(https?://[^\\s\"'`$\\\\\\x00-\\x1f\\x7f-\\x9f\u2028\u2029]+)?$"
         },
         "containerdAptSuite": {
           "type": [
@@ -189,7 +189,7 @@
           ],
           "title": "Helm downloads",
           "description": "Base URL of the Helm release tarballs, used to install Cilium. Empty means https://get.helm.sh",
-          "pattern": "^(https?://[^\\s\"'`$\\\\\\x00-\\x1f\\x7f-\\x9f\u2028\u2029\ufffe\uffff]+)?$"
+          "pattern": "^(https?://[^\\s\"'`$\\\\\\x00-\\x1f\\x7f-\\x9f\u2028\u2029]+)?$"
         },
         "ciliumCharts": {
           "type": [
@@ -198,7 +198,7 @@
           ],
           "title": "Cilium chart repository",
           "description": "Helm repository holding the Cilium chart. Empty means https://helm.cilium.io/",
-          "pattern": "^(https?://[^\\s\"'`$\\\\\\x00-\\x1f\\x7f-\\x9f\u2028\u2029\ufffe\uffff]+)?$"
+          "pattern": "^(https?://[^\\s\"'`$\\\\\\x00-\\x1f\\x7f-\\x9f\u2028\u2029]+)?$"
         },
         "hydrophone": {
           "type": [
@@ -207,7 +207,7 @@
           ],
           "title": "hydrophone downloads",
           "description": "Base URL of the hydrophone release assets, used when the conformance runner is installed. Empty means https://github.com/kubernetes-sigs/hydrophone/releases/download",
-          "pattern": "^(https?://[^\\s\"'`$\\\\\\x00-\\x1f\\x7f-\\x9f\u2028\u2029\ufffe\uffff]+)?$"
+          "pattern": "^(https?://[^\\s\"'`$\\\\\\x00-\\x1f\\x7f-\\x9f\u2028\u2029]+)?$"
         },
         "registryMirrors": {
           "type": "array",
@@ -232,7 +232,7 @@
                 "type": "string",
                 "title": "Mirror URL",
                 "description": "URL of the mirror, for example https://mirror.example.com.",
-                "pattern": "^https?://[^\\s\"'`$\\\\\\x00-\\x1f\\x7f-\\x9f\u2028\u2029\ufffe\uffff]+$"
+                "pattern": "^https?://[^\\s\"'`$\\\\\\x00-\\x1f\\x7f-\\x9f\u2028\u2029]+$"
               },
               "overridePath": {
                 "type": "boolean",
@@ -256,7 +256,7 @@
           ],
           "title": "kube-vip image",
           "description": "Image of the kube-vip static pod, for example from a private registry. Empty means ghcr.io/kube-vip/kube-vip:v0.8.7.",
-          "pattern": "^([^\\s\"'`$\\\\\\x00-\\x1f\\x7f-\\x9f\u2028\u2029\ufffe\uffff]+)?$"
+          "pattern": "^([^\\s\"'`$\\\\\\x00-\\x1f\\x7f-\\x9f\u2028\u2029]+)?$"
         }
       }
     },
@@ -312,7 +312,7 @@
           ],
           "title": "Keystone URL",
           "description": "Keystone identity endpoint, as reachable from the blades -- for example http://192.0.2.1:5000.",
-          "pattern": "^(https?://[^\\s\"'`$\\\\\\x00-\\x1f\\x7f-\\x9f\u2028\u2029\ufffe\uffff]+)?$"
+          "pattern": "^(https?://[^\\s\"'`$\\\\\\x00-\\x1f\\x7f-\\x9f\u2028\u2029]+)?$"
         },
         "ironicUrl": {
           "type": [
@@ -321,7 +321,7 @@
           ],
           "title": "Ironic API URL",
           "description": "Ironic bare-metal API endpoint, as reachable from the blades -- for example http://192.0.2.1:6385. This is the endpoint the blades actually use.",
-          "pattern": "^(https?://[^\\s\"'`$\\\\\\x00-\\x1f\\x7f-\\x9f\u2028\u2029\ufffe\uffff]+)?$"
+          "pattern": "^(https?://[^\\s\"'`$\\\\\\x00-\\x1f\\x7f-\\x9f\u2028\u2029]+)?$"
         },
         "username": {
           "type": [
@@ -330,7 +330,7 @@
           ],
           "title": "Keystone username",
           "description": "Keystone user the blades authenticate as. A user scoped to just the one project, with the member role, is enough -- updating a node's extra fields needs no administrator.",
-          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\u2028\u2029\ufffe\uffff]*$"
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\u2028\u2029]*$"
         },
         "password": {
           "type": [
@@ -339,7 +339,7 @@
           ],
           "title": "Keystone password",
           "description": "Password for that user. It is written into each control plane's first-boot configuration in plain text and is readable by anyone who can read the rendered host resource, so use a dedicated credential and rotate it rather than reusing an administrator's.",
-          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\u2028\u2029\ufffe\uffff]*$"
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\u2028\u2029]*$"
         },
         "userDomain": {
           "type": [
@@ -348,7 +348,7 @@
           ],
           "title": "Keystone user domain",
           "description": "Identity domain the user belongs to. `Default` unless your deployment says otherwise.",
-          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\u2028\u2029\ufffe\uffff]*$"
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\u2028\u2029]*$"
         }
       },
       "title": "Ironic credentials for the blades"
@@ -425,7 +425,7 @@
               ],
               "title": "etcdctl image",
               "description": "VESTIGIAL SINCE v0.12.0 AND READ BY NOTHING - v0.12.0 reverted to kubeadm-stacked etcd and deleted the snapshot CronJob, so there are no scheduled etcd backups and setting this has no effect. Kept so existing CRs still validate. Was: Container image providing etcdctl for the snapshot job. Match it to the etcd minor version installed on the nodes.",
-              "pattern": "^([^\\s\"'`$\\\\\\x00-\\x1f\\x7f-\\x9f\u2028\u2029\ufffe\uffff]+)?$"
+              "pattern": "^([^\\s\"'`$\\\\\\x00-\\x1f\\x7f-\\x9f\u2028\u2029]+)?$"
             },
             "snapshotSchedule": {
               "type": [
@@ -802,7 +802,7 @@
           ],
           "description": "Container image that drains a removed worker, for example from a private mirror. Needs kubectl on its PATH. Leave empty to use the upstream Kubernetes kubectl image at this cluster's own version.",
           "title": "Drain image",
-          "pattern": "^([^\\s\"'`$\\\\\\x00-\\x1f\\x7f-\\x9f\u2028\u2029\ufffe\uffff]+)?$"
+          "pattern": "^([^\\s\"'`$\\\\\\x00-\\x1f\\x7f-\\x9f\u2028\u2029]+)?$"
         },
         "nodes": {
           "type": [
@@ -1187,14 +1187,14 @@
             "type": "string",
             "title": "Public key",
             "description": "One SSH public key, e.g. `ssh-ed25519 AAAA... operator@host`.",
-            "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\u2028\u2029\ufffe\uffff]*$"
+            "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\u2028\u2029]*$"
           }
         },
         "password": {
           "type": "string",
           "title": "Node password",
           "description": "Plaintext password for the `ironic` user. Ignored unless Allow password auth is also enabled. Lab use; rotate after.",
-          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\u2028\u2029\ufffe\uffff]*$"
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\u2028\u2029]*$"
         },
         "allowPasswordAuth": {
           "type": "boolean",

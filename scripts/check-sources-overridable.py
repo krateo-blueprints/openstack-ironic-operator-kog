@@ -386,7 +386,7 @@ def selftest():
         # The URL form as values.schema.json writes it (JSON-escaped): sources.*, cni.manifestUrl and the
         # two ironicAuth URLs share it.
         [("values.schema.json",
-          json.dumps("^(https?://[^\\s\"'`$\\\\\\x00-\\x1f\\x7f-\\x9f\u2028\u2029\ufffe\uffff]+)?$")[1:-1],
+          json.dumps("^(https?://[^\\s\"'`$\\\\\\x00-\\x1f\\x7f-\\x9f\u2028\u2029]+)?$")[1:-1],
           "^(.*)$", 8)],
         msg="was not refused by the values schema")
 
