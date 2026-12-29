@@ -29,7 +29,7 @@ metadata:
 spec:
   chart:
     url: oci://ghcr.io/krateo-blueprints/charts/baremetal-host
-    version: "0.8.3"                  # -> apiVersion composition.krateo.io/v0-8-3
+    version: "0.8.4"                  # -> apiVersion composition.krateo.io/v0-8-4
 ```
 
 | field | meaning |

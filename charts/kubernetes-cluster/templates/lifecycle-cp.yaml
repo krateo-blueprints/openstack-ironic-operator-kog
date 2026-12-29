@@ -74,7 +74,7 @@
 {{- $kubeadmReady := include "kubernetes-cluster.kubeadmPkiReady" . -}}
 {{- if and $bootstrap.nodeName $kubeadmReady -}}
 ---
-apiVersion: {{ include "kubernetes-cluster.lifecycleApiVersion" . }}
+apiVersion: {{ include "kubernetes-cluster.lifecycleApiVersion" . | quote }}
 kind: {{ include "kubernetes-cluster.lifecycleKind" . }}
 metadata:
   name: {{ printf "%s-cp-%s" .Values.clusterName $bootstrap.nodeName | quote }}

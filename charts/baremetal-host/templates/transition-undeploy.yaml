@@ -65,7 +65,7 @@ apiVersion: {{ include "baremetal-host.nodeApiVersion" . }}
 kind: NodeProvision
 metadata:
   name: {{ printf "%s-undeploy" .Release.Name | trunc 63 | trimSuffix "-" }}
-  namespace: {{ include "baremetal-host.nodeNamespace" . }}
+  namespace: {{ include "baremetal-host.nodeNamespace" . | quote }}
   {{- if (.Values.debug).connectorVerbose }}
   annotations:
     # See values.yaml debug.connectorVerbose. Makes RDC dump the full HTTP exchange
@@ -78,8 +78,8 @@ metadata:
     baremetal.ogen.krateo.io/transition: undeploy
 spec:
   configurationRef:
-    name: {{ include "baremetal-host.configName" . }}
-    namespace: {{ include "baremetal-host.nodeNamespace" . }}
+    name: {{ include "baremetal-host.configName" . | quote }}
+    namespace: {{ include "baremetal-host.nodeNamespace" . | quote }}
   node_id: {{ .Values.nodeName | quote }}
   target: deleted
 {{- else if and (or .Values.undeploy $autoRedeploy) (not $state) }}

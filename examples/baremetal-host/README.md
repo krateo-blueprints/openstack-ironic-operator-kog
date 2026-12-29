@@ -24,7 +24,7 @@ declares, so their output could never be applied at all.
 ## The CR
 
 ```yaml
-apiVersion: composition.krateo.io/v0-8-3   # chart 0.8.3 -> v0-8-3
+apiVersion: composition.krateo.io/v0-8-4   # chart 0.8.4 -> v0-8-4
 kind: BaremetalHost                         # PascalCase of the CD name baremetal-host
 metadata:
   name: baremetal-host

@@ -79,9 +79,23 @@ Chart.yaml version, so bumping the child without bumping this fails the build
 instead of waiting for a fresh cluster CR to discover it.
 */}}
 {{- define "kubernetes-cluster.lifecycleApiVersion" -}}
-{{- default "composition.krateo.io/v0-8-3" .Values.lifecycleApiVersion -}}
+{{- default "composition.krateo.io/v0-8-4" .Values.lifecycleApiVersion -}}
 {{- end -}}
 {{- define "kubernetes-cluster.lifecycleKind" -}}BaremetalHost{{- end -}}
+
+{{/* A value as one shell word: single-quoted, with each ' written as '\''. For text a
+     blade's script reads, whatever characters it holds. */}}
+{{- define "kubernetes-cluster.shellQuote" -}}
+'{{ replace "'" "'\\''" (toString .) }}'
+{{- end -}}
+
+{{/* The Keystone password sign-in body for ironicAuth, as JSON: written by toJson, so
+     the username, password and domain are always one JSON string each. */}}
+{{- define "kubernetes-cluster.ironicAuthBody" -}}
+{{- $a := default (dict) .Values.ironicAuth -}}
+{{- $user := dict "name" (toString ($a.username | default "")) "password" (toString ($a.password | default "")) "domain" (dict "name" (toString ($a.userDomain | default ""))) -}}
+{{- toJson (dict "auth" (dict "identity" (dict "methods" (list "password") "password" (dict "user" $user)) "scope" (dict "system" (dict "all" true)))) -}}
+{{- end -}}
 
 {{- define "kubernetes-cluster.lifecycleNamespace" -}}
 {{- if .Values.lifecycleNamespace -}}{{- .Values.lifecycleNamespace -}}{{- else -}}{{- .Release.Namespace -}}{{- end -}}
@@ -100,8 +114,8 @@ instead of waiting for a fresh cluster CR to discover it.
 {{- if and $ref.namespace (ne (toString $ref.namespace) $ns) -}}
 {{- fail "kubernetes-cluster: configurationRef.namespace differs from the namespace the blades' resources are created in (lifecycleNamespace, or the release namespace when that is empty), and the Ironic endpoint configuration is always read from that namespace. Leave configurationRef.namespace empty, or set it to that namespace." -}}
 {{- end -}}
-name: {{ $ref.name | default "ironic-endpoint" }}
-namespace: {{ $ns }}
+name: {{ $ref.name | default "ironic-endpoint" | quote }}
+namespace: {{ $ns | quote }}
 {{- end -}}
 
 {{/* Stable name for the rendered BaremetalHost CR for a given node. */}}
@@ -902,7 +916,7 @@ __CONFIGDRIVE_HASH_SENTINEL__
     ---
     apiVersion: kubeadm.k8s.io/v1beta4
     kind: ClusterConfiguration
-    kubernetesVersion: {{ .Values.k8sVersion }}
+    kubernetesVersion: {{ .Values.k8sVersion | quote }}
 {{- if $cpe }}
     controlPlaneEndpoint: {{ $cpe | quote }}
 {{- else if gt (len (fromYamlArray (include "kubernetes-cluster.cpNodes" .))) 1 }}
@@ -1020,18 +1034,16 @@ __CONFIGDRIVE_HASH_SENTINEL__
     exec 2>> /var/log/resolve-node-extra.log
     KEY="${1:-cp_endpoint}"
     BOOTSTRAP={{ include "kubernetes-cluster.cpNodeName" . | quote }}
-    AUTH_URL={{ .Values.ironicAuth.authUrl | quote }}
-    IRONIC_URL={{ .Values.ironicAuth.ironicUrl | quote }}
-    USERNAME={{ .Values.ironicAuth.username | quote }}
-    PASSWORD={{ .Values.ironicAuth.password | quote }}
-    USER_DOMAIN={{ .Values.ironicAuth.userDomain | quote }}
-    BUDGET={{ (.Values.join).cpEndpointPolls | default 120 }}
+    AUTH_URL={{ include "kubernetes-cluster.shellQuote" .Values.ironicAuth.authUrl }}
+    IRONIC_URL={{ include "kubernetes-cluster.shellQuote" .Values.ironicAuth.ironicUrl }}
+    AUTH_BODY={{ include "kubernetes-cluster.shellQuote" (include "kubernetes-cluster.ironicAuthBody" .) }}
+    BUDGET=120
     log() { echo "[$(date -Iseconds)] $*" >&2; }
     log "resolving $KEY for bootstrap=$BOOTSTRAP budget=${BUDGET}x5s"
     for i in $(seq 1 "$BUDGET"); do
       TOKEN=$(curl -sS -D - -o /dev/null --max-time 15 \
         -H "Content-Type: application/json" \
-        -d "{\"auth\":{\"identity\":{\"methods\":[\"password\"],\"password\":{\"user\":{\"name\":\"$USERNAME\",\"password\":\"$PASSWORD\",\"domain\":{\"name\":\"$USER_DOMAIN\"}}}},\"scope\":{\"system\":{\"all\":true}}}}" \
+        -d "$AUTH_BODY" \
         "$AUTH_URL/v3/auth/tokens" 2>/dev/null \
         | grep -i 'x-subject-token' | awk '{print $2}' | tr -d '\r')
       if [ -n "$TOKEN" ]; then
@@ -1240,14 +1252,12 @@ __CONFIGDRIVE_HASH_SENTINEL__
     HASH=$(cat /etc/kubernetes/.deployed-hash)
     test -n "$HASH"
     HN="$(hostname)"
-    AUTH_URL={{ $ctx.Values.ironicAuth.authUrl | quote }}
-    IRONIC_URL={{ $ctx.Values.ironicAuth.ironicUrl | quote }}
-    USERNAME={{ $ctx.Values.ironicAuth.username | quote }}
-    PASSWORD={{ $ctx.Values.ironicAuth.password | quote }}
-    USER_DOMAIN={{ $ctx.Values.ironicAuth.userDomain | quote }}
+    AUTH_URL={{ include "kubernetes-cluster.shellQuote" $ctx.Values.ironicAuth.authUrl }}
+    IRONIC_URL={{ include "kubernetes-cluster.shellQuote" $ctx.Values.ironicAuth.ironicUrl }}
+    AUTH_BODY={{ include "kubernetes-cluster.shellQuote" (include "kubernetes-cluster.ironicAuthBody" $ctx) }}
     TOKEN=$(curl -sS -D - -o /dev/null \
       -H "Content-Type: application/json" \
-      -d "{\"auth\":{\"identity\":{\"methods\":[\"password\"],\"password\":{\"user\":{\"name\":\"$USERNAME\",\"password\":\"$PASSWORD\",\"domain\":{\"name\":\"$USER_DOMAIN\"}}}},\"scope\":{\"system\":{\"all\":true}}}}" \
+      -d "$AUTH_BODY" \
       "$AUTH_URL/v3/auth/tokens" \
       | grep -i 'x-subject-token' | awk '{print $2}' | tr -d '\r')
     test -n "$TOKEN"
@@ -1541,14 +1551,14 @@ write_files:
       # it is spliced into a JSON string below. Keep only characters that need no
       # escaping, so no reason can break the PATCH body, and bound the length.
       STAGE=$(printf '%s' "${1:-unknown}" | LC_ALL=C tr -c 'A-Za-z0-9._:/=+-' '_' | cut -c1-200)
-      KEYSTONE_URL="{{ .Values.ironicAuth.authUrl }}"
-      IRONIC_URL="{{ .Values.ironicAuth.ironicUrl }}"
+      KEYSTONE_URL={{ include "kubernetes-cluster.shellQuote" .Values.ironicAuth.authUrl }}
+      IRONIC_URL={{ include "kubernetes-cluster.shellQuote" .Values.ironicAuth.ironicUrl }}
       NODE_UUID="$(cat /etc/kubernetes/node-uuid 2>/dev/null)"
       if [ -z "$NODE_UUID" ]; then
         log "stage=$STAGE NOT PUBLISHED: /etc/kubernetes/node-uuid is absent or empty"
         exit 0
       fi
-      AUTH_BODY='{"auth":{"identity":{"methods":["password"],"password":{"user":{"name":"{{ .Values.ironicAuth.username }}","password":"{{ .Values.ironicAuth.password }}","domain":{"name":"{{ .Values.ironicAuth.userDomain }}"}}}},"scope":{"system":{"all":true}}}}'
+      AUTH_BODY={{ include "kubernetes-cluster.shellQuote" (include "kubernetes-cluster.ironicAuthBody" .) }}
       OUT=$(curl -sS -i --max-time 10 -H "Content-Type: application/json" -d "$AUTH_BODY" "${KEYSTONE_URL}/v3/auth/tokens" 2>/dev/null)
       TOKEN=$(echo "$OUT" | grep -i '^X-Subject-Token:' | awk '{print $2}' | tr -d '\r')
       if [ -z "$TOKEN" ]; then
@@ -1642,10 +1652,10 @@ write_files:
       fi
       PATCH+=']'
 
-      KEYSTONE_URL="{{ .Values.ironicAuth.authUrl }}"
-      IRONIC_URL="{{ .Values.ironicAuth.ironicUrl }}"
+      KEYSTONE_URL={{ include "kubernetes-cluster.shellQuote" .Values.ironicAuth.authUrl }}
+      IRONIC_URL={{ include "kubernetes-cluster.shellQuote" .Values.ironicAuth.ironicUrl }}
       NODE_UUID="{{ include "kubernetes-cluster.bootstrapNodeUuid" . }}"
-      AUTH_BODY='{"auth":{"identity":{"methods":["password"],"password":{"user":{"name":"{{ .Values.ironicAuth.username }}","password":"{{ .Values.ironicAuth.password }}","domain":{"name":"{{ .Values.ironicAuth.userDomain }}"}}}},"scope":{"system":{"all":true}}}}'
+      AUTH_BODY={{ include "kubernetes-cluster.shellQuote" (include "kubernetes-cluster.ironicAuthBody" .) }}
       log "config: keystone=$KEYSTONE_URL ironic=$IRONIC_URL node=$NODE_UUID"
 
       for attempt in 1 2 3 4 5; do
@@ -2059,7 +2069,7 @@ write_files:
       done
       {{- else }}
       for i in $(seq 1 12); do
-        if kubectl apply --request-timeout=120s -f {{ .Values.cni.manifestUrl }} 2>&1 | tee /tmp/cni-attempt.log; then
+        if kubectl apply --request-timeout=120s -f {{ include "kubernetes-cluster.shellQuote" .Values.cni.manifestUrl }} 2>&1 | tee /tmp/cni-attempt.log; then
           echo "CNI applied on attempt $i"
           CNI_OK=yes
           stage cni-applied
@@ -2287,10 +2297,10 @@ write_files:
 
       PATCH='[{"op":"add","path":"/extra/drain_kubeconfig","value":"'"$KCFG_B64"'"}]'
 
-      KEYSTONE_URL="{{ .Values.ironicAuth.authUrl }}"
-      IRONIC_URL="{{ .Values.ironicAuth.ironicUrl }}"
+      KEYSTONE_URL={{ include "kubernetes-cluster.shellQuote" .Values.ironicAuth.authUrl }}
+      IRONIC_URL={{ include "kubernetes-cluster.shellQuote" .Values.ironicAuth.ironicUrl }}
       NODE_UUID="{{ include "kubernetes-cluster.bootstrapNodeUuid" . }}"
-      AUTH_BODY='{"auth":{"identity":{"methods":["password"],"password":{"user":{"name":"{{ .Values.ironicAuth.username }}","password":"{{ .Values.ironicAuth.password }}","domain":{"name":"{{ .Values.ironicAuth.userDomain }}"}}}},"scope":{"system":{"all":true}}}}'
+      AUTH_BODY={{ include "kubernetes-cluster.shellQuote" (include "kubernetes-cluster.ironicAuthBody" .) }}
 
       # v0.17.10: retried while Ironic says "later" -- 429 (this lab's Ironic
       # has answered 429), 409 (node locked), 5xx, or no answer -- for at least
@@ -3003,3 +3013,23 @@ runcmd:
      kubeconfig rather than an SA. Leaving them would have been standing
      privilege that this change itself made dead. */}}
 
+{{/* Every key and every text value of the values, at any depth, is text YAML can carry:
+     no control character other than tab, line feed and carriage return in a value (none at
+     all in a key), no DEL, no C1 control, no U+2028/U+2029, no U+FFFE/U+FFFF. Anything
+     else is refused with a fixed sentence. Called once on .Values. */}}
+{{- define "kubernetes-cluster.textIsYaml" -}}
+{{- if kindIs "string" . -}}
+{{- if regexMatch "[\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f-\\x9f\\x{2028}\\x{2029}\\x{fffe}\\x{ffff}]" . -}}
+{{- fail "kubernetes-cluster: a value holds a control character, U+2028, U+2029, U+FFFE or U+FFFF. Remove it: such text cannot be written to YAML." -}}
+{{- end -}}
+{{- else if kindIs "map" . -}}
+{{- range $k, $v := . -}}
+{{- if regexMatch "[\\x00-\\x1f\\x7f-\\x9f\\x{2028}\\x{2029}\\x{fffe}\\x{ffff}]" $k -}}
+{{- fail "kubernetes-cluster: a key holds a control character, U+2028, U+2029, U+FFFE or U+FFFF. Remove it: such text cannot be written to YAML." -}}
+{{- end -}}
+{{- include "kubernetes-cluster.textIsYaml" $v -}}
+{{- end -}}
+{{- else if kindIs "slice" . -}}
+{{- range . -}}{{- include "kubernetes-cluster.textIsYaml" . -}}{{- end -}}
+{{- end -}}
+{{- end -}}
