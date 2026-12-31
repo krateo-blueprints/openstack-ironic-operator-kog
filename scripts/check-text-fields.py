@@ -226,6 +226,22 @@ def self_test(data):
     def undeclared(d):
         d["baremetal-host"][1]["node.yaml"] += "\n{{ .Values.notDeclaredAnywhere }}\n"
 
+    def nel_only(d):
+        # refuses every control character but NEL; Python's \s would refuse NEL too, Go's does not
+        d["kubernetes-cluster"][0]["properties"]["kubeVip"]["properties"]["image"]["pattern"] = \
+            "^[^\\s\\x00-\\x1f\\x7f-\\x84\\x86-\\x9f\u2028\u2029]*$"
+
+    def space_after_class(d):
+        # a \s AFTER a class is outside it: Go reads it as [\t\n\f\r ]
+        d["kubernetes-cluster"][0]["properties"]["ironicAuth"]["properties"]["username"]["pattern"] = "^[a-z]\\s?[a-z]*$"
+
+    def items_unpatterned(d):
+        del d["kubernetes-cluster"][0]["properties"]["nodeAccess"]["properties"]["sshAuthorizedKeys"]["items"]["pattern"]
+
+    def no_define(d):
+        h = d["kubernetes-cluster"][1]["_helpers.tpl"]
+        d["kubernetes-cluster"][1]["_helpers.tpl"] = h.replace('define "kubernetes-cluster.textIsYaml"', 'define "kubernetes-cluster.textIsYamlGone"')
+
     def undeclared_paren(d):
         d["kubernetes-cluster"][1]["_helpers.tpl"] += "\n{{ (.Values.join).cpEndpointPolls }}\n"
 
@@ -239,42 +255,60 @@ def self_test(data):
         mutant("a pattern holding U+FFFE itself", unsafe_char, "nodeAccess.password pattern contains a character YAML cannot carry"),
         mutant("a template reading an undeclared value", undeclared, "reads .Values.notDeclaredAnywhere"),
         mutant("an undeclared value read through (.Values.x).y", undeclared_paren, "reads .Values.join.cpEndpointPolls"),
+        mutant("a pattern Go reads as accepting NEL", nel_only, "kubeVip.image pattern accepts"),
+        mutant("a \\s after a character class", space_after_class, "ironicAuth.username pattern accepts"),
+        mutant("an array of text without a pattern", items_unpatterned, "sshAuthorizedKeys[] is a text field with no pattern"),
+        mutant("the whole-values check not defined", no_define, "does not define kubernetes-cluster.textIsYaml"),
     ]
-    f, v = run_all(data)
-    clean = not f and not v
-    print(f"  {'clean' if clean else 'NOT CLEAN'}: the tree as it is")
-    return all(results) and clean
+
+    # a boolean subschema (JSON Schema allows `true`) must be skipped, not crash the walk
+    d = copy.deepcopy(data)
+    d["baremetal-host"][0]["properties"]["anything"] = True
+    f, v = run_all(d)
+    results.append(not f and not v)
+    print(f"  {'clean' if results[-1] else 'MISSED'}: a boolean subschema is skipped")
+
+    # the verdict: PASS 0, FAIL 1, VOID 3, and VOID outranks FAIL
+    code_clean, _ = verdict(data)
+    d = copy.deepcopy(data)
+    del d["baremetal-host"][0]["properties"]["nodeName"]["pattern"]
+    code_fail, lines_fail = verdict(d)
+    d = copy.deepcopy(data)
+    d["kubernetes-cluster"] = ({"type": "object", "properties": {}}, d["kubernetes-cluster"][1])
+    d["baremetal-host"][0]["properties"]["nodeName"].pop("pattern")
+    code_void, lines_void = verdict(d)
+    ok = (code_clean, code_fail, code_void) == (0, 1, 3) and any("FAIL:" in x for x in lines_fail) \
+        and any("VOID: kubernetes-cluster: 0 text fields" in x for x in lines_void)
+    results.append(ok)
+    print(f"  {'caught' if ok else 'MISSED'}: verdicts PASS 0 / FAIL 1 / VOID 3, VOID before FAIL (got {code_clean}, {code_fail}, {code_void})")
+    return all(results)
 
 
-def main():
+def verdict(data):
+    """(exit code, lines): VOID (3) outranks FAIL (1), which outranks PASS (0)."""
+    findings, void = run_all(data)
+    if void:
+        return 3, [f"check-text-fields: VOID: {v}" for v in void]
+    if findings:
+        return 1, [f"check-text-fields: FAIL: {f}" for f in findings]
+    return 0, ["check-text-fields: PASS: every text field the charts read is declared, has a form, and stays on one line"]
+
+
+if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--self-test", "--selftest", dest="self_test", action="store_true",
                     help="run the mutants first; exit 0 only if every one is caught")
     args = ap.parse_args()
     try:
-        data = {c: load(c) for c in CHARTS}
+        DATA = {c: load(c) for c in CHARTS}
     except (OSError, ValueError) as e:
         print(f"check-text-fields: VOID: {e}")
-        return 3
+        sys.exit(3)
     if args.self_test:
         print("check-text-fields self-test:")
-        if not self_test(data):
-            print("check-text-fields self-test: FAIL")
-            return 1
-        print("check-text-fields self-test: PASS")
-        return 0
-    findings, void = run_all(data)
-    if void:
-        for v in void:
-            print(f"check-text-fields: VOID: {v}")
-        return 3
-    if findings:
-        for f in findings:
-            print(f"check-text-fields: FAIL: {f}")
-        return 1
-    print("check-text-fields: PASS: every text field the charts read is declared, has a form, and stays on one line")
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())
+        ok = self_test(DATA)
+        print(f"check-text-fields self-test: {'PASS' if ok else 'FAIL'}")
+        sys.exit(0 if ok else 1)
+    code, lines = verdict(DATA)
+    print("\n".join(lines))
+    sys.exit(code)
