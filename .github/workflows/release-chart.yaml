@@ -202,7 +202,7 @@ jobs:
     permissions:
       contents: read
       packages: write
-    uses: krateo-platformops/.github/.github/workflows/release-oci.yaml@39a100fdd15cb74def41ccfcb07151f1c6db7d17 # 3.15.0
+    uses: krateo-platformops/.github/.github/workflows/release-oci.yaml@b9d0853c53b2d2f1ceaa2c90dea26060356dbe62 # 3.22.0
     with:
       index_channel: blueprints
       oci_repo: oci://ghcr.io/krateo-blueprints/charts
